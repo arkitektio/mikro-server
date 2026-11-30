@@ -14,6 +14,7 @@ it -- the tests here pin both, so removing either gate makes something fail. The
 inputs published under ``@unionElementOf`` are codegen's copy of the same truth.
 """
 
+import re
 from collections.abc import Callable
 from typing import TypeVar
 
@@ -1079,7 +1080,8 @@ def test_the_union_is_published_for_codegen() -> None:
             f"{member} does not declare `kind` defaulting to {key}"
         )
 
-    assert "RelationInput" not in sdl, (
+    # The name, not a substring: `LensRelationInput` is an unrelated filter input.
+    assert not re.search(r"\bRelationInput\b", sdl), (
         "the derivation subset is gone: one union input, everywhere"
     )
     assert "transform: TransformInput!" in sdl, (
