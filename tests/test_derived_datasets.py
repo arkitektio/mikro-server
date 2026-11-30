@@ -1845,3 +1845,91 @@ async def test_lens_not_derived_judges_array_lenses_only(
         derived
     }
     assert await _lens_ids(ctx, {"sliced": False, "notDerived": False}) == {derived}
+
+
+_PLACED_SEGMENTATIONS = """
+query Placed($filters: ArrayDatasetFilter, $lens: ID!) {
+  arrayDatasets(filters: $filters) {
+    name
+    placementOn(lens: $lens) { problem affine { matrix inputAxes outputAxes } }
+  }
+}
+"""
+
+
+def _mark_instance_segmentation(dataset_id: str) -> None:
+    anchor = models.CoordinateAnchor.objects.create(
+        dataset_id=dataset_id,
+        organization=models.ArrayDataset.objects.get(pk=dataset_id).organization,
+        coordinates={},
+    )
+    models.Segmentation.objects.create(
+        anchor=anchor, kind=enums.SegmentationKind.INSTANCE.value
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_instance_maps_under_a_dataset_are_found_and_placed_back_onto_it(
+    authenticated_context: HttpContext,
+) -> None:
+    """`descendantOf` + `segmentation` find a crop's label map two derivations down; `placementOn` pastes it back."""
+    ctx = authenticated_context
+    parent = await seed.create_array_dataset(ctx, "Parent")
+    whole = await seed.whole_lens_id(models.ArrayDataset, parent.pk)
+    crop = await seed.create_lens(
+        ctx, parent, slices=[{"axis": "y", "start": 10, "stop": 30}]
+    )
+    spatial = [
+        seed.axis("y", enums.AxisType.SPACE),
+        seed.axis("x", enums.AxisType.SPACE),
+    ]
+    yx = {
+        "kind": "BY_DIMENSION",
+        "parts": [
+            {"kind": "IDENTITY", "inputAxes": ["y", "x"], "outputAxes": ["y", "x"]}
+        ],
+    }
+    smoothed = await _derive(
+        ctx, "Smoothed", axes=seed.SIMPLE_AXES, shape=[3, 20, 64], lens=crop
+    )
+    assert not smoothed.errors, smoothed.errors
+    smoothed_lens = await seed.whole_lens_id(
+        models.ArrayDataset, smoothed.data["createArrayDataset"]["id"]
+    )
+    labels = await _derive(
+        ctx,
+        "Labels",
+        axes=spatial,
+        shape=[20, 64],
+        lens=await models.Lens.objects.aget(pk=smoothed_lens),
+        transform=yx,
+        valueRelation="CATEGORIZED",
+    )
+    assert not labels.errors, labels.errors
+    await sync_to_async(_mark_instance_segmentation)(
+        labels.data["createArrayDataset"]["id"]
+    )
+
+    result = await schema.execute(
+        _PLACED_SEGMENTATIONS,
+        context_value=ctx,
+        variable_values={
+            "filters": {
+                "descendantOf": {"dataset": str(parent.pk)},
+                "segmentation": "INSTANCE",
+            },
+            "lens": whole,
+        },
+    )
+    assert not result.errors, result.errors
+    (found,) = result.data["arrayDatasets"]
+    assert found["name"] == "Labels", (
+        "the smoothed crop is a descendant but no segmentation"
+    )
+    placement = found["placementOn"]
+    assert placement["problem"] is None
+    affine = placement["affine"]
+    y_row = affine["matrix"][affine["outputAxes"].index("y")]
+    # Row 0 of the label map is row 10 of the parent: the crop's start, carried through.
+    assert y_row[affine["inputAxes"].index("y")] == 1.0 and y_row[-1] == 10.0

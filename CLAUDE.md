@@ -11,7 +11,7 @@ owns the crop's space and the edge back into the grid; `TableLens`, `SparseLens`
 `NetworkLens` and `AnnotationLens` select by value windows in the container's own space and
 own nothing, but a window *bounds*: a windowed lens has an extent on the axes it windows and
 is silent elsewhere (absence, never an infinity, is how a box says nothing about an axis),
-so `overlapsAnnotation`, `placeableIn` and `inView` answer for every kind. A lens carries
+so `relatedTo`, `placeableIn` and `inView` answer for every kind. A lens carries
 `creator`, `created_at` and task provenance (the first to ask for a selection is its creator;
 a whole lens carries its container's) and is owned by its maker or its container's owner.
 **A lens has no name of its own to edit**: it is named by the positions it pins (`coords.pins`:

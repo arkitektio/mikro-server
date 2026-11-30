@@ -2204,6 +2204,18 @@ def axed_bbox(
     return {axis: form_interval(form, mins, maxs) for axis, form in forms.items()}
 
 
+def spanned_axes(
+    axis_names: Sequence[str], components: int, pins: Mapping[str, float]
+) -> list[str] | None:
+    """The axes a vertex's components are along: the unpinned ones, else the trailing ones. None for too many components."""
+    if components > len(axis_names):
+        return None
+    unpinned = [name for name in axis_names if name not in pins]
+    if len(unpinned) == components:
+        return unpinned
+    return list(axis_names[len(axis_names) - components :])
+
+
 def annotation_box(
     axis_names: Sequence[str],
     vectors: Sequence[Sequence[float]],
@@ -2227,14 +2239,9 @@ def annotation_box(
     if not vectors:
         return None
     low, high = vectors_bbox(vectors) if padded else aabb(vectors)
-    if len(low) > len(axis_names):
+    spanned = spanned_axes(axis_names, len(low), pins)
+    if spanned is None:
         return None
-    unpinned = [name for name in axis_names if name not in pins]
-    spanned = (
-        unpinned
-        if len(unpinned) == len(low)
-        else list(axis_names[len(axis_names) - len(low) :])
-    )
     box: dict[str, list[float]] = {}
     for name in axis_names:
         if name in spanned:

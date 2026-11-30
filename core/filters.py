@@ -4,7 +4,13 @@ import strawberry
 
 from core import enums, models
 from core.creation import app_identifier_of
-from core.inputs.coords import BoundingBoxInput, CoordinateInput
+from core.inputs.coords import (
+    AnnotationRelationInput,
+    BoundingBoxInput,
+    CoordinateInput,
+    DescendantOfInput,
+    LensRelationInput,
+)
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import descriptor_filter
@@ -821,6 +827,38 @@ class ArrayDatasetFilter(
         return Q(**{f"{prefix}id__in": _derived_dataset_ids(source_id=value)})
 
     @kante.filter_field(
+        description="Filter to the datasets computed from a dataset (or a lens' dataset), transitively: its children, theirs, down to `depth`. `derivedFrom` is the one-hop case"
+    )
+    def descendant_of(self, info: Info, value: DescendantOfInput, prefix: str) -> Q:
+        if (value.dataset is None) == (value.lens is None):
+            raise ValueError("`descendantOf` takes a dataset or a lens, exactly one")
+        root = value.dataset
+        if value.lens is not None:
+            root = (
+                for_org(models.ArrayLens, info)
+                .filter(pk=value.lens)
+                .values_list("dataset_id", flat=True)
+                .first()
+            )
+        if root is None:
+            return Q(**{f"{prefix}pk__in": []})
+        return Q(**{f"{prefix}id__in": _descendant_dataset_ids(int(root), value.depth)})
+
+    @kante.filter_field(
+        description="Filter to the datasets with an anchor recording a segmentation of this kind: the instance or semantic label maps"
+    )
+    def segmentation(
+        self,
+        info: Info,
+        queryset: QuerySet,
+        value: enums.SegmentationKind,
+        prefix: str,
+    ) -> tuple[QuerySet, Q]:
+        return queryset.distinct(), Q(
+            **{f"{prefix}anchors__segmentation__kind": value.value}
+        )
+
+    @kante.filter_field(
         description="Filter for datasets that were acquired rather than computed: true for the roots, those with no derivation edge into another dataset's space"
     )
     def not_derived(self, info: Info, value: bool, prefix: str) -> Q:
@@ -1049,7 +1087,36 @@ class AnnotationFilter(IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin)
         return Q(**{f"{prefix}collection__coordinate_system__id": value})
 
     @kante.filter_field(
-        description="Filter by the dataset the annotations are drawn over, following the collection's derivation edge"
+        description="Filter to the annotations related to a lens, or to a dataset's whole lens, by `relation`. The mirror of `LensFilter.relatedTo`"
+    )
+    def related_to(self, info: Info, value: AnnotationRelationInput, prefix: str) -> Q:
+        if value.lens is not None and value.dataset is not None:
+            raise ValueError("`relatedTo` takes a lens or a dataset, not both")
+        if value.dataset is not None:
+            lens = (
+                for_org(models.ArrayLens, info)
+                .filter(dataset_id=value.dataset, slices=[])
+                .order_by("pk")
+                .first()
+            )
+        elif value.lens is not None:
+            lens = for_org(models.Lens, info).filter(pk=value.lens).first()
+        else:
+            return Q()
+        if lens is None:
+            return Q(**{f"{prefix}pk__in": []})
+        related = space_graph.annotations_related_to(info, lens, value.relation)
+        return Q(
+            **{
+                f"{prefix}pk__in": models.Annotation.objects.filter(related).values(
+                    "pk"
+                )
+            }
+        )
+
+    @kante.filter_field(
+        description="Filter by the dataset the annotations are drawn over, following the collection's derivation edge",
+        deprecation_reason="Use `relatedTo: {lens: <the dataset's whole lens>, relation: DRAWN_ON}`. Kept because clients built on mikro < 16 still send it.",
     )
     def dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(
@@ -1375,48 +1442,49 @@ class LensFilter(
         )
 
     @kante.filter_field(
-        description=(
-            "Filter to lenses whose extent overlaps this annotation, wherever the two are co-registered: lenses over the dataset it was drawn on, and lenses over any other dataset "
-            "registered into a space its collection reaches. Both extents are composed per request from the shapes and the edges and compared in the nearest space they share, so "
-            "this costs one coordinate-graph walk per such space rather than an index lookup. A lens the server cannot bound there -- placed only per index, or across a warp -- is "
-            "not returned"
-        )
+        description="Filter to the lenses related to an annotation by `relation`. The mirror of `AnnotationFilter.relatedTo`"
+    )
+    def related_to(self, info: Info, value: LensRelationInput, prefix: str) -> Q:
+        if value.annotation is None:
+            return Q()
+        return _lenses_related(info, value.annotation, value.relation, prefix)
+
+    @kante.filter_field(
+        description="Filter to the lenses whose extent overlaps this annotation",
+        deprecation_reason="Use `relatedTo: {annotation, relation: OVERLAPS}`. Kept because widget queries registered with mikro < 16 still send it.",
     )
     def overlaps_annotation(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        """Match the lenses `space_graph.lenses_overlapping` finds; an annotation that is not here matches none."""
-        annotation = (
-            for_org(models.Annotation, info)
-            .filter(pk=value)
-            .select_related("collection__coordinate_system")
-            .prefetch_related("collection__coordinate_system__axes")
-            .first()
-        )
-        if annotation is None:
-            return Q(pk__in=[])
-        return Q(
-            **{f"{prefix}id__in": space_graph.lenses_overlapping(info, annotation)}
+        return _lenses_related(
+            info, value, enums.AnnotationLensRelation.OVERLAPS, prefix
         )
 
     @kante.filter_field(
-        description=(
-            "Filter to the lenses co-registered with this annotation: lenses over the dataset it was drawn on, and lenses over any other dataset registered into a space its "
-            "collection reaches, walking the transformation edges. The candidates `overlapsAnnotation` compares the shape against, without the comparison -- so a crop the shape "
-            "lies outside of is still returned. What a picker offers once an annotation is chosen. The lenses over the annotation's own collection are always among them; an annotation whose collection has no edge out of its drawing space reaches no other"
-        )
+        description="Filter to the lenses co-registered with this annotation, without comparing geometry",
+        deprecation_reason="Use `relatedTo: {annotation, relation: REACHABLE}`. Kept because widget queries registered with mikro < 16 still send it.",
     )
     def reachable_from(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        """Match the lenses `space_graph.lenses_reachable_from` finds; an annotation that is not here matches none."""
-        annotation = (
-            for_org(models.Annotation, info)
-            .filter(pk=value)
-            .select_related("collection__coordinate_system")
-            .first()
+        return _lenses_related(
+            info, value, enums.AnnotationLensRelation.REACHABLE, prefix
         )
-        if annotation is None:
-            return Q(pk__in=[])
-        return Q(
-            **{f"{prefix}id__in": space_graph.lenses_reachable_from(info, annotation)}
-        )
+
+
+def _lenses_related(
+    info: Info,
+    annotation_id: strawberry.ID,
+    relation: enums.AnnotationLensRelation,
+    prefix: str,
+) -> Q:
+    """The lenses related to one annotation by `relation`; an annotation that is not here matches none."""
+    annotation = (
+        for_org(models.Annotation, info)
+        .filter(pk=annotation_id)
+        .select_related("collection__coordinate_system")
+        .first()
+    )
+    if annotation is None:
+        return Q(**{f"{prefix}pk__in": []})
+    related = space_graph.lenses_related_to(info, annotation, relation)
+    return Q(**{f"{prefix}pk__in": models.Lens.objects.filter(related).values("pk")})
 
 
 @kante.filter_type(models.Scene)
@@ -2125,7 +2193,9 @@ def _annotate_once(
     return queryset.annotate(**{alias: expression})
 
 
-def _derived_dataset_ids(source_id: strawberry.ID | None = None) -> QuerySet:
+def _derived_dataset_ids(
+    source_id: strawberry.ID | None = None, source_ids: "set[int] | None" = None
+) -> QuerySet:
     """The ids of every dataset that was derived, or only those derived from one source.
 
     `graph_logic.derivation_edges` expressed as a query, and it has to agree with it.
@@ -2168,7 +2238,11 @@ def _derived_dataset_ids(source_id: strawberry.ID | None = None) -> QuerySet:
         )  # a key is never a derivation (`is_derivation_edge`)
         .annotate(_source_dataset=source_dataset, _source_collection=source_collection)
     )
-    if source_id is not None:
+    if source_ids is not None:
+        edges = edges.filter(_source_dataset__in=source_ids).exclude(
+            _source_dataset=F("input__datasets__id")
+        )
+    elif source_id is not None:
         edges = edges.filter(_source_dataset=source_id).exclude(
             _source_dataset=F("input__datasets__id")
         )
@@ -2181,6 +2255,19 @@ def _derived_dataset_ids(source_id: strawberry.ID | None = None) -> QuerySet:
             | Q(_source_collection__isnull=False)
         )
     return edges.values_list("input__datasets__id", flat=True)
+
+
+def _descendant_dataset_ids(root: int, depth: int) -> set[int]:
+    """The datasets computed from `root`, transitively, up to `depth` derivations down."""
+    found: set[int] = set()
+    frontier = {root}
+    for _ in range(max(depth, 0)):
+        children = set(_derived_dataset_ids(source_ids=frontier)) - found - {root}
+        if not children:
+            break
+        found |= children
+        frontier = children
+    return found
 
 
 def _annotate_axis_type_count(

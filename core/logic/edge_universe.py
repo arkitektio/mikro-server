@@ -296,6 +296,17 @@ class EdgeUniverse:
 
         self._adjacency_cache: dict[tuple, dict] = {}
 
+    def systems(self) -> set[int]:
+        """Every system this universe's fetched edges touch, and its space."""
+        edges = [
+            *self.root_edges,
+            *(e for es in self.container_edges.values() for e in es),
+        ]
+        touched = {pk for edge in edges for pk in (edge.input_id, edge.output_id) if pk}
+        if self.space is not None:
+            touched.add(self.space.pk)
+        return touched
+
     @property
     def dataset_ids(self) -> set[int]:
         """The array datasets among the containers this universe reached.

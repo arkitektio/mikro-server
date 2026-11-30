@@ -92,3 +92,11 @@ DATABASE_ROUTERS = []
 
 # Use in-memory channel layer for tests instead of Redis
 CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
+
+# Graphs per request: a test's writes inside a rolled-back transaction never commit, so they
+# would never retire a shared graph. `test_graph_cache.py` turns it on.
+MIKRO_GRAPH_CACHE = False
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    "graph": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+}

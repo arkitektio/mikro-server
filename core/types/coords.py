@@ -1187,6 +1187,79 @@ class PlacementField:
 
 
 @kante.type(
+    description="Where points of a source land on a lens -- an annotation's vertices, a dataset's voxels: the route from the source's space to the lens' space, and that route composed"
+)
+class LensPlacement:
+    """A source placed on a lens."""
+
+    columns: list[str] = strawberry.field(
+        description="The source axes a point carries, in order: an annotation's vertex components (its `coordinates` give the pinned rest), or every axis of a dataset"
+    )
+    path: list[PlacementStep] = strawberry.field(
+        description="Forward into the nearest space both reach, then back out to the lens. Empty when the source lives in the lens' own space"
+    )
+    validity: enums.PlacementValidity = strawberry.field(
+        description="The weakest validity on the path"
+    )
+    affine: AffinePlacement | None = strawberry.field(
+        description="The path composed: columns in the source space's axis order, rows in the lens'. Null exactly when `problem` says why"
+    )
+    problem: str | None = strawberry.field(
+        default=None,
+        description="Why the path does not compose (a singular step walked backwards, a key), naming the edge",
+    )
+
+    @classmethod
+    def of(cls, placed: "space_graph.Placement | None") -> "LensPlacement | None":
+        """The wire form of a route, composed. Queries: call it from a sync resolver."""
+        if placed is None:
+            return None
+        affine, problem = None, None
+        stuck = next(
+            (
+                edge
+                for edge, inverted in placed.path
+                if inverted and not graph_logic.is_reverse_traversable(edge)
+            ),
+            None,
+        )
+        try:
+            if stuck is not None:
+                raise coords_logic.NonAffineTransformError(
+                    f"transformation {stuck.pk} ({stuck.kind}) has no inverse to walk back to the lens"
+                )
+            condensed = graph_logic.condense_path(
+                placed.path,
+                source_axes=placed.source_axes,
+                destination_axes=placed.destination_axes,
+            )
+            affine = AffinePlacement(
+                matrix=condensed.matrix,
+                input_axes=condensed.input_axes,
+                output_axes=condensed.output_axes,
+                total=condensed.total,
+                fields=[
+                    PlacementField.from_form(axis, form, condensed.input_axes)
+                    for axis, form in condensed.fields.items()
+                ],
+            )
+        except coords_logic.NonAffineTransformError as error:
+            problem = str(error)
+        return cls(
+            columns=placed.columns,
+            path=[
+                PlacementStep(transformation=edge, inverted=inverted)
+                for edge, inverted in placed.path
+            ],
+            validity=enums.PlacementValidity(
+                graph_logic.weakest_validity(edge.validity for edge, _ in placed.path)
+            ),
+            affine=affine,
+            problem=problem,
+        )
+
+
+@kante.type(
     description="One axis of a source's extent: the range it occupies along a single named axis of the queried coordinate system"
 )
 class AxisExtent:

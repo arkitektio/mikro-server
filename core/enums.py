@@ -27,6 +27,13 @@ class PlacementValidityChoices(TextChoices):
     UNKNOWN = "UNKNOWN", "Unknown"
 
 
+class SegmentationKindChoices(TextChoices):
+    """What the integer values at an anchor's coordinates mean."""
+
+    INSTANCE = "INSTANCE", "Instance (one id per object)"
+    SEMANTIC = "SEMANTIC", "Semantic (one id per class)"
+
+
 class ValueRelationChoices(TextChoices):
     """What a derivation did to the *values*: the axis the spatial kind deliberately says nothing about. A threshold is spatially IDENTITY with categorized values; a crop is value-identical."""
 
@@ -1379,6 +1386,44 @@ _describe(
     UNREADABLE="The source's geometry is not something the server holds: a mesh collection's vertices and a table dataset's rows live in Parquet it never opens. `extent` is null because there is no box to push, not because the path failed -- and the source is returned anyway, because refusing to bound something is not the same as knowing it is out of view.",
     NON_AFFINE="A step on the path has no form to push a box through -- a key from pixels to a table's rows, or a FIELD inside a SEQUENCE. The path is real and is returned. A field map that places composes instead: its axes are left unbounded in the extent, which says nothing about them rather than something wrong.",
     INVERTED="The path walks an edge against its stored direction, and the extent walk composes forward only -- it pushes a box, and re-bounding one through an inverted step is a different calculation. The step *is* invertible: a placement search offers a backwards step only for a map that has an inverse, which is why `Layer.asAffine` composes such a path without difficulty. So compose `path` yourself, inverting the flagged step, or read the layer's `asAffine`.",
+)
+
+
+@strawberry.enum(
+    description="What the integer values of a segmentation mean, recorded on an anchor"
+)
+class SegmentationKind(str, Enum):
+    """What the integer values of a segmentation mean."""
+
+    INSTANCE = "INSTANCE"
+    SEMANTIC = "SEMANTIC"
+
+
+_describe(
+    SegmentationKind,
+    INSTANCE="One id per object: two cells, two ids. 0 is background.",
+    SEMANTIC="One id per class: every nucleus is 1. 0 is background.",
+)
+
+
+@strawberry.enum(
+    description="How an annotation relates to a lens. One vocabulary for both directions: an annotation is in `annotations(filters: {relatedTo: {lens, relation}})` exactly when the lens is in `lenses(filters: {relatedTo: {annotation, relation}})`"
+)
+class AnnotationLensRelation(str, Enum):
+    """How an annotation relates to a lens; cheapest first."""
+
+    TRACED_ON = "TRACED_ON"
+    DRAWN_ON = "DRAWN_ON"
+    REACHABLE = "REACHABLE"
+    OVERLAPS = "OVERLAPS"
+
+
+_describe(
+    AnnotationLensRelation,
+    TRACED_ON="The annotation's `tracedOn` is the lens.",
+    DRAWN_ON="The annotation's collection has an edge into a space of the data the lens looks at: drawn on that dataset, whichever of its lenses.",
+    REACHABLE="Co-registered: the lens lives in a space the collection's drawing space composes into. Geometry is not compared.",
+    OVERLAPS="Co-registered, and the shape's box meets the lens' extent in the nearest space both reach.",
 )
 
 

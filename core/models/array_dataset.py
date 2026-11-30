@@ -587,6 +587,19 @@ class ChannelLabel(models.Model):
     )
 
 
+class Segmentation(models.Model):
+    """1:1 Spoke: the values at these coordinates are a segmentation, and of which kind."""
+
+    anchor = models.OneToOneField(
+        CoordinateAnchor, related_name="segmentation", on_delete=models.CASCADE
+    )
+    kind = models.CharField(
+        max_length=32,
+        choices=enums.SegmentationKindChoices.choices,
+        help_text="Instance (one id per object) or semantic (one id per class)",
+    )
+
+
 class PositionLabel(models.Model):
     """1:1 Spoke (a person's name for a position): what someone calls the data at an anchor's coordinates.
 
@@ -1354,7 +1367,7 @@ class LensCut(models.Model):
     **A record of the act, not a relation in space.** The lens is immutable and the shape
     is not: move the shape afterwards and the lens still selects what it selected, and
     this row still says where the box came from. Whether the two *still* meet is
-    ``LensFilter.overlapsAnnotation``, which composes both extents per request.
+    ``LensFilter.relatedTo`` (OVERLAPS), which composes both extents per request.
 
     The sibling of ``Transformation.annotation``, which says the same for data that was
     *computed* from a shape. A lens writes no pixels and is derived from nothing, so it has

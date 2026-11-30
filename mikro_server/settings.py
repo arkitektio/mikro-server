@@ -86,6 +86,18 @@ INSTALLED_APPS = [
 
 AUTH_USER_MODEL = "authentikate.User"
 
+CACHES = {
+    "default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"},
+    # The coordinate-graph invalidation log (`core.logic.graph_cache`): shared, so a write in
+    # one worker retires the graphs built from what it touched in every worker.
+    "graph": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": f"redis://{conf.redis.host}:{conf.redis.port}",
+        "KEY_PREFIX": f"{conf.redis.channel_prefix}-graph",
+        "TIMEOUT": None,
+    },
+}
+
 CHANNEL_LAYERS = {
     "default": {
         # This example app uses the Redis channel layer implementation channels_redis

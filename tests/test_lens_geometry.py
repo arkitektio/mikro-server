@@ -49,7 +49,7 @@ CREATE_SCENE = "mutation CreateScene($input: CreateSceneInput!) { createScene(in
 CREATE_INTENSITY = "mutation Make($input: CreateIntensityLayerInput!) { createIntensityLayer(input: $input) { id } }"
 CREATE_COLLECTION = "mutation CreateCollection($input: CreateAnnotationCollectionInput!) { createAnnotationCollection(input: $input) { id coordinateSystem { id } } }"
 CREATE_ANNOTATION = "mutation Create($input: CreateAnnotationInput!) { createAnnotation(input: $input) { id intrinsicBbox { min max } } }"
-OVERLAPPING = "query Overlapping($annotation: ID!) { lenses(filters: { overlapsAnnotation: $annotation }) { id } }"
+OVERLAPPING = "query Overlapping($annotation: ID!) { lenses(filters: { relatedTo: { annotation: $annotation, relation: OVERLAPS } }) { id } }"
 LEVEL_PATHS = """
 query LevelPaths($id: ID!) {
   scene(id: $id) {

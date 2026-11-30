@@ -21,7 +21,7 @@ from core.logic import coords as coords_logic
 from core.logic import file_link as file_link_logic
 from core.logic import graph as graph_logic
 from core.logic import phasor as phasor_logic
-from core.logic import scene_graph
+from core.logic import scene_graph, space_graph
 from core.logic.sizes import array_dataset_size_bytes
 from core.render import color_by as color_by_models
 from core.render import filter_by as filter_by_models
@@ -55,6 +55,7 @@ from core.types.coords import (
     AxisVoxelSize,
     CoordinateSystem,
     Fixture,
+    LensPlacement,
     MeshCollection,
     NetworkCollection,
     PlacementField,
@@ -442,6 +443,21 @@ class ArrayDataset(OrgScoped):
         return self.lenses.filter(slices=[]).order_by("pk").first()
 
     @kante.django_field(
+        description=(
+            "Where this dataset's voxels land on a lens: the route from its pixel grid into the lens' space, composed -- what pastes a crop's "
+            "segmentation back into the image it was cut from. Null when the two never meet"
+        )
+    )
+    def placement_on(self, info: Info, lens: strawberry.ID) -> LensPlacement | None:
+        """The dataset's route onto a lens, composed."""
+        target = for_org(models.Lens, info).filter(pk=lens).first()
+        if target is None or self.coordinate_system is None:
+            return None
+        return LensPlacement.of(
+            space_graph.placement_onto(info, self.coordinate_system, target)
+        )
+
+    @kante.django_field(
         prefetch_related=[_NOMINATING_LENS_PREFETCH],
         description=(
             "The scene to open for this dataset, and where `latestSnapshot` comes from: the nomination its whole lens holds (`fullLens.defaultScene`), so `setDefaultScene` here and "
@@ -650,6 +666,18 @@ class ChannelLabel:
 
 
 @kante.django_type(
+    models.Segmentation,
+    pagination=True,
+    description="The values at an anchor's coordinates are a segmentation, and of which kind",
+)
+class Segmentation:
+    """The values at an anchor's coordinates are a segmentation."""
+
+    id: auto
+    kind: enums.SegmentationKind
+
+
+@kante.django_type(
     models.PositionLabel,
     pagination=True,
     description="What a person calls the data at a coordinate anchor's positions, e.g. 'GFP'. Beside the channel label ingest recorded, and read before it: it is how a lens pinning those positions is named",
@@ -746,6 +774,9 @@ class CoordinateAnchor:
     value_histogram: ValueHistogram | None
     channel_label: ChannelLabel | None = kante.django_field(
         description="The channel label ingest recorded at this coordinate"
+    )
+    segmentation: Segmentation | None = kante.django_field(
+        description="Whether the values at this coordinate are a segmentation, and which kind"
     )
     position_label: PositionLabel | None = kante.django_field(
         description="What a person calls the data at this coordinate (`setPositionLabel`): read before `channelLabel` when a lens is named"
@@ -2462,7 +2493,7 @@ class Annotation:
     @kante.django_field(
         description=(
             "The lenses cut to this annotation with `createLens(annotation:)`, oldest cut first. A record of the act, not a relation in space: a lens is immutable and a shape "
-            "is not, so moving the shape afterwards leaves these where they were cut -- `lenses(filters: {overlapsAnnotation})` is the question about where things are now. "
+            "is not, so moving the shape afterwards leaves these where they were cut -- `lenses(filters: {relatedTo: {annotation, relation: OVERLAPS}})` is the question about where things are now. "
             "One lens may be listed by several shapes, since a lens is one row per selection. What was *computed* from the shape is `derivedResidents`"
         )
     )
@@ -2473,6 +2504,19 @@ class Annotation:
                 cuts__annotation=self, organization=info.context.request.organization
             ).order_by("cuts__created_at", "cuts__id")
         )
+
+    @kante.django_field(
+        description=(
+            "Where this annotation's vertices land on a lens: the route from its drawing space into the lens' space, composed. The one destination a client names, so the "
+            "server can answer it -- what every app placing a traced path on an image used to walk itself. Null when the two never meet"
+        )
+    )
+    def placement_on(self, info: Info, lens: strawberry.ID) -> LensPlacement | None:
+        """The annotation's route onto a lens, composed."""
+        target = for_org(models.Lens, info).filter(pk=lens).first()
+        if target is None:
+            return None
+        return LensPlacement.of(space_graph.annotation_placement(info, self, target))
 
     @kante.django_field(
         description=(

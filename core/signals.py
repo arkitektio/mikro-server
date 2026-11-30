@@ -13,6 +13,7 @@ from kante.channel import Channel
 from core import channels, derived, models
 from core import descriptors as descriptors_logic
 from core.channel_signals import RowSignal
+from core.logic import graph_cache
 from core.logic import lens_names as lens_names_logic
 
 logger = logging.getLogger(__name__)
@@ -88,6 +89,20 @@ def edge_written_handler(
     **kwargs: object,
 ) -> None:
     descriptors_logic.restore_value_kind([instance.input_id])
+
+
+def graph_written_handler(sender: type, instance: object, **kwargs: object) -> None:
+    """A write retires the shared graphs built from what it touched (`graph_cache`)."""
+    graph_cache.invalidate_on_commit(graph_cache.tags_of_write(instance))
+
+
+# Per sender, never sender-less: a model with any delete listener loses Django's fast delete,
+# so a catch-all receiver would make every cascade delete row by row. Polymorphic saves send
+# the concrete class, so every subclass is connected.
+for _model in apps.get_models():
+    if issubclass(_model, graph_cache.graph_models()):
+        post_save.connect(graph_written_handler, sender=_model, weak=False)
+        post_delete.connect(graph_written_handler, sender=_model, weak=False)
 
 
 @receiver(post_save, sender=models.Annotation)

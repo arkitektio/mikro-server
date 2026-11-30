@@ -184,6 +184,80 @@ class CoordinateInput:
     value: int = strawberry.field(description="The value along that coordinate")
 
 
+class LensRelationInputModel(BaseModel):
+    annotation: str | None = None
+    relation: enums.AnnotationLensRelation = enums.AnnotationLensRelation.OVERLAPS
+
+
+@kante.pydantic_input(
+    LensRelationInputModel,
+    description="The lenses related to an annotation",
+)
+class LensRelationInput:
+    annotation: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The annotation. Null asks nothing, so a picker can pass its argument before one is chosen",
+    )
+    relation: enums.AnnotationLensRelation = strawberry.field(
+        default=enums.AnnotationLensRelation.OVERLAPS,
+        description="How the lens relates to it",
+    )
+
+
+class AnnotationRelationInputModel(BaseModel):
+    lens: str | None = None
+    dataset: str | None = None
+    relation: enums.AnnotationLensRelation = enums.AnnotationLensRelation.OVERLAPS
+
+    @model_validator(mode="after")
+    def _one_target(self) -> "AnnotationRelationInputModel":
+        if self.lens is not None and self.dataset is not None:
+            raise ValueError("Pass a lens or a dataset, not both")
+        return self
+
+
+@kante.pydantic_input(
+    AnnotationRelationInputModel,
+    description="The annotations related to a lens",
+)
+class AnnotationRelationInput:
+    lens: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The lens. Null, with no dataset, asks nothing",
+    )
+    dataset: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="An array dataset, standing for its whole lens. Instead of `lens`",
+    )
+    relation: enums.AnnotationLensRelation = strawberry.field(
+        default=enums.AnnotationLensRelation.OVERLAPS,
+        description="How the annotation relates to it",
+    )
+
+
+class DescendantOfInputModel(BaseModel):
+    dataset: str | None = None
+    lens: str | None = None
+    depth: int = 5
+
+
+@kante.pydantic_input(
+    DescendantOfInputModel,
+    description="Where a lineage walk down starts: a dataset, or a lens' dataset",
+)
+class DescendantOfInput:
+    dataset: strawberry.ID | None = strawberry.field(
+        default=None, description="The dataset to walk down from"
+    )
+    lens: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="A lens whose dataset to walk down from. Instead of `dataset`",
+    )
+    depth: int = strawberry.field(
+        default=5, description="How many derivations down to follow"
+    )
+
+
 def at_map(at: "list[CoordinateInput] | None") -> dict[str, int] | None:
     """The `at` argument as the plain mapping the graph layer takes.
 

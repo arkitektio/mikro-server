@@ -287,6 +287,20 @@ class LabelInput:
     )
 
 
+class SegmentationInputModel(BaseModel):
+    kind: enums.SegmentationKind
+
+
+@kante.pydantic_input(
+    SegmentationInputModel,
+    description="The values at the anchor's coordinates are a segmentation of this kind",
+)
+class SegmentationInput:
+    kind: enums.SegmentationKind = strawberry.field(
+        description="Instance (one id per object) or semantic (one id per class)"
+    )
+
+
 class AcquisitionWindowInputModel(BaseModel):
     start: datetime.datetime = Field(
         ..., description="When the first of the data at these coordinates was acquired"
@@ -332,6 +346,7 @@ class CoordinateAnchorInputModel(BaseModel):
     ome_metadata: OmeMetadataInputModel | None = None
     value_histogram: ValueHistogramInputModel | None = None
     label: LabelInputModel | None = None
+    segmentation: SegmentationInputModel | None = None
     light_graph: LightpathGraphInputModel | None = None
     phasor_histogram: PhasorHistogramInputModel | None = None
     phasor_calibration: PhasorCalibrationInputModel | None = None
@@ -362,6 +377,10 @@ class CoordinateAnchorInput:
     label: LabelInput | None = strawberry.field(
         default=None,
         description="Optional label to associate with the coordinate anchor, which can provide additional context about the significance of the coordinate anchor or the content of the image at that coordinate",
+    )
+    segmentation: SegmentationInput | None = strawberry.field(
+        default=None,
+        description="The values here are a segmentation: instance or semantic ids",
     )
     light_graph: LightpathGraphInput | None = strawberry.field(
         default=None,
@@ -903,7 +922,11 @@ def _write_phasor_calibration(
 #: The spokes that describe an *array* and nothing else: a phasor is the DFT of a pixel's
 #: profile along an array axis, and its writers need the dataset's axis specs. A table has
 #: no pixels, so on a table anchor these are refused rather than stored meaninglessly.
-_ARRAY_ONLY_SPOKES: tuple[str, ...] = ("phasor_histogram", "phasor_calibration")
+_ARRAY_ONLY_SPOKES: tuple[str, ...] = (
+    "phasor_histogram",
+    "phasor_calibration",
+    "segmentation",
+)
 
 
 #: Which anchor column each container kind is keyed on.
@@ -1040,6 +1063,11 @@ def _write_anchor_spokes(
     if input.label:
         models.ChannelLabel.objects.update_or_create(
             anchor=anchor, defaults={"label": input.label.label}
+        )
+
+    if input.segmentation:
+        models.Segmentation.objects.update_or_create(
+            anchor=anchor, defaults={"kind": input.segmentation.kind.value}
         )
 
     if input.light_graph:

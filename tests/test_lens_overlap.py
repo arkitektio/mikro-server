@@ -1,6 +1,6 @@
 """Which lenses overlap an annotation, wherever the two are co-registered.
 
-`LensFilter.overlapsAnnotation` has no SQL form: a lens' extent is slice arithmetic over JSON,
+`LensFilter.relatedTo` with OVERLAPS has no SQL form: a lens' extent is slice arithmetic over JSON,
 and a lens on another dataset relates to the annotation only through edges whose composed
 paths are never stored. So it is a walk, and the second half of this module is what holds its
 price down: one graph per space the annotation reaches, flat in everything else.
@@ -30,7 +30,7 @@ mutation Create($input: CreateAnnotationInput!) {
 
 OVERLAPPING = """
 query Overlapping($annotation: ID!) {
-  lenses(filters: { overlapsAnnotation: $annotation }) { id }
+  lenses(filters: { relatedTo: { annotation: $annotation, relation: OVERLAPS } }) { id }
 }
 """
 
@@ -405,7 +405,12 @@ async def _reachable(
     result = await schema.execute(
         REACHABLE,
         context_value=_fresh_request(ctx),
-        variable_values={"filters": {"reachableFrom": annotation_id, **filters}},
+        variable_values={
+            "filters": {
+                "relatedTo": {"annotation": annotation_id, "relation": "REACHABLE"},
+                **filters,
+            }
+        },
     )
     assert not result.errors, result.errors
     return {lens["id"] for lens in result.data["lenses"]}
@@ -549,3 +554,95 @@ async def test_reachability_narrows_beside_the_other_filters(
         == set()
     )
     assert await _reachable(ctx, annotation, kind="TABLE") == set()
+
+
+RELATED_ANNOTATIONS = """
+query Related($lens: ID!, $relation: AnnotationLensRelation!) {
+  annotations(filters: { relatedTo: { lens: $lens, relation: $relation } }) { id }
+}
+"""
+
+PLACEMENT_ON = """
+query Placement($id: ID!, $lens: ID!) {
+  annotation(id: $id) {
+    placementOn(lens: $lens) { columns problem affine { matrix inputAxes outputAxes } }
+  }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_both_directions_agree_and_a_shape_is_placed_on_a_crop(
+    authenticated_context: HttpContext,
+) -> None:
+    """`annotations(relatedTo: lens)` mirrors `lenses(relatedTo: annotation)`; `placementOn` walks the crop back."""
+    ctx = authenticated_context
+    dataset = await seed.create_array_dataset(ctx, "Image")
+    lenses = [
+        await seed.create_lens(ctx, dataset),
+        await seed.create_lens(ctx, dataset, slices=NEAR),
+        await seed.create_lens(ctx, dataset, slices=FAR),
+    ]
+    annotation = await _draw(
+        ctx, SQUARE, collection=await _collection_over(ctx, dataset)
+    )
+
+    for relation in ("DRAWN_ON", "REACHABLE", "OVERLAPS"):
+        forward = (
+            await schema.execute(
+                REACHABLE,
+                context_value=_fresh_request(ctx),
+                variable_values={
+                    "filters": {
+                        "relatedTo": {"annotation": annotation, "relation": relation}
+                    }
+                },
+            )
+        ).data["lenses"]
+        for lens in lenses:
+            backward = await schema.execute(
+                RELATED_ANNOTATIONS,
+                context_value=_fresh_request(ctx),
+                variable_values={"lens": str(lens.pk), "relation": relation},
+            )
+            assert not backward.errors, backward.errors
+            assert (annotation in {a["id"] for a in backward.data["annotations"]}) == (
+                str(lens.pk) in {found["id"] for found in forward}
+            ), (relation, lens.pk)
+
+    result = await schema.execute(
+        PLACEMENT_ON,
+        context_value=_fresh_request(ctx),
+        variable_values={"id": annotation, "lens": str(lenses[2].pk)},
+    )
+    assert not result.errors, result.errors
+    placement = result.data["annotation"]["placementOn"]
+    assert placement["columns"] == ["y", "x"] and placement["problem"] is None
+    affine = placement["affine"]
+    y_row = affine["matrix"][affine["outputAxes"].index("y")]
+    # Row 10 of the image is row 10 - 40 of a crop starting at 40.
+    assert y_row[0] * 10 + y_row[1] * 10 + y_row[2] == pytest.approx(-30)
+
+    # Drawn on a scene: forward into the world, then back through the registration and the crop.
+    scene = await seed.create_scene(ctx, "Canvas")
+    volume = await seed.create_array_dataset(
+        ctx, "Volume", axes=seed.ZYX_AXES, shapes=[[8, 64, 64]]
+    )
+    await seed.register_into_scene(ctx, scene, volume)
+    far = await seed.create_lens(ctx, volume, slices=FAR)
+    drawn = await _draw(ctx, SQUARE_ZYX, scene=str(scene.id))
+    result = await schema.execute(
+        PLACEMENT_ON,
+        context_value=_fresh_request(ctx),
+        variable_values={"id": drawn, "lens": str(far.pk)},
+    )
+    assert not result.errors, result.errors
+    affine = result.data["annotation"]["placementOn"]["affine"]
+    point = dict(zip(affine["inputAxes"], [2.0, 10.0, 10.0], strict=True))
+    landed = {
+        axis: sum(row[i] * point[name] for i, name in enumerate(affine["inputAxes"]))
+        + row[-1]
+        for axis, row in zip(affine["outputAxes"], affine["matrix"], strict=True)
+    }
+    assert landed == pytest.approx({"z": 2.0, "y": -30.0, "x": 10.0})

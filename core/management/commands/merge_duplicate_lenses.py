@@ -50,6 +50,7 @@ from core import descriptors as descriptors_logic
 from core import enums, models
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
+from core.logic import graph_cache
 from core.logic import lens_names as lens_names_logic
 from grid.models import GridLayer
 
@@ -127,6 +128,9 @@ class Command(BaseCommand):
 
         self._specify()
         self._name()
+        if not self.dry_run:
+            # Queryset updates fire no signals.
+            graph_cache.invalidate_all()
 
         verb = "would " if self.dry_run else ""
         self.stdout.write(

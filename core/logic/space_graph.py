@@ -27,8 +27,9 @@ dataset out of every view it is really in.
 """
 
 import math
-from collections.abc import Iterator, Set
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import TypeVar
 
 from authentikate.models import Organization
 from django.db.models import Q
@@ -36,11 +37,14 @@ from kante.types import Info
 
 from core import enums, models
 from core.logic import coords as coords_logic
-from core.logic import edge_universe
+from core.logic import edge_universe, graph_cache
 from core.logic import graph as graph_logic
 
 #: Where a `SpaceGraph` memo lives on the request context, keyed by space pk.
 _LOADER_KEY = "space_graphs"
+T = TypeVar("T")
+_MEETING_KEY = "meeting_spaces"
+_REACHABLE_KEY = "reachable_lens_ids"
 
 
 @dataclass(frozen=True)
@@ -190,6 +194,14 @@ class SpaceGraph:
             None
         )
         self._sources: list[Source] | None = None
+        self._paths: dict[int, list[tuple[models.Transformation, bool]] | None] = {}
+        self._system_forms: dict[int, dict[str, coords_logic.AxedForm] | None] = {}
+        self._lens_extents: dict[int, dict[str, list[float]] | None] | None = None
+
+    def tags(self) -> set[tuple[str, int]]:
+        """What this graph is built from, for `graph_cache`."""
+        systems = set(self._candidate_ids) | self.universe.systems() | {self.space.pk}
+        return {("cs", pk) for pk in systems}
 
     def adjacency(
         self,
@@ -584,6 +596,39 @@ class SpaceGraph:
                 in_view.append(anchor)
         return in_view
 
+    def path_into(
+        self, system: "models.CoordinateSystem"
+    ) -> list[tuple["models.Transformation", bool]] | None:
+        """The forward route from one of this space's placeable systems into it, or None."""
+        if system.pk not in self._paths:
+            path = graph_logic._bfs_path(
+                self.adjacency(self.universe.container_of(system.pk)),
+                system.pk,
+                self.space.pk,
+            )
+            self._paths[system.pk] = (
+                None if path is None or any(inverted for _, inverted in path) else path
+            )
+        return self._paths[system.pk]
+
+    def _forms_into(
+        self, system: "models.CoordinateSystem"
+    ) -> dict[str, coords_logic.AxedForm] | None:
+        """`path_into` composed; memoized, since every shape of a collection asks it."""
+        if system.pk not in self._system_forms:
+            path = self.path_into(system)
+            forms = None
+            if path is not None:
+                try:
+                    forms = coords_logic.compose_forms(
+                        [graph_logic._edge_step(edge) for edge, _ in path],
+                        [axis.name for axis in system.axes.all()],
+                    )
+                except coords_logic.NonAffineTransformError:
+                    forms = None
+            self._system_forms[system.pk] = forms
+        return self._system_forms[system.pk]
+
     def extent_of(
         self, system: "models.CoordinateSystem", mins: list[float], maxs: list[float]
     ) -> dict[str, list[float]] | None:
@@ -592,18 +637,10 @@ class SpaceGraph:
         None wherever :meth:`placement` would refuse a number: no unconditional route, a route
         walked against an edge, or a step with no closed form.
         """
-        path = graph_logic._bfs_path(
-            self.adjacency(self.universe.container_of(system.pk)),
-            system.pk,
-            self.space.pk,
-        )
-        if path is None or any(inverted for _, inverted in path):
+        forms = self._forms_into(system)
+        if forms is None:
             return None
         try:
-            forms = coords_logic.compose_forms(
-                [graph_logic._edge_step(edge) for edge, _ in path],
-                [axis.name for axis in system.axes.all()],
-            )
             return coords_logic.bounded_axes(coords_logic.axed_bbox(mins, maxs, forms))
         except coords_logic.NonAffineTransformError:
             return None
@@ -616,10 +653,8 @@ class SpaceGraph:
             if isinstance(resident, models.Lens)
         }
 
-    def lens_extents(
-        self, *, skip: Set[int] = frozenset()
-    ) -> dict[int, dict[str, list[float]] | None]:
-        """Every lens living in a space placeable here, with its own extent in this space.
+    def lens_extents(self) -> dict[int, dict[str, list[float]] | None]:
+        """Every lens living in a space placeable here, with its own extent in this space; computed once.
 
         Per *lens*, which :meth:`sources` deliberately is not: it folds a lens into its dataset
         so a viewport is not handed the same pixels twice, and that fold is exactly the answer
@@ -629,9 +664,11 @@ class SpaceGraph:
         axes prefetched -- a sliced lens' system carries its dataset's axes, an unsliced one
         *is* the dataset's -- and :meth:`shapes` holds every level-0 shape.
         """
+        if self._lens_extents is not None:
+            return self._lens_extents
         extents: dict[int, dict[str, list[float]] | None] = {}
         for resident in self._residents:
-            if not isinstance(resident, models.Lens) or resident.pk in skip:
+            if not isinstance(resident, models.Lens):
                 continue
             names = [axis.name for axis in resident.coordinate_system.axes.all()]
             if isinstance(resident, models.ArrayLens):
@@ -649,6 +686,7 @@ class SpaceGraph:
                 mins, maxs = coords_logic.window_box(names, resident.windows_list)
             extent = self.extent_of(resident.coordinate_system, mins, maxs)
             extents[resident.pk] = extent or None
+        self._lens_extents = extents
         return extents
 
     def in_view(
@@ -747,76 +785,97 @@ def _meeting_spaces(
     return spaces
 
 
+Tags = set[tuple[str, int]]
+
+
+def _per_system(
+    info: "Info",
+    kind: str,
+    system: "models.CoordinateSystem",
+    compute: "Callable[[], tuple[T, Tags]]",
+) -> "tuple[T, Tags]":
+    """`compute()` once per request, kept across requests until a write touches its tags."""
+    loaders = getattr(info.context, "_loaders", None)
+    memo = loaders.setdefault(kind, {}) if loaders is not None else {}
+    if system.pk not in memo:
+        memo[system.pk] = graph_cache.shared(
+            info, (kind, system.pk), compute, lambda pair: pair[1]
+        )
+    return memo[system.pk]
+
+
+def _meeting(
+    info: "Info", system: "models.CoordinateSystem"
+) -> "tuple[list[tuple[models.CoordinateSystem, int]], Tags]":
+    """The populated meeting spaces of a drawing space, tagged with every space the walk visited."""
+
+    def compute() -> "tuple[list[tuple[models.CoordinateSystem, int]], Tags]":
+        visited = _meeting_spaces(system, info.context.request.organization)
+        populated = []
+        for space, depth in visited:
+            # A drawing space nothing is registered into holds no lens but the collection's
+            # own, and that is nearly every one of them; asking first saves the whole graph.
+            # A window over the collection itself lives there, and is the one lens that makes
+            # it worth it.
+            if (
+                depth == 0
+                and not models.Transformation.objects.filter(output=space).exists()
+                and not models.AnnotationLens.objects.filter(coordinate_system=space)
+                .exclude(windows=[])
+                .exists()
+            ):
+                continue
+            populated.append((space, depth))
+        return populated, {("cs", space.pk) for space, _ in visited}
+
+    return _per_system(info, _MEETING_KEY, system, compute)
+
+
 def _populated_meeting_spaces(
     info: "Info", system: "models.CoordinateSystem"
 ) -> "Iterator[tuple[models.CoordinateSystem, int, SpaceGraph]]":
     """The spaces a drawing space composes forward into that can hold a lens, nearest first, each with its hop count and its graph.
 
-    What "co-registered with an annotation" is walked over, shared by the two questions that
-    ask it -- which lenses a shape overlaps, and which lenses it can reach at all -- so they
-    cannot come to disagree about where a shape and a lens meet.
+    What every annotation-lens relation is walked over, so they cannot come to disagree about
+    where a shape and a lens meet.
     """
-    for space, depth in _meeting_spaces(system, info.context.request.organization):
-        # A drawing space nothing is registered into holds no lens but the collection's own,
-        # and that is nearly every one of them; asking first saves the whole graph. A window
-        # over the collection itself lives there, and is the one lens that makes it worth it.
-        if (
-            depth == 0
-            and not models.Transformation.objects.filter(output=space).exists()
-            and not models.AnnotationLens.objects.filter(coordinate_system=space)
-            .exclude(windows=[])
-            .exists()
-        ):
-            continue
+    for space, depth in _meeting(info, system)[0]:
         yield space, depth, for_request(info, space)
 
 
-def lenses_reachable_from(info: "Info", annotation: "models.Annotation") -> set[int]:
-    """The ids of the lenses co-registered with this annotation: every lens living in a space its collection's space reaches.
+def _reachable_lens_ids(info: "Info", system: "models.CoordinateSystem") -> set[int]:
+    """Every lens living in a space this drawing space reaches."""
 
-    The candidates :func:`lenses_overlapping` compares the shape against, without the
-    comparison: a lens over the dataset the shape was drawn on, whether or not the shape lies
-    inside it, and a lens over another dataset registered into a world the collection reaches.
-    What a picker offers once a shape is chosen -- the data the shape can be read against.
-    The lenses over its own collection are always among them, since they live in the very
-    space it is drawn in; a shape in a space with no edge out of it reaches those and no more.
-
-    The same price as the overlap: one :class:`SpaceGraph` per meeting space.
-    """
-    system = annotation.collection.coordinate_system_or_none
-    if system is None:
-        return set()
-    # Asked directly: the walk below skips a drawing space nothing is registered into.
-    reachable: set[int] = set(
-        models.Lens.objects.filter(coordinate_system_id=system.pk).values_list(
-            "pk", flat=True
+    def compute() -> "tuple[set[int], Tags]":
+        # Asked directly: the walk below skips a drawing space nothing is registered into.
+        reachable: set[int] = set(
+            models.Lens.objects.filter(coordinate_system_id=system.pk).values_list(
+                "pk", flat=True
+            )
         )
-    )
-    for _space, _depth, graph in _populated_meeting_spaces(info, system):
-        reachable |= graph.lens_ids()
-    return reachable
+        tags = set(_meeting(info, system)[1]) | {("cs", system.pk)}
+        for _space, _depth, graph in _populated_meeting_spaces(info, system):
+            reachable |= graph.lens_ids()
+            tags |= graph.tags()
+        return reachable, tags
+
+    return _per_system(info, _REACHABLE_KEY, system, compute)[0]
 
 
-def lenses_overlapping(info: "Info", annotation: "models.Annotation") -> set[int]:
-    """The ids of the lenses whose extent meets this annotation's, wherever the two are co-registered.
-
-    A lens over the dataset the annotation was drawn on, and equally a lens over another
-    dataset registered into a world the annotation's collection reaches. Both extents are
-    composed per request and compared in a space both push forward into; nothing is stored,
-    so the stale ``Annotation.bbox_cube`` this module's header describes is not consulted --
-    the box is taken from the shape's own vectors.
+def _overlapping(
+    info: "Info", annotation: "models.Annotation", only: int | None = None
+) -> set[int]:
+    """The lenses whose extent meets this annotation's; with `only`, just whether that one does.
 
     **Each lens is decided once, in the nearest space it lives in.** An axis-aligned box only
     grows under a rotation, so a world two registrations away would call an overlap that the
     dataset's own grid, where the comparison is exact, has already refused.
 
-    A lens the server cannot bound here -- reached against an edge, across a warp, or only per
-    index -- is left out: a filter has to answer yes or no, and it has not been shown to overlap.
-
-    The cost is one :class:`SpaceGraph` per meeting space, flat in the number of lenses.
+    A lens the server cannot bound there -- reached against an edge, across a warp, or only per
+    index -- is left out: a filter has to answer yes or no. The box comes from the shape's own
+    vectors, never the stale ``Annotation.bbox_cube``.
     """
-    collection = annotation.collection
-    system = collection.coordinate_system_or_none
+    system = annotation.collection.coordinate_system_or_none
     if system is None or not annotation.vectors:
         return set()
 
@@ -824,9 +883,8 @@ def lenses_overlapping(info: "Info", annotation: "models.Annotation") -> set[int
     pins = {
         name: float(value) for name, value in (annotation.coordinates or {}).items()
     }
-    # The shape's box in its drawing space: its vertices half a voxel padded on the axes they
-    # span, its pins as centres (the overlap test is inclusive, and a cell would touch both of
-    # its neighbours), and an axis it says nothing about left open.
+    # Vertices half a voxel padded on the axes they span, pins as centres, an axis the shape
+    # says nothing about left open.
     drawn = coords_logic.annotation_box(names, annotation.vectors, pins, padded=True)
     if drawn is None:
         return set()
@@ -836,32 +894,204 @@ def lenses_overlapping(info: "Info", annotation: "models.Annotation") -> set[int
     overlapping: set[int] = set()
     decided: set[int] = set()
     for space, depth, graph in _populated_meeting_spaces(info, system):
+        if only is not None and only not in graph.lens_ids():
+            continue
         box = graph.extent_of(system, mins, maxs)
         if box is None:
             continue
 
         if depth <= 1:
-            # A pin may also name an axis the drawing space lacks altogether -- "on channel 0"
-            # of the image under a (y, x) tracing. That is an index of the frame the shape was
-            # drawn against, so it is read there and no further out.
+            # A pin may name an axis the drawing space lacks -- "on channel 0" of the image
+            # under a (y, x) tracing. That is an index of the frame the shape was drawn
+            # against, so it is read there and no further out.
             space_axes = {axis.name for axis in space.axes.all()}
             for name, value in pins.items():
                 if name in space_axes and name not in names:
                     box[name] = [value, value]
 
-        for lens_id, extent in graph.lens_extents(skip=decided).items():
+        for lens_id, extent in graph.lens_extents().items():
+            if lens_id in decided or (only is not None and lens_id != only):
+                continue
             decided.add(lens_id)
-            # Half-open: both boxes are voxel-aligned (faces at halves), so a crop that begins
-            # on the row after the shape ends shares a face with it and no voxel. And only
-            # on an axis both bound: a lens windowed on `t` alone says nothing about where
-            # a rectangle lies in (y, x), and a vacuous conjunction is not an overlap shown.
+            # Half-open: both boxes are voxel-aligned, so a crop beginning on the row after the
+            # shape ends shares a face and no voxel. And only on an axis both bound: a vacuous
+            # conjunction is not an overlap shown.
             if (
                 extent is not None
                 and coords_logic.shares_a_bounded_axis(extent, box)
                 and coords_logic.boxes_overlap(extent, box, closed=False)
             ):
                 overlapping.add(lens_id)
+        if only is not None and only in decided:
+            break
     return overlapping
+
+
+def _drawn_on_keys(system: "models.CoordinateSystem") -> set[tuple]:
+    """The containers a collection's edges land in: the data it was drawn on."""
+    outputs = models.Transformation.objects.filter(
+        input=system, output__isnull=False
+    ).values_list("output_id", flat=True)
+    return {
+        key
+        for key in graph_logic.container_map(set(outputs)).values()
+        if key[0] != "system"
+    }
+
+
+def lenses_related_to(
+    info: "Info",
+    annotation: "models.Annotation",
+    relation: enums.AnnotationLensRelation,
+) -> Q:
+    """A `Q` over lenses: those related to this annotation by `relation`."""
+    if relation == enums.AnnotationLensRelation.TRACED_ON:
+        return (
+            Q(pk=annotation.traced_on_id) if annotation.traced_on_id else Q(pk__in=[])
+        )
+
+    system = annotation.collection.coordinate_system_or_none
+    if system is None:
+        return Q(pk__in=[])
+    if relation == enums.AnnotationLensRelation.DRAWN_ON:
+        keys = _drawn_on_keys(system)
+        if not keys:
+            return Q(pk__in=[])
+        return graph_logic.container_q(keys, field="coordinate_system")
+    if relation == enums.AnnotationLensRelation.REACHABLE:
+        return Q(pk__in=_reachable_lens_ids(info, system))
+    return Q(pk__in=_overlapping(info, annotation))
+
+
+def _connected_systems(
+    system: "models.CoordinateSystem", organization: Organization
+) -> set[int]:
+    """Every system joined to this one by edges, either way: a superset of whatever can meet it."""
+    component = {system.pk}
+    frontier = {system.pk}
+    while frontier:
+        pairs = models.Transformation.objects.filter(
+            Q(input_id__in=frontier) | Q(output_id__in=frontier),
+            output__isnull=False,
+            organization=organization,
+        ).values_list("input_id", "output_id")
+        frontier = {pk for pair in pairs for pk in pair} - component
+        component |= frontier
+    return component
+
+
+def annotations_related_to(
+    info: "Info", lens: "models.Lens", relation: enums.AnnotationLensRelation
+) -> Q:
+    """A `Q` over annotations: those related to this lens by `relation`.
+
+    The mirror of :func:`lenses_related_to`, and decided by the same functions, so the two
+    directions cannot disagree. Candidates are the collections joined to the lens by edges;
+    each is then asked the forward question.
+    """
+    if relation == enums.AnnotationLensRelation.TRACED_ON:
+        return Q(traced_on_id=lens.pk)
+
+    lens_system = lens.coordinate_system
+    if lens_system is None:
+        return Q(pk__in=[])
+    if relation == enums.AnnotationLensRelation.DRAWN_ON:
+        key = graph_logic.container_map([lens_system.pk]).get(lens_system.pk)
+        if key is None or key[0] == "system":
+            return Q(pk__in=[])
+        drawn = models.Transformation.objects.filter(
+            graph_logic.container_q([key], field="output"),
+            input__annotation_collections__isnull=False,
+        ).values("input_id")
+        return Q(collection__coordinate_system__in=drawn)
+
+    organization = info.context.request.organization
+    systems = models.CoordinateSystem.objects.filter(
+        pk__in=_connected_systems(lens_system, organization),
+        annotation_collections__isnull=False,
+    ).prefetch_related("axes")
+    reaching = [
+        system.pk for system in systems if lens.pk in _reachable_lens_ids(info, system)
+    ]
+    if relation == enums.AnnotationLensRelation.REACHABLE:
+        return Q(collection__coordinate_system__in=reaching)
+
+    # Overlap implies reach, so only the reaching collections' shapes are composed.
+    candidates = (
+        models.Annotation.objects.filter(
+            collection__coordinate_system__in=reaching,
+            collection__organization=organization,
+        )
+        .select_related("collection__coordinate_system")
+        .prefetch_related("collection__coordinate_system__axes")
+    )
+    return Q(
+        pk__in=[
+            annotation.pk
+            for annotation in candidates
+            if _overlapping(info, annotation, only=lens.pk)
+        ]
+    )
+
+
+@dataclass(frozen=True)
+class Placement:
+    """The route from a source space to a lens' space; `columns` are the source axes a point carries."""
+
+    columns: list[str]
+    source_axes: list[str]
+    path: list[tuple["models.Transformation", bool]]
+    destination_axes: list[str]
+
+
+def placement_onto(
+    info: "Info",
+    system: "models.CoordinateSystem",
+    lens: "models.Lens",
+    columns: list[str] | None = None,
+) -> Placement | None:
+    """Where points of `system` land on a lens: forward into the nearest space both reach, back out to the lens.
+
+    The meeting space is the nearest one both reach, as in :func:`_overlapping`. The legs' shared
+    tail cancels out. None when they never meet.
+    """
+    lens_system = lens.coordinate_system
+    if lens_system is None:
+        return None
+    names = [axis.name for axis in system.axes.all()]
+    destination = [axis.name for axis in lens_system.axes.all()]
+    columns = names if columns is None else columns
+    if lens_system.pk == system.pk:
+        return Placement(columns, names, [], destination)
+
+    for _space, _depth, graph in _populated_meeting_spaces(info, system):
+        if lens.pk not in graph.lens_ids():
+            continue
+        out = graph.path_into(system)
+        back = graph.path_into(lens_system)
+        if out is None or back is None:
+            continue
+        while out and back and out[-1][0].pk == back[-1][0].pk:
+            out, back = out[:-1], back[:-1]
+        route = out + [(edge, True) for edge, _ in reversed(back)]
+        return Placement(columns, names, route, destination)
+    return None
+
+
+def annotation_placement(
+    info: "Info", annotation: "models.Annotation", lens: "models.Lens"
+) -> Placement | None:
+    """Where an annotation's vertices land on a lens; `columns` are the axes its vertices span."""
+    system = annotation.collection.coordinate_system_or_none
+    if system is None or not annotation.vectors:
+        return None
+    names = [axis.name for axis in system.axes.all()]
+    columns = coords_logic.spanned_axes(
+        names, len(annotation.vectors[0]), annotation.coordinates or {}
+    )
+    if columns is None:
+        return None
+    return placement_onto(info, system, lens, columns)
 
 
 def for_request(info: "Info", space: "models.CoordinateSystem") -> SpaceGraph:
@@ -874,5 +1104,11 @@ def for_request(info: "Info", space: "models.CoordinateSystem") -> SpaceGraph:
 
     graphs = loaders.setdefault(_LOADER_KEY, {})
     if space.pk not in graphs:
-        graphs[space.pk] = SpaceGraph(space, organization=organization, loaders=loaders)
+        # Its own loaders: a graph shared across requests must not hold on to this one's.
+        graphs[space.pk] = graph_cache.shared(
+            info,
+            ("space", space.pk),
+            lambda: SpaceGraph(space, organization=organization, loaders={}),
+            SpaceGraph.tags,
+        )
     return graphs[space.pk]

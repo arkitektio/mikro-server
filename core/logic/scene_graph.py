@@ -25,7 +25,7 @@ from kante.types import Info
 
 from core import enums, models
 from core.logic import graph as graph_logic
-from core.logic import placement
+from core.logic import graph_cache, placement
 
 #: Where a `SceneGraph` memo lives on the request context, keyed by scene pk.
 _LOADER_KEY = "scene_graphs"
@@ -73,8 +73,14 @@ class SceneGraph(placement.PlacementGraph):
                 layer_systems.add(source.pk)
 
         super().__init__(scene.world, seed_systems=layer_systems, loaders=loaders)
+        self._layer_systems = layer_systems
 
         self._levels: dict[int, list[models.DataArray]] | None = None
+
+    def tags(self) -> set[tuple[str, int]]:
+        """What this graph is built from, for `graph_cache`: its scene, and the systems it walked."""
+        systems = self.universe.systems() | self._layer_systems
+        return {("cs", pk) for pk in systems} | {("scene", self.scene.pk)}
 
     def _data_arrays(self, dataset_id: int) -> list["models.DataArray"]:
         """The pyramid levels of one dataset, from a single query covering every dataset in the scene."""
@@ -232,9 +238,7 @@ def for_request(info: "Info", scene: "models.Scene") -> SceneGraph:
     for exactly this (``kante.context.HttpContext``). Without it, every layer of a scene
     would rebuild the scene's whole edge universe to ask its one question about it.
 
-    ``loaders`` is handed on to the universe, which memoizes the world's edges under its own
-    key: two scenes over one world in a single request then share that fetch, because those
-    edges are the world's and not either scene's.
+    For queries it is also kept across requests while the graph version holds (`graph_cache`).
     """
     context = info.context
     loaders = getattr(context, "_loaders", None)
@@ -243,5 +247,10 @@ def for_request(info: "Info", scene: "models.Scene") -> SceneGraph:
 
     graphs = loaders.setdefault(_LOADER_KEY, {})
     if scene.pk not in graphs:
-        graphs[scene.pk] = SceneGraph(scene, loaders=loaders)
+        graphs[scene.pk] = graph_cache.shared(
+            info,
+            ("scene", scene.pk),
+            lambda: SceneGraph(scene, loaders={}),
+            SceneGraph.tags,
+        )
     return graphs[scene.pk]
