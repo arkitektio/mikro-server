@@ -6,7 +6,6 @@ paths are never stored. So it is a walk, and the second half of this module is w
 price down: one graph per space the annotation reaches, flat in everything else.
 """
 
-
 import pytest
 from asgiref.sync import sync_to_async
 from kante.context import HttpContext

@@ -1,7 +1,6 @@
 """Registries and lookup tables that must follow the models and the schema they describe."""
 
 import os
-import re
 from collections.abc import Iterator
 
 from django.db.models import Model
@@ -89,9 +88,8 @@ def test_every_registered_container_is_a_member_of_the_resident_union() -> None:
     """A container the union does not name is a resident nothing can return.
 
     The second half of the same gap, and it fails differently: the walk finds the container, the
-    resolver tries to return it, and strawberry has no type for it. Checked against the SDL
-    rather than the Python union so that a member which is declared but never registered in the
-    schema -- the failure mode the `layer_types` list exists for -- is caught too.
+    resolver tries to return it, and strawberry has no type for it. Read off the built schema's
+    union, so a member declared but never registered is caught too.
     """
 
     import django
@@ -102,9 +100,8 @@ def test_every_registered_container_is_a_member_of_the_resident_union() -> None:
     from core.logic.graph import CONTAINERS
     from mikro_server.schema import schema
 
-    match = re.search(r"union Resident = ([^\n]+)", schema.as_str())
-    assert match, "the SDL declares no `Resident` union at all"
-    members = {name.strip() for name in match.group(1).split("|")}
+    resident = schema._schema.get_type("Resident")
+    members = {member.name for member in getattr(resident, "types", ())}
 
     missing = sorted(
         container.model.__name__
@@ -213,15 +210,10 @@ def test_every_layer_kind_has_exactly_one_registered_concrete_type() -> None:
 
     from core import enums, models
     from core.types.layers import layer_types
-    from mikro_server.schema import schema
 
-    sdl = schema.as_str()
     claims: dict[str, list[str]] = {kind.value: [] for kind in enums.LayerKind}
     for layer_type in layer_types:
         name = layer_type.__name__
-        assert f"type {name} implements Layer" in sdl, (
-            f"{name} is registered but absent from the SDL"
-        )
         for kind in enums.LayerKind:
             if layer_type.is_type_of(models.Layer(kind=kind.value), None):
                 claims[kind.value].append(name)

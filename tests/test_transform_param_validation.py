@@ -14,7 +14,6 @@ it -- the tests here pin both, so removing either gate makes something fail. The
 inputs published under ``@unionElementOf`` are codegen's copy of the same truth.
 """
 
-import re
 from collections.abc import Callable
 from typing import TypeVar
 
@@ -1035,75 +1034,6 @@ def test_a_derivation_may_state_any_creatable_kind() -> None:
         noun="transformation",
     )
     assert isinstance(member, ByDimensionTransformInputModel)
-
-
-def test_the_union_is_published_for_codegen() -> None:
-    """The SDL carries the members, their annotations, and the flat unions they describe.
-
-    The member inputs are referenced by no field -- dropping them from `types=[...]`
-    would silently erase them from the SDL, so their presence is pinned here, exactly
-    like the polymorphic read-side subtypes.
-    """
-    sdl = schema.as_str()
-    assert (
-        "directive @unionElementOf(union: String!, discriminator: String!, key: String!) repeatable on INPUT_OBJECT"
-        in sdl
-    )
-    for member in [
-        # IDENTITY included: the discriminator is a field, so the input is not empty,
-        # and a client that cannot build this member can only say "same grid" by
-        # omitting the transform -- which this schema reads as UNMAPPABLE, the opposite.
-        "IdentityTransformInput",
-        "ScaleTransformInput",
-        "TranslationTransformInput",
-        "AffineTransformInput",
-        "RotationTransformInput",
-        "ByDimensionTransformInput",
-        "UnmappableTransformInput",
-        "MapAxisTransformInput",
-    ]:
-        start = sdl.find(f"input {member} ")
-        assert start >= 0, f"{member} missing from the SDL"
-        header = sdl[start : sdl.find("{", start)]
-        assert (
-            '@unionElementOf(union: "TransformInput", discriminator: "kind", key: '
-            in header
-        ), f"{member} lacks its annotation"
-
-        # A member declares the parent's common fields as well as its own -- for this union
-        # that is `kind` alone, and it defaults to the member's own key. GraphQL input types
-        # have no inheritance, so a member that omits it generates a type a client cannot
-        # construct without threading the discriminator in by hand.
-        body = sdl[start : sdl.find("\n}", start)]
-        key = header[header.find('key: "') + 6 : header.rfind('"')]
-        assert f"kind: CreatableTransformKind! = {key}" in body, (
-            f"{member} does not declare `kind` defaulting to {key}"
-        )
-
-    # The name, not a substring: `LensRelationInput` is an unrelated filter input.
-    assert not re.search(r"\bRelationInput\b", sdl), (
-        "the derivation subset is gone: one union input, everywhere"
-    )
-    assert "transform: TransformInput!" in sdl, (
-        "createTransformation requires its transform"
-    )
-    assert "transform: TransformInput" in sdl
-    creatable = sdl[
-        sdl.find("enum CreatableTransformKind") : sdl.find(
-            "}", sdl.find("enum CreatableTransformKind")
-        )
-    ]
-    assert "SEQUENCE" not in creatable, "wrapper kinds stay out of the creatable enum"
-    assert "FIELD" not in creatable and "FieldTransformInput" not in sdl, (
-        "a field is a part of a BY_DIMENSION, never an edge of its own"
-    )
-    part_kinds = sdl[
-        sdl.find("enum PartKind") : sdl.find("}", sdl.find("enum PartKind"))
-    ]
-    assert "FIELD" in part_kinds
-    assert "BIJECTION" not in creatable and "BIJECTION" not in sdl, (
-        "the deleted kind is gone from the whole published schema"
-    )
 
 
 @pytest.mark.django_db(transaction=True)

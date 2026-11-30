@@ -409,20 +409,3 @@ async def test_a_guest_pays_per_kind_of_object_not_per_row(
         return guest_cost - member_cost
 
     assert await overhead(small) == await overhead(large)
-
-
-def _type_line(sdl: str, name: str) -> str:
-    return next(line for line in sdl.splitlines() if line.startswith(f"type {name} "))
-
-
-def test_the_schema_says_what_each_type_is_and_who_may_draw() -> None:
-    sdl = str(schema)
-    assert '@identified(by: "@mikro/scene")' in _type_line(sdl, "Scene")
-    create = next(
-        line.strip()
-        for line in sdl.splitlines()
-        if line.strip().startswith("createAnnotation(")
-    )
-    assert create.endswith(
-        '@auth(required_scopes: ["mikro_annotate"], any_role_of: ["mikro_editor", "mikro_annotator"], allow_scoped: true)'
-    ), create

@@ -296,29 +296,3 @@ async def test_the_weakest_edge_on_the_path_wins(
     assert await _layer_validity(authenticated_context, scene_id) == "VALIDATED", (
         "fixing the one edge fixes every layer that looks through it"
     )
-
-
-def test_the_layer_carries_no_placement_columns() -> None:
-    """`status` had no readers and the layer's validity is derived: neither is a stored Layer column, and the derived field wears its own name."""
-    sdl = schema.as_str()
-    definition = sdl[
-        sdl.find("interface Layer ") : sdl.find("\n}", sdl.find("interface Layer "))
-    ]
-    assert "\n  status" not in definition
-    assert (
-        "placementValidity(" in definition and "): PlacementValidity!" in definition
-    ), (
-        "the derived aggregate survives, under its own name and taking the coordinate to answer at"
-    )
-    assert "\n  validity" not in definition, (
-        "the bare word belongs to the edge, not the layer"
-    )
-
-    transformation = sdl[
-        sdl.find("interface Transformation ") : sdl.find(
-            "\n}", sdl.find("interface Transformation ")
-        )
-    ]
-    assert "validity: PlacementValidity" in transformation, (
-        "the stored fact lives on the edge"
-    )

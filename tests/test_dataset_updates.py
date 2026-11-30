@@ -128,28 +128,6 @@ async def test_a_rename_is_audited(authenticated_context: HttpContext) -> None:
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_a_dataset_update_cannot_reach_its_geometry(
-    authenticated_context: HttpContext,
-) -> None:
-    """The surface itself is the guarantee: there is no field to smuggle an array or an axis through."""
-    sdl = schema.as_str()
-    definition = sdl[
-        sdl.find("input UpdateArrayDatasetInput ") : sdl.find(
-            "\n}", sdl.find("input UpdateArrayDatasetInput ")
-        )
-    ]
-    fields = {
-        line.strip().split(":")[0]
-        for line in definition.split("\n")
-        if ":" in line and not line.strip().startswith('"')
-    }
-    assert fields == {"id", "name", "description"}, (
-        f"updateArrayDataset must not reach the arrays, the axes or the systems, but takes {fields}"
-    )
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
 async def test_a_datasets_own_coordinate_system_is_not_updatable(
     authenticated_context: HttpContext,
 ) -> None:

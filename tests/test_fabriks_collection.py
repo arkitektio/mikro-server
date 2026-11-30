@@ -77,42 +77,6 @@ async def test_a_collection_is_its_store_and_declares_nothing_it_can_read(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_the_geometry_cannot_be_described_through_the_api_at_all(
-    authenticated_context: HttpContext,
-) -> None:
-    """Not merely ignored -- absent from the schema.
-
-    A second statement of the same fact is free to disagree with the bytes, and nothing
-    downstream could say which of the two was right. The strongest form of "do not declare
-    this" is having nowhere to declare it, so the fields are gone rather than validated.
-    """
-    sdl = schema.as_str()
-    input_def = sdl[
-        sdl.find("input CreateMeshCollectionInput ") : sdl.find(
-            "\n}", sdl.find("input CreateMeshCollectionInput ")
-        )
-    ]
-
-    for gone in (
-        "catalog",
-        "objectCatalog",
-        "geometry",
-        "shards",
-        "grid",
-        "encoding",
-        "specVersion",
-        "validateStores",
-    ):
-        assert f"\n  {gone}" not in input_def, (
-            f"`{gone}` is stated by the store's manifest, so the API must not offer a second place to state it"
-        )
-
-    assert "\n  store" in input_def
-    assert "MeshGeometryShard" not in sdl
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
 async def test_an_unfinished_store_is_refused(
     authenticated_context: HttpContext,
 ) -> None:

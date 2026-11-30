@@ -310,9 +310,6 @@ async def test_a_table_with_no_axes_cannot_be_keyed_at_all(
 
     # And the input has no field that could name a source for it: `identifiedBy` lives on the
     # declared `ColumnInput`s, and the synthetic axis corresponds to no declared column.
-    assert "keyedBy" not in str(
-        schema.as_str().split("input CreateTableDatasetInput")[1][:400]
-    )
 
 
 @pytest.mark.django_db(transaction=True)

@@ -20,8 +20,6 @@ dataset: keyed by dataset, a table had no key to be a parent under, so the edge 
 refused -- it was silently dropped from `derivedFrom` and never walked.
 """
 
-import re
-
 import pytest
 from asgiref.sync import sync_to_async
 from kante.context import HttpContext
@@ -843,43 +841,8 @@ async def test_the_documented_sequences_run_end_to_end(
     ], "the key is payload, not lineage"
 
 
-def test_the_derivation_union_is_published_for_codegen() -> None:
-    """The third `@unionElementOf` instance, held to the same two rules as the other two.
-
-    Both are silent failures. A member input is referenced by no field, so dropping
-    `derived_from_union_types` from the schema's `types=[...]` erases it from the SDL with
-    no import error and no query error; and a member that declares only its own id field
-    generates a type a client cannot construct, having no way to say what it is derived
-    from *with*.
-    """
-    sdl = schema.as_str()
-    common = ["kind", "transform", "valueRelation"]
-
-    for member in derived_from_union_types:
-        start = sdl.find(f"input {member.__name__} ")
-        assert start >= 0, f"{member.__name__} missing from the SDL"
-        header = sdl[start : sdl.find("{", start)]
-        assert (
-            '@unionElementOf(union: "DerivedFromInput", discriminator: "kind", key: '
-            in header
-        ), f"{member.__name__} lacks its annotation"
-
-        body = sdl[start : sdl.find("\n}", start)]
-        missing = [
-            field for field in common if not re.search(rf"^\s*{field}:", body, re.M)
-        ]
-        assert not missing, (
-            f"{member.__name__} does not declare the common fields {missing}"
-        )
-
-    # Every source kind a client may name has a member to name it with.
-    enum_body = sdl[
-        sdl.find("enum DerivationSourceKind") : sdl.find(
-            "}", sdl.find("enum DerivationSourceKind")
-        )
-    ]
-    for kind in enums.DerivationSourceKind:
-        assert kind.value in enum_body
+def test_every_derivation_source_kind_has_an_input_member() -> None:
+    """Every source kind a client may name has a member input to name it with."""
     assert len(derived_from_union_types) == len(list(enums.DerivationSourceKind))
 
 

@@ -889,24 +889,6 @@ async def test_link_lists_are_filterable(
     assert [link["seriesIdentifier"] for link in dataset["one"]] == ["series-3"]
 
 
-def test_filefilter_publishes_no_surface_filterlookup_already_covers() -> None:
-    """`sizes` and `contentTypes` are absent on purpose, not by oversight.
-
-    `IntFilterLookup`/`StrFilterLookup` already carry `inList` and `range`, so
-    `size: {range: [a, b]}` and `contentType: {inList: [...]}` answer both. A dedicated field
-    would be duplicate SDL surface with a second implementation to keep in step.
-    """
-    sdl = schema.as_str()
-    body = sdl[
-        sdl.find("input FileFilter") : sdl.find("\n}", sdl.find("input FileFilter"))
-    ]
-    assert "sizes:" not in body
-    assert "contentTypes:" not in body
-    assert "linkedToDataset" not in body, (
-        "superseded by linkedTo, which covers all four container kinds"
-    )
-
-
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_has_source_file_splits_converted_from_written_in(

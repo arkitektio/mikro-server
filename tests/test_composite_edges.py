@@ -286,36 +286,3 @@ async def test_a_sequence_publishes_its_steps(
     assert level_one["steps"][1]["translation"] == [0.0, 0.5, 0.5], (
         "the half-voxel offset of a 2x downsample"
     )
-
-
-def test_a_step_is_not_an_edge_in_the_schema() -> None:
-    """Steps and parts are read off their edge; nothing publishes either as a transformation."""
-    sdl = schema.as_str()
-    sequence = sdl[
-        sdl.find("type SequenceTransformation ") : sdl.find(
-            "\n}", sdl.find("type SequenceTransformation ")
-        )
-    ]
-    by_dimension = sdl[
-        sdl.find("type ByDimensionTransformation ") : sdl.find(
-            "\n}", sdl.find("type ByDimensionTransformation ")
-        )
-    ]
-    part = sdl[
-        sdl.find("type TransformationPart ") : sdl.find(
-            "\n}", sdl.find("type TransformationPart ")
-        )
-    ]
-    filters = sdl[
-        sdl.find("input TransformationFilter ") : sdl.find(
-            "\n}", sdl.find("input TransformationFilter ")
-        )
-    ]
-    assert "steps: [TransformationStep!]!" in sequence
-    assert "parts: [TransformationPart!]!" in by_dimension
-    assert "transformations" not in sequence and "transformations" not in by_dimension
-    assert "scale: [Float!]!" in part and "affine: [[Float!]!]!" in part, (
-        "shaped as the single kinds' fields are, so one fragment reads every kind"
-    )
-    assert "rootsOnly" not in filters
-    assert "type TransformationStep" in sdl

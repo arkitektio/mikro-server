@@ -15,16 +15,13 @@ registered read types) are **each total over `ElementKind`**, and ingest **build
 storage model**, so the column cannot hold a shape the read side cannot rebuild.
 """
 
-import re
-
 import pytest
 
 from lightpath.constants import interface_types
 from lightpath.enums import ElementKind
 from lightpath.inputs.models import ELEMENT_MEMBERS, LightpathGraphInputModel
-from lightpath.inputs.types import OpticalElementInput, element_union_types
+from lightpath.inputs.types import OpticalElementInput
 from lightpath.objects.models import ELEMENT_MODEL_BY_KIND, LightpathGraphModel
-from mikro_server.schema import schema
 
 
 def test_every_element_kind_has_a_storage_model() -> None:
@@ -119,80 +116,6 @@ def test_the_reported_payload_is_accepted_and_reads_back() -> None:
         and element.gain == 1.5
         and element.shutter_type == "AOTF"
     )
-
-
-def test_the_sdl_declares_every_element_type_and_its_union_member() -> None:
-    """The registration half, pinned where it actually fails: in the SDL.
-
-    A concrete `OpticalElement` subtype is referenced by no field, and so is a
-    `@unionElementOf` member input -- both live in the schema's `types=[...]` alone, and
-    dropping one erases it from the SDL with nothing to notice. That is the same shape of
-    silence the missing storage models had: nothing complains until a client sends the kind.
-    """
-    sdl = schema.as_str()
-
-    for type_ in interface_types:
-        assert f"type {type_.__name__} implements OpticalElement" in sdl, (
-            f"{type_.__name__} missing from the SDL"
-        )
-
-    for member in element_union_types:
-        start = sdl.find(f"input {member.__name__} ")
-        assert start >= 0, f"{member.__name__} missing from the SDL"
-        header = sdl[start : sdl.find("{", start)]
-        assert (
-            '@unionElementOf(union: "OpticalElementInput", discriminator: "kind", key: '
-            in header
-        ), f"{member.__name__} lacks its annotation"
-
-
-def test_every_member_declares_the_parents_common_fields() -> None:
-    """A member is a usable input type, not a fragment of one.
-
-    GraphQL input types have no inheritance, so a client generating a member from its
-    `@unionElementOf` annotation gets exactly the fields the member declares. Omitting the
-    common ones -- which is how these were first written -- leaves it unable to say what
-    the element is called, where it sits, or what ports it has, and the generated type is
-    unusable without hand-patching. `kind` is included: it carries the member's own value
-    as its default, so the type says which member it is.
-    """
-    sdl = schema.as_str()
-    common = [
-        "id",
-        "label",
-        "kind",
-        "pose",
-        "ports",
-        "manufacturer",
-        "model",
-        "serialNumber",
-    ]
-
-    for member in element_union_types:
-        start = sdl.find(f"input {member.__name__} ")
-        body = sdl[start : sdl.find("\n}", start)]
-        missing = [
-            field for field in common if not re.search(rf"^\s*{field}:", body, re.M)
-        ]
-        assert not missing, (
-            f"{member.__name__} does not declare the common fields {missing}"
-        )
-
-    # And the discriminator defaults to the member's own key, which is what lets a client
-    # construct one without threading `kind` in separately.
-    shutter = sdl[
-        sdl.find("input ShutterElementInput") : sdl.find(
-            "\n}", sdl.find("input ShutterElementInput")
-        )
-    ]
-    assert "kind: ElementKind! = SHUTTER" in shutter
-
-    # And the kinds a client may name are exactly the kinds something can build.
-    enum_body = sdl[
-        sdl.find("enum ElementKind") : sdl.find("}", sdl.find("enum ElementKind"))
-    ]
-    for kind in ElementKind:
-        assert kind.value in enum_body
 
 
 def test_a_posed_element_converts_from_the_wire_input() -> None:

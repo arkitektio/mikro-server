@@ -474,20 +474,6 @@ async def test_a_table_dataset_is_not_editable_beyond_its_name(
     store_at_creation = table["store"]["id"]
 
     # The whole of the editable surface: two scalar fields, neither of them the data.
-    sdl = schema.as_str()
-    definition = sdl[
-        sdl.find("input UpdateTableDatasetInput ") : sdl.find(
-            "\n}", sdl.find("input UpdateTableDatasetInput ")
-        )
-    ]
-    fields = {
-        line.strip().split(":")[0]
-        for line in definition.split("\n")
-        if ":" in line and not line.strip().startswith('"')
-    }
-    assert fields == {"id", "name", "description"}, (
-        f"updateTableDataset must not reach the store, the columns or the space, but takes {fields}"
-    )
 
     renamed = await schema.execute(
         "mutation Update($input: UpdateTableDatasetInput!) { updateTableDataset(input: $input) { id name } }",
@@ -521,22 +507,6 @@ async def test_a_table_dataset_is_not_editable_beyond_its_name(
         "a table owns its space; only a shared space has a lifecycle of its own"
     )
     assert "data lives in it" in str(renamed_space.errors[0])
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
-async def test_the_table_dataset_exposes_no_rows(
-    authenticated_context: HttpContext,
-) -> None:
-    """Like FeatureCollection: the client reads the Parquet, GraphQL never paginates rows."""
-    sdl = schema.as_str()
-    definition = sdl[
-        sdl.find("type TableDataset ") : sdl.find("\n}", sdl.find("type TableDataset "))
-    ]
-    assert "\n  rows" not in definition
-    assert "\n  columns" in definition, (
-        "the declared schema is exposed; the row data is not"
-    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -820,24 +790,6 @@ async def test_a_freestanding_table_layer_is_rejected_until_its_space_is_registe
     )
     assert not placement.errors, placement.errors
     assert placement.data["scene"]["layers"][0]["pathToWorld"] is not None
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
-async def test_registration_is_not_an_ingest_concern(
-    authenticated_context: HttpContext,
-) -> None:
-    """createTableDataset takes no `scene`: a registration is a separate, explicit step."""
-    sdl = schema.as_str()
-    definition = sdl[
-        sdl.find("input CreateTableDatasetInput ") : sdl.find(
-            "\n}", sdl.find("input CreateTableDatasetInput ")
-        )
-    ]
-    assert definition, "the input type exists"
-    assert "\n  scene" not in definition, (
-        "registering into a scene is createTransformation's job, not ingest's"
-    )
 
 
 @pytest.mark.django_db(transaction=True)

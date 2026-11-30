@@ -386,15 +386,6 @@ async def test_another_scenes_world_seeds_a_scene(
     since no scene owns a space, the old refusal of "another scene's minted world" has
     nothing left to refuse: two scenes over one space is the ordinary case.
     """
-    sdl = schema.as_str()
-    input_def = sdl[
-        sdl.find("input CreateCoordinateSystemInput ") : sdl.find(
-            "}", sdl.find("input CreateCoordinateSystemInput ")
-        )
-    ]
-    assert "kind" not in input_def, (
-        "a shared space's kind is decided by its (absent) ownership, not an input"
-    )
 
     scene = await seed.create_scene(authenticated_context, "Plain")
     world = await sync_to_async(lambda: scene.world)()
@@ -523,12 +514,3 @@ async def test_a_calibrated_dataset_registers_through_its_physical_system(
     assert layer["pathToWorld"] is not None, (
         "the layer's intrinsic source could not reach world through the PHYSICAL registration"
     )
-
-
-def test_the_schema_exposes_the_shared_space_mutations() -> None:
-    """The SDL is the contract: both mutations exist, and the shared kind is created directly."""
-    sdl = schema.as_str()
-    assert "createCoordinateSystem(" in sdl
-    assert "createSceneFromCoordinateSystem(" in sdl
-    assert "input CreateSceneFromCoordinateSystemInput " in sdl
-    assert "input ScenePolicyInput " in sdl

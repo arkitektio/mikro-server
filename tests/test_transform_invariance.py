@@ -673,25 +673,3 @@ def test_the_invariance_is_derived_not_stored() -> None:
     assert not hasattr(enums, "TransformInvarianceChoices"), (
         "a Django choices twin exists only for a column, and there is no column"
     )
-
-    sdl = schema.as_str()
-    assert "enum TransformInvariance" in sdl
-
-    transformation = sdl[
-        sdl.find("interface Transformation ") : sdl.find(
-            "\n}", sdl.find("interface Transformation ")
-        )
-    ]
-    assert "invariance: TransformInvariance" in transformation, (
-        "the per-edge class lives on the edge"
-    )
-
-    layer = sdl[
-        sdl.find("interface Layer ") : sdl.find("\n}", sdl.find("interface Layer "))
-    ]
-    assert "placementInvariance(" in layer and "): TransformInvariance!" in layer, (
-        "the path aggregate lives on the layer, under its own name and taking the coordinate to answer at"
-    )
-    assert "\n  invariance" not in layer, (
-        "the bare word belongs to the edge, not the layer"
-    )

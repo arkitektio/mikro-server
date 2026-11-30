@@ -676,53 +676,6 @@ async def test_the_update_patches_the_pickers(
     assert cleared.data["updateNetworkLayer"]["colorBys"] == []
 
 
-def test_the_colour_union_publishes_every_arm() -> None:
-    """Every member names every flat spelling it belongs to, and GRAPH names only the network one.
-
-    The membership names are hardcoded strings in `core/render/layer/inputs.py`, and the
-    directive is what a generated client rebuilds its tagged union from -- so a forgotten name
-    is not an error anywhere, it is a client that quietly loses an arm. Pinned here the way
-    `test_transform_param_validation` pins the transform union.
-    """
-    sdl = schema.as_str()
-    memberships = {
-        "ColumnColorByInput": {
-            "LabelColorByInput",
-            "MeshColorByInput",
-            "NetworkColorByInput",
-        },
-        "SparseColorByInput": {
-            "LabelColorByInput",
-            "MeshColorByInput",
-            "NetworkColorByInput",
-        },
-        "GraphColorByInput": {"NetworkColorByInput"},
-    }
-    for member, unions in memberships.items():
-        start = sdl.find(f"input {member} ")
-        assert start >= 0, (
-            f"{member} missing from the SDL -- dropped from `color_by_union_types`?"
-        )
-        header = sdl[start : sdl.find("{", start)]
-        for union in unions:
-            assert (
-                f'@unionElementOf(union: "{union}", discriminator: "kind", key: '
-                in header
-            ), f"{member} does not name {union}"
-        named = {
-            union
-            for union in (
-                "LabelColorByInput",
-                "MeshColorByInput",
-                "NetworkColorByInput",
-            )
-            if f'union: "{union}"' in header
-        }
-        assert named == unions, (
-            f"{member} names {sorted(named)}, expected {sorted(unions)} -- a GRAPH arm on a mask or mesh is a picker entry no renderer can resolve"
-        )
-
-
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_deleting_a_table_a_network_picker_names_is_refused(

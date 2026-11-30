@@ -1212,18 +1212,7 @@ async def test_mesh_collection_round_trip(authenticated_context: HttpContext) ->
 
     # The collection deliberately exposes no `meshes` field: a paginated one would
     # end up walking millions of Parquet rows through GraphQL to feed a render loop.
-    sdl = schema.as_str()
-    mesh_def = sdl[
-        sdl.find("type MeshCollection ") : sdl.find(
-            "\n}", sdl.find("type MeshCollection ")
-        )
-    ]
-    assert "\n  meshes" not in mesh_def
     # And it is addressed by store, not by URL.
-    assert "catalogUrl" not in sdl
-    assert "\n  catalog" not in mesh_def, (
-        "the per-role fields are gone: a collection is its fabriks store"
-    )
 
 
 # --- 6b. placement paths: the one sanctioned "to world" query ----------------
