@@ -1553,6 +1553,27 @@ class SceneFilter(IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin):
             }
         )
 
+    @kante.filter_field(
+        description=(
+            "Filter to the scenes drawing something computed from this annotation: a layer over a container whose derivation names the shape (what its `derivedResidents` lists), "
+            "or over a selection of one. Where an analysis of a drawn shape put its results; with `ordering: [{createdAt: DESC}]` and a limit of 1, the latest"
+        )
+    )
+    def shows_derived_from_annotation(
+        self, info: Info, value: strawberry.ID, prefix: str
+    ) -> Q:
+        derived = models.Transformation.objects.filter(annotation_id=value).values(
+            "input_id"
+        )
+        layers = models.Layer.objects.filter(
+            Q(lens__coordinate_system__in=derived)
+            | Q(lens__arraylens__dataset__coordinate_system__in=derived)
+            | Q(lens__meshlens__mesh_collection__coordinate_system__in=derived)
+            | Q(lens__tablelens__table_dataset__coordinate_system__in=derived)
+            | Q(lens__sparselens__sparse_dataset__coordinate_system__in=derived)
+        )
+        return Q(**{f"{prefix}pk__in": layers.values("scene_id")})
+
     # Named `defaultForLens`, not `defaultFor`, because the *field* `Scene.defaultFor` is already
     # the list of lenses nominating this scene. One name meaning a list on the type and a single
     # id on its filter is the sort of thing that reads fine while being written and confuses

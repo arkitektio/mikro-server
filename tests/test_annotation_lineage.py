@@ -51,6 +51,12 @@ query DerivedFrom($id: ID!) {
 }
 """
 
+SCENES_OF_SHAPE = """
+query ScenesOfShape($id: ID!) {
+  scenes(filters: {showsDerivedFromAnnotation: $id}, ordering: [{createdAt: DESC}], pagination: {limit: 1}) { id }
+}
+"""
+
 DELETE_ANNOTATION = (
     "mutation D($input: DeleteAnnotationInput!) { deleteAnnotation(input: $input) }"
 )
@@ -302,6 +308,22 @@ async def test_a_dataset_names_the_shape_it_was_computed_from(
     assert (await _lineage(ctx, sibling["id"]))["derivedResidents"] == [], (
         "the collection is shared, the lineage is the shape's"
     )
+
+    cropped = await models.ArrayDataset.objects.aget(pk=cropped_id)
+    shown = await seed.create_scene(ctx, "Results")
+    await models.Layer.objects.acreate(
+        kind="intensity", scene=shown, lens=await seed.create_lens(ctx, cropped)
+    )
+    for shape, expected in ((rectangle, [{"id": str(shown.pk)}]), (sibling, [])):
+        found = await schema.execute(
+            SCENES_OF_SHAPE,
+            context_value=_fresh_request(ctx),
+            variable_values={"id": shape["id"]},
+        )
+        assert not found.errors, found.errors
+        assert found.data["scenes"] == expected, (
+            "a scene drawing what was computed from the shape is found by the shape, and only by it"
+        )
 
 
 @pytest.mark.django_db(transaction=True)
