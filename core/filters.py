@@ -422,20 +422,13 @@ class CreatedThroughFilterMixin:
 
 @strawberry.input
 class CreatedWithAppFilterMixin:
-    """For models with a provenance history: the app a row was made with."""
+    """For models that record their client: the app a row was made with."""
 
     @kante.filter_field(
-        description="Filter by the app it was made with (its identifier, e.g. 'openuc'): through one of the app's clients, by a task or not, as the row's creation provenance record names it"
+        description="Filter by the app it was made with (its identifier, e.g. 'openuc'): through one of the app's clients, by a task or not"
     )
     def created_with_app(self, info: Info, value: str, prefix: str) -> Q:
-        # One creation record per row, so the join never duplicates; both conditions sit
-        # on the same history row.
-        return Q(
-            **{
-                f"{prefix}provenance_entries__history_type": "+",
-                f"{prefix}provenance_entries__client__release__app__identifier": value,
-            }
-        )
+        return Q(**{f"{prefix}creator_client__release__app__identifier": value})
 
 
 # Store filters
@@ -658,7 +651,11 @@ FILE_LINK_CONTAINER_COLUMNS: dict[enums.FileLinkContainerKind, str] = {
 
 @kante.filter_type(models.FileLink)
 class FileLinkFilter(
-    IdsFilterMixin, OwnedFilterMixin, CreatedThroughFilterMixin, SharingFilterMixin
+    CreatedWithAppFilterMixin,
+    IdsFilterMixin,
+    OwnedFilterMixin,
+    CreatedThroughFilterMixin,
+    SharingFilterMixin,
 ):
     """Filters for the links between a file and the data it encodes."""
 
@@ -974,6 +971,7 @@ class ArrayDatasetFilter(
 
 @kante.filter_type(models.Animation)
 class AnimationFilter(
+    CreatedWithAppFilterMixin,
     IdsFilterMixin,
     NameSearchFilterMixin,
     OwnedFilterMixin,
@@ -990,6 +988,7 @@ class AnimationFilter(
 
 @kante.filter_type(models.SceneSnapshot)
 class SceneSnapshotFilter(
+    CreatedWithAppFilterMixin,
     IdsFilterMixin,
     NameSearchFilterMixin,
     OwnedFilterMixin,
@@ -1029,7 +1028,9 @@ class DataArrayFilter(IdsFilterMixin):
 
 
 @kante.filter_type(models.AnnotationCollection)
-class AnnotationCollectionFilter(IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin):
+class AnnotationCollectionFilter(
+    CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin
+):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
         self,
@@ -1083,7 +1084,9 @@ class AnnotationCollectionFilter(IdsFilterMixin, OwnedFilterMixin, SharingFilter
 
 
 @kante.filter_type(models.Annotation)
-class AnnotationFilter(IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin):
+class AnnotationFilter(
+    CreatedWithAppFilterMixin, IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin
+):
     id: auto
     name: FilterLookup[str] | None
     description: FilterLookup[str] | None
@@ -1240,7 +1243,11 @@ def _lens_spec_q(kind: "type[models.Lens]", value: "Sequence[Enum]", prefix: str
 
 @kante.filter_type(models.Lens)
 class LensFilter(
-    IdsFilterMixin, OwnedFilterMixin, CreatedThroughFilterMixin, SharingFilterMixin
+    CreatedWithAppFilterMixin,
+    IdsFilterMixin,
+    OwnedFilterMixin,
+    CreatedThroughFilterMixin,
+    SharingFilterMixin,
 ):
     id: auto
 
@@ -1598,7 +1605,7 @@ class SceneFilter(
 
 
 @kante.filter_type(models.Layer)
-class LayerFilter(IdsFilterMixin, SharingFilterMixin):
+class LayerFilter(CreatedWithAppFilterMixin, IdsFilterMixin, SharingFilterMixin):
     id: auto
     kind: auto
     blending: auto
@@ -1664,7 +1671,11 @@ class TaskFilter(IdsFilterMixin, CreatedAtFilterMixin):
 
 @kante.filter_type(models.CoordinateSystem)
 class CoordinateSystemFilter(
-    IdsFilterMixin, NameSearchFilterMixin, OwnedFilterMixin, SharingFilterMixin
+    CreatedWithAppFilterMixin,
+    IdsFilterMixin,
+    NameSearchFilterMixin,
+    OwnedFilterMixin,
+    SharingFilterMixin,
 ):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
@@ -1763,7 +1774,9 @@ class AxisFilter(IdsFilterMixin):
 
 
 @kante.filter_type(models.Transformation)
-class TransformationFilter(IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin):
+class TransformationFilter(
+    CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin
+):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
         self,
@@ -1808,7 +1821,9 @@ class TransformationFilter(IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin)
 
 
 @kante.filter_type(models.MeshCollection)
-class MeshCollectionFilter(IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin):
+class MeshCollectionFilter(
+    CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin
+):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
         self,
@@ -1861,7 +1876,9 @@ class MeshCollectionFilter(IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin)
 
 
 @kante.filter_type(models.Fixture)
-class FixtureFilter(IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin):
+class FixtureFilter(
+    CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin
+):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
         self,
@@ -1897,7 +1914,9 @@ class FixtureFilter(IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin):
 
 
 @kante.filter_type(models.NetworkCollection)
-class NetworkCollectionFilter(IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin):
+class NetworkCollectionFilter(
+    CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin
+):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
         self,

@@ -10,6 +10,7 @@ from taggit.managers import TaggableManager
 
 from core import enums
 from core.creation import CreationContext
+from core.made import MadeWith
 from embeddings.models import EmbeddedDescriptionMixin
 
 
@@ -35,7 +36,7 @@ class FolderManager(models.Manager):
         return potential
 
 
-class Folder(EmbeddedDescriptionMixin, models.Model):
+class Folder(EmbeddedDescriptionMixin, MadeWith):
     """
     A folder is a collection of data files and metadata files.
     It mimics the concept of a folder in a file system and is the top level
@@ -115,7 +116,7 @@ class Folder(EmbeddedDescriptionMixin, models.Model):
         ]
 
 
-class File(Described):
+class File(Described, MadeWith):
     # Nullable, and SET_NULL: deleting a folder unfiles what is in it and destroys nothing.
     # It was CASCADE and NOT NULL, which made `releaseFilesFromFolder` an IntegrityError --
     # it sets this to None and the column would not take it.
@@ -181,7 +182,7 @@ class File(Described):
         ]
 
 
-class FileLink(Described):
+class FileLink(Described, MadeWith):
     """A file and a container holding the same data, and which of the two was made from the other.
 
     **Deliberately not a Transformation.** A derivation is an edge of the coordinate graph --

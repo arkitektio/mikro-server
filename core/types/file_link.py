@@ -16,7 +16,7 @@ from kante.types import Info
 from strawberry import auto
 
 from core import enums, filters, models
-from core.types.auth import Organization, ProvenanceEntry, Task, User
+from core.types.auth import Client, Organization, ProvenanceEntry, Task, User
 
 if TYPE_CHECKING:
     # Only for the lazy annotations below. Importing them at runtime would be a cycle:
@@ -53,6 +53,14 @@ FileLinkContainer = Annotated[
 )
 class FileLink:
     """A file and a container holding the same data."""
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
 
     id: auto
     file: Annotated["File", strawberry.lazy("core.types.folder")] = kante.django_field(

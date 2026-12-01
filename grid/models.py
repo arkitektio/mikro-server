@@ -9,10 +9,11 @@ from django.db.models import Q
 from django_choices_field import TextChoicesField
 
 from core import enums as core_enums
+from core.made import Made, MadeWith
 from grid import enums
 
 
-class Grid(Described):
+class Grid(Described, MadeWith):
     """A composition that shows members in order: its screen axes enumerate, with no distance between positions.
 
     The third kind beside a scene and a chart. A scene shows *where* -- its screen axes are a
@@ -75,7 +76,7 @@ class Grid(Described):
         ]
 
 
-class GridLayer(models.Model):
+class GridLayer(Made):
     """One reading of data, drawn in a grid. View state only, beside what it reads.
 
     Every layer reads a lens placed in the grid's world, and covers each of its axes: a cell

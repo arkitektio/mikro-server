@@ -7,7 +7,7 @@ from kante.types import Info
 from strawberry import auto
 from strawberry_django.filters import FilterLookup
 
-from core.filters import REQUIRES_DESCRIPTION, IdsFilterMixin
+from core.filters import REQUIRES_DESCRIPTION, CreatedWithAppFilterMixin, IdsFilterMixin
 from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from metric import models
@@ -26,7 +26,7 @@ class MetricTargetFilter:
 
 
 @kante.filter_type(models.Metric)
-class MetricFilter(IdsFilterMixin, SharingFilterMixin):
+class MetricFilter(CreatedWithAppFilterMixin, IdsFilterMixin, SharingFilterMixin):
     id: auto
     key: FilterLookup[str] | None
 

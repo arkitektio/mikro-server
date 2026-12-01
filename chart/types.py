@@ -24,7 +24,7 @@ from core.types._shared import (
     build_prescoped_queryset,
     resolve_descriptors,
 )
-from core.types.auth import User
+from core.types.auth import Client, Task, User
 from core.types.coords import AffinePlacement, PlacementField, PlacementStep
 from kanne_server import scalars as kanne_scalars
 
@@ -47,6 +47,17 @@ from kanne_server import scalars as kanne_scalars
 )
 class Chart(OrgScoped, core_types.Visualization):
     """A composition that shows values as position."""
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,
@@ -101,6 +112,18 @@ class Chart(OrgScoped, core_types.Visualization):
 )
 class ChartLayer:
     """A layer drawn in a chart, carrying the shared view state. No spatial fields."""
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    creator: User | None = kante.django_field(description="The user who made it")
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     id: auto
     kind: enums.ChartLayerKind

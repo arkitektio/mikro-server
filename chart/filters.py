@@ -8,13 +8,20 @@ from strawberry import auto
 from strawberry_django.filters import FilterLookup
 
 from chart import models
-from core.filters import REQUIRES_DESCRIPTION, CreatedAtFilterMixin, IdsFilterMixin
+from core.filters import (
+    REQUIRES_DESCRIPTION,
+    CreatedAtFilterMixin,
+    CreatedWithAppFilterMixin,
+    IdsFilterMixin,
+)
 from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput
 
 
 @kante.filter_type(models.Chart)
-class ChartFilter(IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin):
+class ChartFilter(
+    CreatedWithAppFilterMixin, IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin
+):
     id: auto
     name: FilterLookup[str] | None
 
@@ -40,7 +47,7 @@ class ChartFilter(IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin):
 
 
 @kante.filter_type(models.ChartLayer)
-class ChartLayerFilter(IdsFilterMixin):
+class ChartLayerFilter(CreatedWithAppFilterMixin, IdsFilterMixin):
     id: auto
     kind: auto
 

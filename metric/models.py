@@ -22,6 +22,8 @@ from django.db import models
 from django.db.models import Q
 from django.db.models.functions import Now
 
+from core.made import MadeWith
+
 
 class UuidV7(models.Func):
     """``uuidv7()`` (Postgres 18+): a time-ordered uuid, minted by the database."""
@@ -139,7 +141,7 @@ class MetricTarget(models.Model):
         return f"{self.identifier}:{self.object}"
 
 
-class Metric(Described):
+class Metric(Described, MadeWith):
     """One value recorded about one object. Immutable: corrected by a metric that supersedes it."""
 
     uuid = models.UUIDField(

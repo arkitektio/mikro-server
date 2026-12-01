@@ -24,12 +24,13 @@ from koherent.fields import ProvenanceField
 
 from core import enums
 from core.fields import CubeField
+from core.made import MadeWith
 
 if TYPE_CHECKING:
     from core.models.coords import CoordinateSystem
 
 
-class AnnotationCollection(Described):
+class AnnotationCollection(Described, MadeWith):
     """A named set of human-drawn annotations, owning the space they are drawn in.
 
     The collection is the coordinate-system owner (the FK lives on
@@ -182,7 +183,7 @@ class AnnotationCollection(Described):
         return getattr(self, "coordinate_system", None)
 
 
-class Annotation(Described):
+class Annotation(Described, MadeWith):
     """A human-drawn shape: an addressable, mutable, owned entity in its collection's space.
 
     An annotation belongs to a **collection**, never to a scene. There is no

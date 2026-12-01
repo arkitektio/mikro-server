@@ -1354,10 +1354,7 @@ def nominate_default_scene(
 ) -> "models.ArrayDataset":
     """Write one dataset's nomination -- which its whole lens holds -- having checked the caller may.
 
-    **Guarded on the dataset, not the scene**, and that is not a detail: `Scene` carries no
-    `creator` column at all -- which is why `delete_scene` passes `owner=None` -- so a check on
-    the scene has nothing to read. The dataset does carry one, and the dataset's cards are
-    what this changes. Without the check any member of the organization could repoint any
+    **Guarded on the dataset, not the scene**: the dataset's cards are what this changes. Without the check any member of the organization could repoint any
     dataset's thumbnail.
 
     Org scoping is the caller's job (both ids arrive through `get_for_org`); this is the

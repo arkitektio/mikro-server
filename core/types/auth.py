@@ -12,6 +12,7 @@ from koherent.models import Task as TaskModel
 from strawberry.scalars import JSON
 
 from core import filters, order
+from core.creation import app_identifier_of
 from core.types._shared import OrgScoped
 
 if TYPE_CHECKING:
@@ -68,6 +69,23 @@ class Client:
     id: strawberry.ID
     client_id: str
     name: str
+
+    @strawberry_django.field(
+        description="The identifier of the app this client is a login of; null for a token naming none",
+        select_related=["release__app"],
+    )
+    def app(self) -> str | None:
+        """The app's identifier."""
+        return app_identifier_of(self)  # type: ignore[arg-type]
+
+    @strawberry_django.field(
+        description="The version of the app's release it logged in with",
+        select_related=["release"],
+    )
+    def version(self) -> str | None:
+        """The release's version."""
+        release = getattr(self, "release", None)
+        return getattr(release, "version", None)
 
 
 @strawberry.enum(description="The type of change that was made.")

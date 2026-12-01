@@ -21,7 +21,7 @@ from core.types._shared import (
     build_prescoped_queryset,
     resolve_descriptors,
 )
-from core.types.auth import User
+from core.types.auth import Client, Task, User
 from core.types.coords import AffinePlacement, PlacementField
 from grid import enums, filters, models
 from grid.logic import grid as grid_logic
@@ -43,6 +43,17 @@ from kanne_server import scalars as kanne_scalars
 )
 class Grid(OrgScoped, core_types.Visualization):
     """A composition that lays out members along one or two enumerating axes."""
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,
@@ -92,6 +103,18 @@ class Grid(OrgScoped, core_types.Visualization):
 )
 class GridLayer:
     """A layer drawn in a grid, carrying the shared view state."""
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    creator: User | None = kante.django_field(description="The user who made it")
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     id: auto
     kind: enums.GridLayerKind

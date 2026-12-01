@@ -2,10 +2,12 @@ from authentikate.models import Organization
 from django.db import models
 from koherent.fields import HistoricForeignKey, ProvenanceField
 
+from core.made import Made
+
 from .folder import File
 
 
-class MetaSchema(models.Model):
+class MetaSchema(Made):
     name = models.CharField(max_length=1000, help_text="The name of the meta schema")
     schema = models.JSONField(help_text="The schema definition in JSON Schema format")
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)

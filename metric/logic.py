@@ -254,9 +254,12 @@ def create_metrics(info: Info, specs: Sequence[MetricSpec]) -> list[models.Metri
         raise ValueError(
             f"At most {MAX_BATCH} metrics per call, not {len(specs)}: a call is one transaction, and the feed waits for it"
         )
+    from core import made
     from mikro_server.service import service
 
     rows = _rows(info, specs)
+    for row in rows:
+        made.stamp(row)  # no save sees a bulk write
     with transaction.atomic():
         # Described before the insert: a metric's descriptors are its own columns and its target's.
         created = models.Metric.objects.bulk_create(

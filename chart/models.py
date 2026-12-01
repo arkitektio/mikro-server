@@ -9,9 +9,10 @@ from django.db.models import Q
 from django_choices_field import TextChoicesField
 
 from chart import enums
+from core.made import Made, MadeWith
 
 
-class Chart(Described):
+class Chart(Described, MadeWith):
     """A composition that shows how much: where on screen a point sits is a measurement, not a place.
 
     The second kind of composition beside a scene. A scene answers *where*: every screen axis
@@ -86,7 +87,7 @@ class Chart(Described):
         ]
 
 
-class ChartLayer(models.Model):
+class ChartLayer(Made):
     """One reading of data, drawn in a chart. View state only.
 
     One table discriminated by ``kind``, and a kind is defined by what it reads: every layer

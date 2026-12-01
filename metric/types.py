@@ -9,7 +9,7 @@ from strawberry import auto
 from strawberry.scalars import JSON
 
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
-from core.types.auth import User
+from core.types.auth import Client, Task, User
 from metric import filters, models
 
 _TARGET_COLUMNS = [f"{field}_id" for field in models.TARGET_FIELDS.values()]
@@ -55,6 +55,17 @@ class MetricTarget(OrgScoped):
 )
 class Metric(OrgScoped):
     """One recorded value."""
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,

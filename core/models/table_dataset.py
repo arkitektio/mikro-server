@@ -29,13 +29,14 @@ from koherent.fields import ProvenanceField
 
 from core import enums
 from core.logic import coords as coords_logic
+from core.made import MadeWith
 from embeddings.models import EmbeddedDescriptionMixin
 
 if TYPE_CHECKING:
     from core.models.coords import CoordinateSystem
 
 
-class TableDataset(EmbeddedDescriptionMixin, Described):
+class TableDataset(EmbeddedDescriptionMixin, Described, MadeWith):
     """A parquet-backed table whose rows are scientific records, placed by its coordinate columns.
 
     **Not editable.** The store, the declared columns and the coordinate system they derive

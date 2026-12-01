@@ -66,9 +66,10 @@ from django_choices_field import TextChoicesField
 from koherent.fields import ProvenanceField
 
 from core import enums
+from core.made import Assigned, MadeWith
 
 
-class CoordinateSystem(Described):
+class CoordinateSystem(Described, MadeWith, Assigned):
     """A coordinate space: a node in the transformation graph, and nothing else.
 
     The whole model is three concepts. A **space** is a node (this). A **map** between two
@@ -296,7 +297,7 @@ class Axis(models.Model):
         return f"{self.name} ({self.type})"
 
 
-class Transformation(Described):
+class Transformation(Described, MadeWith, Assigned):
     """A directed edge of the coordinate graph: a map from ``input`` to ``output``.
 
     One table, discriminated by ``kind``, with the parameters in JSON -- the same
@@ -660,7 +661,7 @@ class TransformationField(models.Model):
         return f"{self.transformation_id}[{self.part}] -> {self.field_id}"
 
 
-class MeshCollection(Described):
+class MeshCollection(Described, MadeWith, Assigned):
     """An immutable collection of meshes, addressed by store rather than by row.
 
     The collection resolves to a **Parquet store** and a schema; the client asks the
@@ -800,7 +801,7 @@ class MeshCollection(Described):
         return f"MeshCollection {self.label}"
 
 
-class NetworkCollection(Described):
+class NetworkCollection(Described, MadeWith, Assigned):
     """An immutable collection of node/edge networks, addressed by store.
 
     The graph sibling of :class:`MeshCollection`: traced neurons, vessel trees, skeletons,
@@ -922,7 +923,7 @@ class NetworkCollection(Described):
         return f"NetworkCollection {self.label}"
 
 
-class Fixture(Described):
+class Fixture(Described, MadeWith, Assigned):
     """A fixture -- a glTF scene of hardware around the sample -- addressed by its file.
 
     A coverslip, a dish, a holder, an objective housing: geometry somebody drew rather than

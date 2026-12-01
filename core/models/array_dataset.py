@@ -19,6 +19,7 @@ from core import base_models, enums
 from core.derived import DerivedDateTimeField
 from core.logic import acquisition
 from core.logic import coords as coords_logic
+from core.made import Made, MadeWith
 from core.models.coords import (  # noqa: F401  (re-exported via core.models)
     CoordinateSystem,
     Fixture,
@@ -33,7 +34,7 @@ if TYPE_CHECKING:
     from core.models.table_dataset import TableDataset
 
 
-class ArrayDataset(EmbeddedDescriptionMixin, Described):
+class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith):
     """A multi-dimensional array of data, with one or more pyramid levels attached as DataArrays.
 
     The dataset's dimensions and their types live on the axes of its INTRINSIC
@@ -896,7 +897,7 @@ class LensQuerySet(PolymorphicQuerySet):
             self._load_sources = False
 
 
-class Lens(PolymorphicModel, Described):
+class Lens(PolymorphicModel, Described, MadeWith):
     """A selection over a container that lives in a coordinate system. Nothing else.
 
     **One row per selection.** A lens is a deterministic function of what it selects: the
@@ -1635,7 +1636,7 @@ class AnnotationLens(WindowedLens, Lens):
 
 
 #: Which lens kind selects over which container, by the container model.
-class Scene(Described):
+class Scene(Described, Made):
     """A composition of layers over a shared world coordinate system.
 
     ``world`` is *which* space the scene composes over, and it is always set. It is
@@ -1712,7 +1713,7 @@ class Scene(Described):
     provenance = ProvenanceField()
 
 
-class Animation(models.Model):
+class Animation(MadeWith):
     """A named camera tour of a scene: the poses a viewer pans through, in order.
 
     A view artifact, not a spatial fact. It hangs off the scene and cascades with it, and
@@ -1825,7 +1826,7 @@ class AnimationWaypoint(models.Model):
         return f"{self.animation_id}[{self.order}]"
 
 
-class SceneSnapshot(models.Model):
+class SceneSnapshot(MadeWith):
     """A pre-rendered picture of a composition: every layer of the scene, blended.
 
     A picture of the *scene*, and deliberately not of any one dataset in it -- there is
@@ -1906,7 +1907,7 @@ class SceneSnapshot(models.Model):
         ]
 
 
-class Layer(models.Model):
+class Layer(Made):
     """View state, and the unit that gets alpha-blended. No spatial fields.
 
     A single table discriminated by ``kind``: it carries the shared placement and

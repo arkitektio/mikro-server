@@ -1002,9 +1002,10 @@ def whole_lens(container: object) -> "models.Lens":
 
 
 def _container_provenance(container: object) -> dict[str, int | None]:
-    """A container's creator and task, as the ids a whole lens is stamped with. A mesh or network collection carries no task."""
+    """A container's creator, client and task, as the ids a whole lens is stamped with."""
     return {
         "creator_id": getattr(container, "creator_id", None),
+        "creator_client_id": getattr(container, "creator_client_id", None),
         "created_through_id": getattr(container, "created_through_id", None),
         "created_through_by_id": getattr(container, "created_through_by_id", None),
     }

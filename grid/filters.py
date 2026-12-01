@@ -7,14 +7,21 @@ from kante.types import Info
 from strawberry import auto
 from strawberry_django.filters import FilterLookup
 
-from core.filters import REQUIRES_DESCRIPTION, CreatedAtFilterMixin, IdsFilterMixin
+from core.filters import (
+    REQUIRES_DESCRIPTION,
+    CreatedAtFilterMixin,
+    CreatedWithAppFilterMixin,
+    IdsFilterMixin,
+)
 from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from grid import models
 
 
 @kante.filter_type(models.Grid)
-class GridFilter(IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin):
+class GridFilter(
+    CreatedWithAppFilterMixin, IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin
+):
     id: auto
     name: FilterLookup[str] | None
 
@@ -40,7 +47,7 @@ class GridFilter(IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin):
 
 
 @kante.filter_type(models.GridLayer)
-class GridLayerFilter(IdsFilterMixin):
+class GridLayerFilter(CreatedWithAppFilterMixin, IdsFilterMixin):
     id: auto
     kind: auto
 

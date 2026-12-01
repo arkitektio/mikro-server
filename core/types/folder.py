@@ -30,7 +30,7 @@ from core.types._shared import (
     build_prescoped_queryset,
     resolve_descriptors,
 )
-from core.types.auth import Organization, ProvenanceEntry, Task, User
+from core.types.auth import Client, Organization, ProvenanceEntry, Task, User
 from embeddings.strawberry import Embedding, embedding_of
 
 if TYPE_CHECKING:
@@ -102,6 +102,13 @@ def _asks_only_sources(filters_input: filters.FileLinkFilter | None) -> bool:
     description="A file in its original format (e.g. a microscopy vendor file), stored in a BigFileStore. Files are the raw bytes that array datasets, table datasets and mesh collections are converted from.",
 )
 class File:
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,
         only=["stored_descriptors"],
@@ -254,6 +261,13 @@ class DuplicateFileGroup:
     description="A folder is a collection of the things mikro stores. It mimics a folder in a file system and is the top-level container for organising data.",
 )
 class Folder(OrgScoped):
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors, description=DESCRIPTORS_DESCRIPTION
     )

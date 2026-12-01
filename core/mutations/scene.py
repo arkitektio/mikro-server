@@ -18,7 +18,7 @@ from core.inputs.coords import (
 from core.inputs.validators import assert_rgba
 from core.logic import scene as scene_logic
 from core.mutations import lens as lens_mutations
-from core.mutations._generic import make_delete
+from core.mutations._generic import make_delete, self_owner
 from core.scoping import get_for_org
 
 
@@ -94,9 +94,8 @@ def _nominate_all(
     """Point each named lens at this scene as its default, guarding each write.
 
     One transaction: nominating three lenses and failing the third must not leave two
-    pointing at the scene. The ownership check lives on the lens and its container (`Scene`
-    has no creator), so a caller naming a lens they may not edit is refused before anything
-    is written. A container is nominated for through its whole lens (`fullLens`).
+    pointing at the scene. The ownership check lives on the lens and its container, so a
+    caller naming a lens they may not edit is refused before anything is written. A container is nominated for through its whole lens (`fullLens`).
     """
     if not lens_ids:
         return
@@ -304,10 +303,8 @@ def update_scene(info: Info, input: UpdateSceneInput) -> types.Scene:
     here -- a scene's world in particular is load-bearing (RESTRICT, and the space may be
     shared), so moving it is not an "update".
 
-    No `owner=` guard, and that is deliberate: `Scene` has no `creator` column, so
-    `self_owner` would raise AttributeError for exactly the non-admin callers a guard
-    exists to check, and `creator_owner` has nothing to read. `delete_scene` is
-    org-scoped only for the same reason -- `get_for_org` is the whole gate here.
+    No `owner=` guard: any member may update a scene of the organization (only
+    `delete_scene` asks for its creator).
     """
     parsed = input.to_pydantic()
     scene = get_for_org(models.Scene, info, id=parsed.id)
@@ -350,8 +347,7 @@ def clear_scene(info: Info, input: ClearSceneInput) -> types.Scene:
     never notice. Repopulating is the ordinary layer mutations (or nothing: an empty
     scene is valid).
 
-    No `owner=` guard, for `update_scene`'s reason: `Scene` has no `creator` column, so
-    `get_for_org` is the whole gate here, exactly as it is for `delete_scene`.
+    No `owner=` guard, as for `update_scene`: `get_for_org` is the whole gate.
     """
     parsed = input.to_pydantic()
     scene = get_for_org(models.Scene, info, id=parsed.id)
@@ -372,4 +368,4 @@ class DeleteSceneInput:
     id: strawberry.ID = strawberry.field(description="The ID of the scene to delete")
 
 
-delete_scene = make_delete(models.Scene, DeleteSceneInput)
+delete_scene = make_delete(models.Scene, DeleteSceneInput, owner=self_owner)

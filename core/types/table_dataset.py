@@ -21,7 +21,7 @@ from core.types._shared import (
     build_prescoped_queryset,
     resolve_descriptors,
 )
-from core.types.auth import ProvenanceEntry, Task, User
+from core.types.auth import Client, ProvenanceEntry, Task, User
 from core.types.coords import CoordinateSystem, Transformation
 from embeddings.strawberry import Embedding, embedding_of
 from kanne_server import scalars as kanne_scalars
@@ -186,6 +186,15 @@ class TableKey:
 )
 class TableDataset(OrgScoped):
     """A parquet-backed table dataset."""
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    creator: User | None = kante.django_field(description="The user who made it")
 
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,

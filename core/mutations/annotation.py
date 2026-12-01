@@ -23,7 +23,7 @@ from pydantic import (
 )
 from simple_history.utils import bulk_create_with_history
 
-from core import channels, enums, models, scalars, types
+from core import channels, enums, made, models, scalars, types
 from core import descriptors as descriptors_logic
 from core.creation import CreationContext
 from core.input_unions import camel_field, prose_errors
@@ -702,6 +702,8 @@ def create_annotations(
     with transaction.atomic():
         # Described before the insert (a shape's descriptors are its kind and its collection's
         # axes, both in hand), since no save sees a bulk write.
+        for row in rows:
+            made.stamp(row)  # no save sees a bulk write
         created = bulk_create_with_history(
             descriptors_logic.stamp(rows), models.Annotation
         )

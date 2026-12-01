@@ -48,7 +48,7 @@ from core.types._shared import (
     build_prescoped_queryset,
     resolve_descriptors,
 )
-from core.types.auth import ProvenanceEntry, User
+from core.types.auth import Client, ProvenanceEntry, Task, User
 from kanne_server import scalars as kanne_scalars
 
 if TYPE_CHECKING:
@@ -158,6 +158,17 @@ def _placeable_ids(info: Info, system: models.CoordinateSystem) -> set[int]:
 )
 class CoordinateSystem(OrgScoped):
     """A named coordinate space: a node in the transformation graph."""
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     id: auto
     name: auto
@@ -451,6 +462,17 @@ class DerivationShape:
 )
 class Transformation(OrgScoped):
     """A directed edge of the coordinate graph, mapping `input` to `output`."""
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     id: auto
     kind: enums.TransformKind
@@ -1414,6 +1436,18 @@ class LineageGraph:
 class MeshCollection(OrgScoped):
     """An immutable collection of meshes, backed by Parquet stores rather than rows."""
 
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    creator: User | None = kante.django_field(description="The user who made it")
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
+
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,
         only=["stored_descriptors"],
@@ -1617,6 +1651,18 @@ class MeshObject:
 class NetworkCollection(OrgScoped):
     """An immutable collection of node/edge networks, backed by Parquet stores rather than rows."""
 
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    creator: User | None = kante.django_field(description="The user who made it")
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
+
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,
         only=["stored_descriptors"],
@@ -1772,6 +1818,18 @@ class NetworkCollection(OrgScoped):
 )
 class Fixture(OrgScoped):
     """A fixture, backed by one glTF file rather than rows."""
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    creator: User | None = kante.django_field(description="The user who made it")
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,
