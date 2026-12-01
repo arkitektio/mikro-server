@@ -134,7 +134,11 @@ async def test_a_step_names_the_action_its_task_ran(
     authenticated_context: HttpContext,
 ) -> None:
     """From the claims rekuest put in the task's provenance token; none without a task."""
-    from tests.test_task_provenance import attach_provenance, clear_provenance, make_provenance
+    from tests.test_task_provenance import (
+        attach_provenance,
+        clear_provenance,
+        make_provenance,
+    )
 
     ctx = authenticated_context
     acquired = await seed.create_array_dataset(ctx, "Acquired", axes=seed.YX_AXES, shapes=[[64, 64]])
