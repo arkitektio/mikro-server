@@ -510,28 +510,7 @@ class Transformation(Described):
     # one edge and `core.logic.graph.transform_version` counts them along a chain; both
     # answer what the column answered, and neither can be forgotten.
 
-    # **Which shape, on an edge into a drawing space.** A crop to an ROI and an image
-    # straightened along a path were computed from pixels *and* from a shape, and the shape
-    # is not a space: it is drawn in its collection's. So the edge lands where every
-    # ANNOTATION_COLLECTION derivation lands and this column narrows it to the one shape --
-    # the same sentence, said more exactly, never a second lineage table beside the edges.
-    # A shape made from a shape is the one lineage that is *not* this sentence -- neither end
-    # is data in a space -- and it is ``AnnotationDerivation``, never an edge.
-    #
-    # SET_NULL, not CASCADE: an annotation is mutable and deletable, and the data computed
-    # from it is neither. Deleting the shape leaves the edge as what it also always was, a
-    # derivation from the collection. It is a record of the act and no part of the map:
-    # moving the shape afterwards moves nothing here, which is why nothing spatial reads it.
-    annotation = models.ForeignKey(
-        "Annotation",
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="derivation_edges",
-        help_text="(derivation into an annotation collection's space) The shape this data was computed along or within. Null on every other edge, and once that shape is deleted",
-    )
-
-    # The mesh twin of `annotation`: a MESH_OBJECT source lands in its collection's vertex
+    # The mesh twin of `shapes`: a MESH_OBJECT source lands in its collection's vertex
     # space, and these two say which object there the data was computed from. A collection
     # *and* an id, because an object id is only unique within its collection's catalog, and
     # the objects are parquet rows, not rows here -- there is no object to point at. A record
@@ -584,6 +563,57 @@ class Transformation(Described):
     def __str__(self) -> str:
         """The transformation's kind and endpoints."""
         return f"{self.kind}: {self.input_id} -> {self.output_id}"
+
+
+class DerivationShape(models.Model):
+    """One shape an edge into a drawing space names, and the label value it became.
+
+    A crop to an ROI or an image straightened along a path was computed from pixels *and*
+    a shape, and the shape is not a space: the edge lands in its collection's drawing space
+    and these rows narrow it -- one row for a single shape, one per shape for a label map
+    whose values are shapes (`label` set). One edge per collection, however many shapes.
+
+    SET_NULL: deleting a shape leaves the row saying a deleted shape became that label.
+    A record of the act: nothing spatial reads it.
+    """
+
+    transformation = models.ForeignKey(
+        Transformation,
+        on_delete=models.CASCADE,
+        related_name="shapes",
+        help_text="The derivation edge naming this shape",
+    )
+    annotation = models.ForeignKey(
+        "Annotation",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="derivation_shapes",
+        help_text="The shape; null once it is deleted",
+    )
+    label = models.BigIntegerField(
+        null=True,
+        blank=True,
+        help_text="The label value this shape became in the derived data (a positive integer); null when the data was only computed along or within it",
+    )
+
+    class Meta:
+        """Meta options for the member."""
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["transformation", "annotation"],
+                name="derivation_shape_annotation_unique",
+            ),
+            models.UniqueConstraint(
+                fields=["transformation", "label"],
+                name="derivation_shape_label_unique",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        """The edge, the shape and its label."""
+        return f"{self.transformation_id}: {self.annotation_id} -> {self.label}"
 
 
 class TransformationField(models.Model):

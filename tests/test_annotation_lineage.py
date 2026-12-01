@@ -46,7 +46,7 @@ query Lineage($id: ID!) {
 DERIVED_FROM = """
 query DerivedFrom($id: ID!) {
   arrayDataset(id: $id) {
-    derivedFrom { kind annotation { id } output { id } }
+    derivedFrom { kind shapes { annotation { id } label } output { id } }
   }
 }
 """
@@ -293,11 +293,13 @@ async def test_a_dataset_names_the_shape_it_was_computed_from(
     )
     assert not result.errors, result.errors
     by_lens, by_shape = result.data["arrayDataset"]["derivedFrom"]
-    assert by_lens["kind"] == "IDENTITY" and by_lens["annotation"] is None, (
+    assert by_lens["kind"] == "IDENTITY" and by_lens["shapes"] == [], (
         "the edge that places the data is about no shape"
     )
     assert by_shape["kind"] == "UNMAPPABLE", "naming a shape claims no geometry"
-    assert by_shape["annotation"] == {"id": rectangle["id"]}
+    assert by_shape["shapes"] == [
+        {"annotation": {"id": rectangle["id"]}, "label": None}
+    ]
     assert by_shape["output"]["id"] == collection["coordinateSystem"]["id"], (
         "it lands where a collection derivation lands: the drawing space"
     )
@@ -324,6 +326,72 @@ async def test_a_dataset_names_the_shape_it_was_computed_from(
         assert found.data["scenes"] == expected, (
             "a scene drawing what was computed from the shape is found by the shape, and only by it"
         )
+
+
+LABELLED_BY = """
+query LabelledBy($kind: AnnotationKind!) {
+  arrayDatasets(filters: {labelledBy: $kind}) { id }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_label_map_of_shapes_is_one_edge_found_by_their_kind(
+    authenticated_context: HttpContext,
+) -> None:
+    """Many shapes, one edge: each member says which label its shape became."""
+    ctx = authenticated_context
+    dataset, collection = await _drawn_on(ctx)
+    first = await _draw(ctx, collection["id"], "PATH", [[1.0, 1.0], [4.0, 6.0]])
+    second = await _draw(ctx, collection["id"], "PATH", [[5.0, 1.0], [5.0, 7.0]])
+    lens = await seed.create_lens(ctx, dataset, slices=[])
+
+    made = await _derive(
+        ctx,
+        "Paths",
+        axes=seed.YX_AXES,
+        shape=[6, 8],
+        entries=[
+            {"kind": "LENS", "lens": str(lens.pk), "transform": {"kind": "IDENTITY"}},
+            {
+                "kind": "ANNOTATION_COLLECTION",
+                "annotationCollection": collection["id"],
+                "valueRelation": "CATEGORIZED",
+                "labels": [
+                    {"annotation": second["id"], "label": 2},
+                    {"annotation": first["id"], "label": 1},
+                ],
+            },
+        ],
+    )
+    assert not made.errors, made.errors
+    paths_id = made.data["createArrayDataset"]["id"]
+
+    result = await schema.execute(
+        DERIVED_FROM,
+        context_value=_fresh_request(ctx),
+        variable_values={"id": paths_id},
+    )
+    assert not result.errors, result.errors
+    _, by_shapes = result.data["arrayDataset"]["derivedFrom"]
+    assert by_shapes["shapes"] == [
+        {"annotation": {"id": first["id"]}, "label": 1},
+        {"annotation": {"id": second["id"]}, "label": 2},
+    ]
+    for shape in (first, second):
+        assert (await _lineage(ctx, shape["id"]))["derivedResidents"] == [
+            {"__typename": "ArrayDataset", "id": paths_id, "name": "Paths"}
+        ]
+
+    for kind, expected in (("PATH", [{"id": paths_id}]), ("RECTANGLE", [])):
+        found = await schema.execute(
+            LABELLED_BY,
+            context_value=_fresh_request(ctx),
+            variable_values={"kind": kind},
+        )
+        assert not found.errors, found.errors
+        assert found.data["arrayDatasets"] == expected
 
 
 @pytest.mark.django_db(transaction=True)

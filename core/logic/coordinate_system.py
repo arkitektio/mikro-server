@@ -421,22 +421,26 @@ _NEVER_A_SOURCE: tuple[type, ...] = (models.NetworkLens, models.SparseLens)
 class SourceNarrowing:
     """Which part of a source's space a derivation names, when it names a part.
 
-    An ANNOTATION source is its collection's drawing space and one shape there; a
-    MESH_OBJECT source is its collection's vertex space and one object there. Both say the
-    same thing as the bare collection, more exactly, and the edge carries the part.
+    An ANNOTATION source is its collection's drawing space and one shape there, a labelled
+    ANNOTATION_COLLECTION source the shapes that became label values; a MESH_OBJECT source
+    is its collection's vertex space and one object there. Each says the same thing as the
+    bare collection, more exactly, and the edge carries the part.
     """
 
-    annotation: "models.Annotation | None" = None
+    #: ``(shape, label)`` per shape the edge names; label None for a shape computed within.
+    shapes: "tuple[tuple[models.Annotation, int | None], ...]" = ()
     mesh_collection: "models.MeshCollection | None" = None
     mesh_object: int | None = None
 
     @property
-    def key(self) -> tuple | None:
-        """The part, for telling two sources in one space apart; None for the whole space."""
-        if self.annotation is not None:
-            return ("annotation", self.annotation.pk)
+    def key(self) -> frozenset | None:
+        """The parts, for telling two sources in one space apart; None for the whole space."""
+        if self.shapes:
+            return frozenset(("annotation", shape.pk) for shape, _ in self.shapes)
         if self.mesh_collection is not None:
-            return ("meshobject", self.mesh_collection.pk, self.mesh_object)
+            return frozenset(
+                {("meshobject", self.mesh_collection.pk, self.mesh_object)}
+            )
         return None
 
 
@@ -474,7 +478,7 @@ def resolve_derivation_source(
         return (
             whole_lens(collection).coordinate_system,
             f"{source_label(models.AnnotationCollection, collection)} / {annotation.name or annotation.pk}",
-            SourceNarrowing(annotation=annotation),
+            SourceNarrowing(shapes=((annotation, None),)),
         )
     if lowered.source_kind == enums.DerivationSourceKind.MESH_OBJECT.value:
         mesh_collection = cast(
@@ -490,6 +494,14 @@ def resolve_derivation_source(
         )
     model, keyword = _DERIVATION_SOURCES[lowered.source_kind]
     source = get_for_org(model, info, id=lowered.source_id)
+    if lowered.source_labels:
+        return (
+            whole_lens(source).coordinate_system,
+            source_label(model, source),
+            SourceNarrowing(
+                shapes=_labelled_shapes(info, source, lowered.source_labels)
+            ),
+        )
     if keyword == "coordinate_system":
         return source, source_label(model, source), WHOLE_SOURCE
     lens = source if keyword == "lens" else whole_lens(source)
@@ -502,6 +514,34 @@ def resolve_derivation_source(
         source_label(type(lens.container), lens.container),
         WHOLE_SOURCE,
     )
+
+
+def _labelled_shapes(
+    info: Info,
+    collection: "models.AnnotationCollection",
+    labels: tuple[tuple[str, int], ...],
+) -> "tuple[tuple[models.Annotation, int], ...]":
+    """Each labelled shape, refused unless it is the collection's, once, with a distinct positive label."""
+    values = [label for _, label in labels]
+    if any(label <= 0 for label in values):
+        raise ValueError(
+            "A shape's label must be positive: 0 is the background of a label map"
+        )
+    if len(set(values)) != len(values):
+        raise ValueError("Each label may stand for one shape only")
+    if len({annotation for annotation, _ in labels}) != len(labels):
+        raise ValueError("Each shape may be given one label only")
+    shapes = []
+    for annotation_id, label in labels:
+        annotation = cast(
+            models.Annotation, get_for_org(models.Annotation, info, id=annotation_id)
+        )
+        if annotation.collection_id != collection.pk:
+            raise ValueError(
+                f"Annotation {annotation.pk} is not a shape of '{source_label(models.AnnotationCollection, collection)}'; name each collection in its own entry"
+            )
+        shapes.append((annotation, label))
+    return tuple(shapes)
 
 
 def write_derivation_edges(
@@ -549,9 +589,10 @@ def write_derivation_edges(
     # write two edges into it.
     #
     # A shape is the exception that is not one: two shapes of one collection land in one
-    # space and are two sources, so the shape is part of what was resolved. A collection
+    # space and are two sources, so the shapes are part of what was resolved. A collection
     # named beside one of its own shapes still collides -- the shape already says the
-    # collection, and the bare entry would add an edge that names nothing.
+    # collection, and the bare entry would add an edge that names nothing -- and so does
+    # one shape named twice.
     systems = [system.pk for system, _, _ in sources]
     shapes = [narrowing.key for _, _, narrowing in sources]
     resolved = list(zip(systems, shapes, strict=True))
@@ -561,7 +602,7 @@ def write_derivation_edges(
         return any(
             other != index
             and system == other_system
-            and (shape is None or other_shape is None or shape == other_shape)
+            and (shape is None or other_shape is None or bool(shape & other_shape))
             for other, (other_system, other_shape) in enumerate(resolved)
         )
 
@@ -600,7 +641,7 @@ def write_derivation_edges(
                     parts=parts,
                     reason=transform.reason,
                     value_relation=low.value_relation,
-                    annotation=narrowing.annotation,
+                    shapes=narrowing.shapes,
                     mesh_collection=narrowing.mesh_collection,
                     mesh_object=narrowing.mesh_object,
                     ctx=ctx,

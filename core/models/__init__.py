@@ -65,6 +65,7 @@ from .array_dataset import (
 from .coords import (
     Axis,
     CoordinateSystem,
+    DerivationShape,
     Fixture,
     MeshCollection,
     NetworkCollection,
@@ -114,6 +115,7 @@ __all__ = [
     "CoordinateSystem",
     "Axis",
     "Transformation",
+    "DerivationShape",
     "TransformationField",
     "MeshCollection",
     "Fixture",

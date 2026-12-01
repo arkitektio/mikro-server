@@ -431,6 +431,20 @@ class Selector:
     )
 
 
+@strawberry.type(
+    description="One shape a derivation edge names, and the label value it became"
+)
+class DerivationShape:
+    """A member of a derivation edge into a drawing space."""
+
+    annotation: (
+        Annotated["Annotation", strawberry.lazy("core.types.array_dataset")] | None
+    ) = strawberry.field(description="The shape; null once it is deleted")
+    label: int | None = strawberry.field(
+        description="The value the shape's voxels carry in the derived data; null when the data was only computed along or within it"
+    )
+
+
 @kante.django_interface(
     models.Transformation,
     description="A directed edge of the coordinate graph, mapping `input` to `output`. Direction is always forward. The concrete kind (Scale, Translation, Affine, Sequence, ...) carries the parameters",
@@ -512,21 +526,23 @@ class Transformation(OrgScoped):
         description="(derivation edges) What the operation this edge records did to the *values*, orthogonal to `kind`: IDENTICAL (a crop -- statistics transfer), TRANSFORMED (a deconvolution -- same quantity, new numbers), CATEGORIZED (a threshold -- values became labels, and a bootstrapped scene renders the data as a label map). Null when unstated, and never present on a registration -- values do not cross a claim between spaces"
     )
 
-    # Resolved and joined, for the reason `input` is: `Annotation` is org-scoped, and a
-    # plain FK to such a type becomes a scoped prefetch per edge.
     @kante.django_field(
-        select_related=["annotation"],
+        prefetch_related=["shapes__annotation"],
         description=(
-            "(derivation edges into an annotation collection's space) The shape this data was computed along or within: the ROI a crop was cut to, the path an image was "
-            "straightened along. Named with the ANNOTATION source of `derivedFrom`. A record of the act and no part of the map -- moving the shape afterwards moves nothing -- "
-            "and null on every other edge, and once that shape is deleted: the edge then still says which collection"
+            "(derivation edges into an annotation collection's space) The shapes this data was computed from: the ROI a crop was cut to, the path an image was straightened "
+            "along (no label), or the shapes whose ids a label map carries (each with its label). Empty on every other edge. A record of the act and no part of the map"
         ),
     )
-    def annotation(
-        self, info: Info
-    ) -> Annotated["Annotation", strawberry.lazy("core.types.array_dataset")] | None:
-        """The shape an ANNOTATION derivation named."""
-        return self.annotation
+    def shapes(self, info: Info) -> list[DerivationShape]:
+        """The shapes this edge names, in label order."""
+        members = sorted(
+            self.shapes.all(),  # type: ignore[attr-defined]
+            key=lambda member: (member.label is None, member.label or 0, member.pk),
+        )
+        return [
+            DerivationShape(annotation=member.annotation, label=member.label)
+            for member in members
+        ]
 
     # On the interface, so every concrete kind inherits it: an edge is refined in place
     # (`updateTransformation`), which makes this the *only* place the previous states of a

@@ -1841,7 +1841,7 @@ def write_relation_edge(
     parts: list[dict] | None = None,
     reason: str | None = None,
     value_relation: "enums.ValueRelation | str | None" = None,
-    annotation: "models.Annotation | None" = None,
+    shapes: "Sequence[tuple[models.Annotation, int | None]]" = (),
     mesh_collection: "models.MeshCollection | None" = None,
     mesh_object: int | None = None,
     ctx: CreationContext,
@@ -1863,9 +1863,9 @@ def write_relation_edge(
     rides the same row because it is a fact about the same event -- a parallel lineage
     table for it was tried once and deleted (RFC-6).
 
-    ``annotation`` is the shape an ANNOTATION source names: the output is then its
-    collection's drawing space, and the row says which of the shapes there the data was
-    computed along or within. Derivation-only, like the validity: a registration places
+    ``shapes`` are the shapes an ANNOTATION or labelled ANNOTATION_COLLECTION source names,
+    each with the label value it became (None when the data was computed along or within
+    it): the output is then their collection's drawing space, and member rows say which. Derivation-only, like the validity: a registration places
     data and is about no shape. ``mesh_collection`` and ``mesh_object`` are the same
     sentence for one object of a mesh collection (a MESH_OBJECT source).
     """
@@ -1883,7 +1883,7 @@ def write_relation_edge(
         reason=reason,
         validity=None,  # defaults to MANUAL inside: an authored claim, never VALIDATED
         value_relation=value_relation,
-        annotation=annotation,
+        shapes=shapes,
         mesh_collection=mesh_collection,
         mesh_object=mesh_object,
         ctx=ctx,
@@ -2505,7 +2505,7 @@ def build_registration_edge(
     validity: "enums.PlacementValidity | str | None" = None,
     value_relation: "enums.ValueRelation | str | None" = None,
     selector: dict | None = None,
-    annotation: "models.Annotation | None" = None,
+    shapes: "Sequence[tuple[models.Annotation, int | None]]" = (),
     mesh_collection: "models.MeshCollection | None" = None,
     mesh_object: int | None = None,
     ctx: CreationContext,
@@ -2615,7 +2615,6 @@ def build_registration_edge(
         validity=validity or enums.PlacementValidityChoices.MANUAL.value,
         value_relation=value_relation,
         selector=selector,
-        annotation=annotation,
         mesh_collection=mesh_collection,
         mesh_object=mesh_object,
         creator=ctx.user,
@@ -2630,6 +2629,12 @@ def build_registration_edge(
         [
             models.TransformationField(transformation=edge, field=field, part=index)
             for index, field in links
+        ]
+    )
+    models.DerivationShape.objects.bulk_create(
+        [
+            models.DerivationShape(transformation=edge, annotation=shape, label=label)
+            for shape, label in shapes
         ]
     )
     return edge
@@ -2765,12 +2770,12 @@ def annotation_derived_containers(annotation: "models.Annotation") -> list:
     """Everything computed from one shape: the containers whose derivation edges name it.
 
     The other end of an ANNOTATION source, read off the same edges
-    :func:`derived_containers` reads -- narrowed by ``Transformation.annotation`` instead
+    :func:`derived_containers` reads -- narrowed by the edge's ``shapes`` instead
     of by where the edge lands, because every shape of a collection lands in one space.
     Kind-blind as that one is: the shape is usually named with no transform at all.
     """
     edges = list(
-        models.Transformation.objects.filter(annotation=annotation)
+        models.Transformation.objects.filter(shapes__annotation=annotation)
         .select_related("input", "output")
         .order_by("pk")
     )

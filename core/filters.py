@@ -880,6 +880,15 @@ class ArrayDatasetFilter(
         )
 
     @kante.filter_field(
+        description="Filter to the label maps whose values are shapes of this kind: a derivation edge of theirs names shapes with the label each became (`DerivedFromInput.labels`), e.g. PATH for an instance map with one id per traced path"
+    )
+    def labelled_by(self, info: Info, value: enums.AnnotationKind, prefix: str) -> Q:
+        edges = models.DerivationShape.objects.filter(
+            label__isnull=False, annotation__kind=value.value
+        ).values("transformation__input_id")
+        return Q(**{f"{prefix}coordinate_system__in": edges})
+
+    @kante.filter_field(
         description="Filter for datasets that were acquired rather than computed: true for the roots, those with no derivation edge into another dataset's space"
     )
     def not_derived(self, info: Info, value: bool, prefix: str) -> Q:
@@ -1564,8 +1573,8 @@ class SceneFilter(
     def shows_derived_from_annotation(
         self, info: Info, value: strawberry.ID, prefix: str
     ) -> Q:
-        derived = models.Transformation.objects.filter(annotation_id=value).values(
-            "input_id"
+        derived = models.DerivationShape.objects.filter(annotation_id=value).values(
+            "transformation__input_id"
         )
         layers = models.Layer.objects.filter(
             Q(lens__coordinate_system__in=derived)

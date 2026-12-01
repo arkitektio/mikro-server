@@ -223,6 +223,9 @@ class LineageEdge:
     annotation_id: strawberry.ID | None = strawberry.field(
         description="(DERIVATION) The shape the child was computed along or within, if the derivation named one. Root a walk at it (`kind: ANNOTATION`) for the shape's own lineage"
     )
+    label: int | None = strawberry.field(
+        description="(DERIVATION from a shape) The label value the shape became in the child, when the child is a label map of shapes",
+    )
     annotation_relation: enums.AnnotationRelation | None = strawberry.field(
         description="(SHAPE_DERIVATION) How the child shape was made from the parent shape"
     )

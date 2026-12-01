@@ -980,6 +980,8 @@ class LoweredDerivation:
     value_relation: "enums.ValueRelation | None" = None
     #: (MESH_OBJECT) Which object of the collection ``source_id`` names.
     source_object: int | None = None
+    #: (ANNOTATION_COLLECTION) ``(annotation id, label)`` per shape that became a label value.
+    source_labels: tuple[tuple[str, int], ...] = ()
 
 
 #: What an omitted `transform` means. **UNMAPPABLE, not IDENTITY** -- naming a source is not
@@ -1053,6 +1055,15 @@ class MeshCollectionDerivedFromInputModel(DerivedFromInputBase):
     SOURCE_FIELD: ClassVar[str] = "mesh_collection"
 
 
+class ShapeLabelInputModel(BaseModel):
+    """One shape of the collection, and the label value it became."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    annotation: str
+    label: int
+
+
 class AnnotationCollectionDerivedFromInputModel(DerivedFromInputBase):
     """Derived from an annotation collection, through the space its shapes are drawn in."""
 
@@ -1060,7 +1071,17 @@ class AnnotationCollectionDerivedFromInputModel(DerivedFromInputBase):
         enums.DerivationSourceKind.ANNOTATION_COLLECTION
     )
     annotation_collection: str
+    labels: list[ShapeLabelInputModel] | None = None
     SOURCE_FIELD: ClassVar[str] = "annotation_collection"
+
+    def lower(self) -> LoweredDerivation:
+        """The collection as the source, and its labelled shapes beside it."""
+        return dataclasses.replace(
+            super().lower(),
+            source_labels=tuple(
+                (entry.annotation, entry.label) for entry in self.labels or ()
+            ),
+        )
 
 
 class AnnotationDerivedFromInputModel(DerivedFromInputBase):
@@ -1135,6 +1156,24 @@ _DERIVED_FROM_SOURCE_FIELDS = (
     "coordinate_system",
 )
 
+_LABELS_DESCRIPTION = (
+    "(ANNOTATION_COLLECTION) The shapes of the collection that became label values of this data -- an instance map whose ids are paths or ROIs. One edge for the whole "
+    "collection, one entry per shape; labels are positive and distinct. Read back as the edge's `shapes`, and found with `ArrayDatasetFilter.labelledBy`"
+)
+
+
+@strawberry.input(description="One shape and the label value it became")
+class ShapeLabelInput:
+    """One shape and the label value it became."""
+
+    annotation: strawberry.ID = strawberry.field(
+        description="The shape, of the collection the entry names"
+    )
+    label: int = strawberry.field(
+        description="The value its voxels carry in the derived data; positive, 0 being background"
+    )
+
+
 _TRANSFORM_DESCRIPTION = (
     "How this data's own space maps back into the source's -- any creatable kind; the rank check holds you to it. **Omit it and the edge is UNMAPPABLE**: naming a source records "
     "the lineage and claims no geometry, which is the truth for a table of per-object measurements whose rows are not anywhere. State IDENTITY for an in-place operation, TRANSLATION "
@@ -1190,6 +1229,9 @@ class DerivedFromInput:
         default=None,
         description="(ANNOTATION_COLLECTION) The annotation collection this data was computed from",
     )
+    labels: list[ShapeLabelInput] | None = strawberry.field(
+        default=None, description=_LABELS_DESCRIPTION
+    )
     annotation: strawberry.ID | None = strawberry.field(
         default=None,
         description="(ANNOTATION) The shape this data was computed along or within -- the ROI a crop was cut to, the path an image was straightened along. The edge lands in its collection's drawing space and names the shape",
@@ -1212,6 +1254,11 @@ class DerivedFromInput:
             for name in ("kind", "value_relation", *_DERIVED_FROM_SOURCE_FIELDS)
         }
         data = {name: value for name, value in supplied.items() if value is not None}
+        if self.labels is not None:
+            data["labels"] = [
+                {"annotation": entry.annotation, "label": entry.label}
+                for entry in self.labels
+            ]
         if self.transform is not None:
             # The nested union is corrected first, so a bad transform is reported as a
             # transform error rather than as a shapeless one about the derivation.
@@ -1331,6 +1378,9 @@ class AnnotationCollectionDerivedFromInput:
     )
     annotation_collection: strawberry.ID = strawberry.field(
         description="The annotation collection this data was computed from"
+    )
+    labels: list[ShapeLabelInput] | None = strawberry.field(
+        default=None, description=_LABELS_DESCRIPTION
     )
     transform: TransformInput | None = strawberry.field(
         default=None, description=_TRANSFORM_DESCRIPTION

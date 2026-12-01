@@ -34,6 +34,7 @@ from functools import cache
 from typing import TYPE_CHECKING
 
 from django.db import connection
+from django.db.models import Count
 
 from core import enums, models
 from core.logic.graph import _KEYING_ORDER, CONTAINERS, MODEL_BY_KEY, Container
@@ -53,7 +54,7 @@ FILE = "file"
 #: A shape's node key. A shape is no container either: it lives in its collection's space,
 #: so no edge keys to it. It is reached through its own lineage -- the shapes it was made
 #: from and made into (``AnnotationDerivation``), and the data computed along or within it
-#: (``Transformation.annotation``) -- and only ever walked from, never fanned out to from
+#: (``DerivationShape``) -- and only ever walked from, never fanned out to from
 #: its collection, which may hold thousands.
 ANNOTATION = "annotation"
 
@@ -70,8 +71,9 @@ VIA_FILE_LINK = "F"
 #: A shape made from a shape: an ``AnnotationDerivation`` row.
 VIA_ANNOTATION_DERIVATION = "A"
 #: Data computed along or within a shape: the same ``Transformation`` a ``T`` hop crosses
-#: into the shape's collection, crossed from the shape instead. Its own tag, so the two
-#: hops one edge makes are two lineage edges and never one key.
+#: into the shape's collection, crossed from the shape instead, through its
+#: ``DerivationShape`` row (the via id). Its own tag, so the two hops one edge makes are two
+#: lineage edges and never one key, and the shapes of one batch edge are one edge each.
 VIA_SHAPE_EDGE = "S"
 
 
@@ -230,6 +232,7 @@ def _not_drawing_surface(kind: str, pk: str) -> str:
 _T = _q(models.Transformation._meta.db_table)
 _FL = _q(models.FileLink._meta.db_table)
 _AD = _q(models.AnnotationDerivation._meta.db_table)
+_DS = _q(models.DerivationShape._meta.db_table)
 
 
 def _transformation_columns() -> dict[str, str]:
@@ -279,7 +282,10 @@ def _shape_arms(n: str, *, down: bool) -> list[str]:
             )
         ]
     t = _transformation_columns()
-    annotation = _q(_column(models.Transformation, "annotation"))
+    member, annotation = (
+        _q(_column(models.DerivationShape, name))
+        for name in ("transformation", "annotation")
+    )
     computed_in = f"t.{t['input']}"
     return [
         (
@@ -287,9 +293,10 @@ def _shape_arms(n: str, *, down: bool) -> list[str]:
             f"WHERE {n}.kind = '{ANNOTATION}' AND d.{source} = {shape} AND d.{org} = %(org)s"
         ),
         (
-            f"SELECT c.kind, c.pk, '{VIA_SHAPE_EDGE}'::text, t.{_q('id')}::bigint FROM {_T} t "
+            f"SELECT c.kind, c.pk, '{VIA_SHAPE_EDGE}'::text, m.{_q('id')}::bigint FROM {_DS} m "
+            f"JOIN {_T} t ON t.{_q('id')} = m.{member} "
             f"CROSS JOIN LATERAL ({_key_of(computed_in)}) c "
-            f"WHERE {n}.kind = '{ANNOTATION}' AND t.{annotation} = {shape} AND t.{t['organization']} = %(org)s "
+            f"WHERE {n}.kind = '{ANNOTATION}' AND m.{annotation} = {shape} AND t.{t['organization']} = %(org)s "
             f"AND {_not_drawing_surface('c.kind', 'c.pk')}"
         ),
     ]
@@ -457,6 +464,8 @@ class LineageEdge:
     transformation_kind: str | None = None
     value_relation: str | None = None
     annotation_id: str | None = None
+    #: (a shape's DERIVATION) The label value the shape became in the child, if one.
+    label: int | None = None
     #: (SHAPE_DERIVATION) How the child shape came from the parent shape.
     annotation_relation: str | None = None
     primary: bool = False
@@ -648,9 +657,9 @@ def _hydrate_actions(edges: list[LineageEdge]) -> None:
         return
     actions = {
         row["task_id"]: row
-        for row in Task.objects.filter(task_id__in=task_ids, action_hash__isnull=False).values(
-            "task_id", "action_id", "action_hash", "action_name"
-        )
+        for row in Task.objects.filter(
+            task_id__in=task_ids, action_hash__isnull=False
+        ).values("task_id", "action_id", "action_hash", "action_name")
     }
     for edge in edges:
         row = actions.get(edge.task_id) if edge.task_id else None
@@ -934,11 +943,19 @@ def lineage(
         if edge.parent in nodes and edge.child in nodes
     }
 
+    members = (
+        {
+            row["id"]: row
+            for row in models.DerivationShape.objects.filter(
+                pk__in=[e.via_id for e in edges.values() if e.via == VIA_SHAPE_EDGE]
+            ).values("id", "transformation_id", "annotation_id", "label")
+        }
+        if any(edge.via == VIA_SHAPE_EDGE for edge in edges.values())
+        else {}
+    )
     transformation_ids = [
-        edge.via_id
-        for edge in edges.values()
-        if edge.via in (VIA_TRANSFORMATION, VIA_SHAPE_EDGE)
-    ]
+        edge.via_id for edge in edges.values() if edge.via == VIA_TRANSFORMATION
+    ] + [row["transformation_id"] for row in members.values()]
     link_ids = [edge.via_id for edge in edges.values() if edge.via == VIA_FILE_LINK]
     derivation_ids = [
         edge.via_id for edge in edges.values() if edge.via == VIA_ANNOTATION_DERIVATION
@@ -948,11 +965,21 @@ def lineage(
             row["id"]: row
             for row in models.Transformation.objects.filter(
                 pk__in=transformation_ids, organization=organization
-            ).values("id", "kind", "value_relation", "annotation_id", "output_id")
+            ).values("id", "kind", "value_relation", "output_id")
         }
         if transformation_ids
         else {}
     )
+    # The one shape a T hop's edge names, where it names exactly one.
+    edge_shapes: dict[int, list] = {}
+    for row in models.DerivationShape.objects.filter(
+        transformation_id__in=[
+            e.via_id for e in edges.values() if e.via == VIA_TRANSFORMATION
+        ]
+    ).values("transformation_id", "annotation_id"):
+        edge_shapes.setdefault(row["transformation_id"], []).append(
+            row["annotation_id"]
+        )
     links = (
         {
             row["id"]: row
@@ -976,13 +1003,22 @@ def lineage(
 
     for edge in edges.values():
         if edge.via in (VIA_TRANSFORMATION, VIA_SHAPE_EDGE):
-            row = transformations.get(edge.via_id, {})
+            member = members.get(edge.via_id, {}) if edge.via == VIA_SHAPE_EDGE else {}
+            row = transformations.get(
+                member.get("transformation_id") if member else edge.via_id, {}
+            )
             edge.kind = "DERIVATION"
             edge.transformation_kind = row.get("kind")
             edge.value_relation = row.get("value_relation")
-            edge.annotation_id = (
-                str(row["annotation_id"]) if row.get("annotation_id") else None
+            # A shape hop names its shape; a T hop the one shape its edge names, if one.
+            only = edge_shapes.get(edge.via_id, [])
+            shape = (
+                member.get("annotation_id")
+                if member
+                else (only[0] if len(only) == 1 else None)
             )
+            edge.annotation_id = str(shape) if shape else None
+            edge.label = member.get("label")
             # Who made the child is who made the edge: a derivation is written with its product.
             edge.task_id = nodes[edge.child].task_id
             # A shape is never what places data: the edge that does is the child's T hop.
@@ -1200,8 +1236,6 @@ def created_with_apps(
     ``createdWithApp``). Read off each row's creation provenance record, the record both
     filters read. Most first.
     """
-    from django.db.models import Count
-
     by_kind: dict[str, object] = {}
     if kind is None:
         _assert_direct_scoping()
@@ -1211,7 +1245,15 @@ def created_with_apps(
         with connection.cursor() as cursor:
             # Every root: the window and the page are the whole of them.
             everything = 2**31 - 1
-            cursor.execute(sql, {"org": organization.pk, "window": everything, "offset": 0, "limit": everything})
+            cursor.execute(
+                sql,
+                {
+                    "org": organization.pk,
+                    "window": everything,
+                    "offset": 0,
+                    "limit": everything,
+                },
+            )
             for key, pk, _created in cursor.fetchall():
                 by_kind.setdefault(key, []).append(node_pk(key, pk))  # type: ignore[union-attr]
     else:
@@ -1228,7 +1270,9 @@ def created_with_apps(
             continue
         history = getattr(model, manager).model
         rows = (
-            history.objects.filter(history_type="+", id__in=pks, client__release__app__isnull=False)
+            history.objects.filter(
+                history_type="+", id__in=pks, client__release__app__isnull=False
+            )
             .values("client__release__app__identifier")
             .annotate(count=Count("id", distinct=True))
         )

@@ -119,6 +119,7 @@ def lineage(
                 if edge.value_relation
                 else None,
                 annotation_id=edge.annotation_id,
+                label=edge.label,
                 annotation_relation=enums.AnnotationRelation(edge.annotation_relation)
                 if edge.annotation_relation
                 else None,
