@@ -1516,7 +1516,9 @@ def _lenses_related(
 
 
 @kante.filter_type(models.Scene)
-class SceneFilter(IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin):
+class SceneFilter(
+    CreatedWithAppFilterMixin, IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin
+):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
         self,
