@@ -10,6 +10,8 @@ from core.types.lineage import (
     DescendantNode,
     Descendants,
     Lineage,
+    LineageAction,
+    LineageApp,
     LineageAxis,
     LineageEdge,
     LineageEdgeKind,
@@ -91,6 +93,14 @@ def lineage(
                 ],
                 dtype=node.dtype,
                 levels=node.levels,
+                app=LineageApp(
+                    identifier=node.app,
+                    version=node.app_version,
+                    client_id=node.client_id,
+                )
+                if node.client_id
+                else None,
+                creator=node.creator,
             )
             for node in result.nodes
         ],
@@ -113,6 +123,13 @@ def lineage(
                 else None,
                 primary=edge.primary,
                 source_lens=str(edge.source_lens) if edge.source_lens else None,
+                action=LineageAction(
+                    id=edge.action_id,
+                    hash=edge.action_hash,
+                    name=edge.action_name,
+                )
+                if edge.action_hash
+                else None,
             )
             for edge in result.edges
         ],

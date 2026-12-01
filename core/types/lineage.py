@@ -117,6 +117,34 @@ class LineageAxis:
     )
 
 
+@kante.type(
+    description="The action a lineage step's task ran, as rekuest named it in the task's provenance token"
+)
+class LineageAction:
+    id: strawberry.ID | None = strawberry.field(
+        description="The action's id on the rekuest that issued the token: what `@rekuest/action` takes"
+    )
+    hash: str = strawberry.field(
+        description="The action's hash: the same function on any rekuest instance. Group by this"
+    )
+    name: str | None = strawberry.field(
+        description="The action's name when the task was assigned"
+    )
+
+
+@kante.type(
+    description="The app a lineage node was made with: the client its creation was recorded under, and that client's app"
+)
+class LineageApp:
+    identifier: str | None = strawberry.field(
+        description="The app's identifier (e.g. 'openuc'). Null when the client was registered without a release"
+    )
+    version: str | None = strawberry.field(description="The app release's version")
+    client_id: strawberry.ID = strawberry.field(
+        description="The OAuth client id it wrote through: one installation of the app"
+    )
+
+
 @kante.type(description="One container or file in a lineage")
 class LineageNode:
     key: strawberry.ID = strawberry.field(
@@ -159,6 +187,12 @@ class LineageNode:
     levels: int = strawberry.field(
         description="(array dataset) How many resolution levels it holds, level 0 included. 0 for every other kind"
     )
+    app: LineageApp | None = strawberry.field(
+        description="The app it was made with, from its creation's provenance record -- through a task or not (an upload names the app it came from). Null where that record or its client is gone"
+    )
+    creator: strawberry.ID | None = strawberry.field(
+        description="The sub of the user it was made for, from the same record: the assigner of the task it was made through, else the user who wrote it"
+    )
 
 
 @kante.type(
@@ -190,6 +224,9 @@ class LineageEdge:
     )
     primary: bool = strawberry.field(
         description="(DERIVATION) Whether this is the child's primary parent: the first edge its creator declared, the one that places it"
+    )
+    action: LineageAction | None = strawberry.field(
+        description="The action (function) its task ran. Null without a task, or for a task recorded before rekuest named actions in its tokens"
     )
     source_lens: strawberry.ID | None = strawberry.field(
         description="The parent's lens this step was computed from -- the one whose space a derivation lands in, the whole lens for an export -- always one of the parent's `lenses`. Null when the parent is a file"

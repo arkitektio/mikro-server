@@ -432,6 +432,14 @@ class LineageNode:
     dtype: str | None = None
     #: (array dataset) Resolution levels it holds, level 0 included.
     levels: int = 0
+    #: Who made it, from its creation history row: the app of the client that wrote it,
+    #: that app's release, the client's OAuth id, and the user it was made for (a task's
+    #: assigner, else the writing user). Recorded for
+    #: every write, through a task or not. None where the row or the client is gone.
+    app: str | None = None
+    app_version: str | None = None
+    client_id: str | None = None
+    creator: str | None = None
 
     @property
     def key(self) -> str:
@@ -455,6 +463,11 @@ class LineageEdge:
     #: The parent's lens this step was computed from: the one whose space a derivation lands
     #: in, the whole lens for an export. None when the parent is a file.
     source_lens: int | None = None
+    #: The action its task ran (rekuest's id, hash and name), from the task's provenance
+    #: token. None without a task, or for a task whose token predates the claims.
+    action_id: str | None = None
+    action_hash: str | None = None
+    action_name: str | None = None
 
     @property
     def key(self) -> str:
@@ -577,6 +590,74 @@ def _hydrate_shapes(
         node = nodes[(ANNOTATION, pk)]
         node.name = row["name"] or ""
         node.task_id = row["created_through__task_id"]
+
+
+def _hydrate_creators(nodes: dict[tuple[str, int], LineageNode]) -> None:
+    """Who made each node: its creation history row's client (and that client's app) and user.
+
+    One query per node kind present, on the kind's provenance history table. Every write is
+    recorded there with the client it came through, whether a task was behind it or not, so
+    this names the app for uploads and hand-made data too. The newest creation row wins
+    (an id is only ever created once, but a restored object is created again).
+
+    The nodes are already scoped (:func:`_hydrate_nodes`), so their history rows are too.
+    """
+    by_kind: dict[str, list[int]] = {}
+    for kind, pk in nodes:
+        by_kind.setdefault(kind, []).append(pk)
+
+    for kind, pks in by_kind.items():
+        model = model_of(kind)
+        manager = getattr(model._meta, "simple_history_manager_attribute", None)
+        if manager is None:
+            continue
+        history = getattr(model, manager).model
+        rows = (
+            history.objects.filter(id__in=pks, history_type="+")
+            .order_by("id", "-history_date")
+            .distinct("id")
+            .values(
+                "id",
+                "client__client_id",
+                "client__release__app__identifier",
+                "client__release__version",
+                "history_user__sub",
+                "task__assigner__sub",
+            )
+        )
+        for row in rows:
+            node = nodes[(kind, row["id"])]
+            node.app = row["client__release__app__identifier"]
+            node.app_version = row["client__release__version"]
+            node.client_id = row["client__client_id"]
+            # Made through a task: the person who assigned it, not the account the agent
+            # wrote with (a shared agent writes for many people).
+            node.creator = row["task__assigner__sub"] or row["history_user__sub"]
+
+
+def _hydrate_actions(edges: list[LineageEdge]) -> None:
+    """The action behind each edge's task: one query on the provenance tasks, by task id.
+
+    Run after every edge has its task (its own, or its child's), so the action is that of
+    the task the edge names. A task is per organization and the edges are already scoped.
+    """
+    from koherent.models import Task
+
+    task_ids = {edge.task_id for edge in edges if edge.task_id}
+    if not task_ids:
+        return
+    actions = {
+        row["task_id"]: row
+        for row in Task.objects.filter(task_id__in=task_ids, action_hash__isnull=False).values(
+            "task_id", "action_id", "action_hash", "action_name"
+        )
+    }
+    for edge in edges:
+        row = actions.get(edge.task_id) if edge.task_id else None
+        if row:
+            edge.action_id = row["action_id"]
+            edge.action_hash = row["action_hash"]
+            edge.action_name = row["action_name"]
 
 
 def _hydrate_arrays(nodes: dict[tuple[str, int], LineageNode]) -> None:
@@ -932,6 +1013,8 @@ def lineage(
             )
 
     _hydrate_arrays(nodes)
+    _hydrate_creators(nodes)
+    _hydrate_actions(list(edges.values()))
     _hydrate_lenses(
         nodes,
         list(edges.values()),

@@ -119,6 +119,83 @@ async def test_a_file_walks_down_through_ingest_derivation_and_measurement(
     ), "history, not placement"
 
 
+ACTIONS = """
+query Lineage($start: LineageRootInput!) {
+  lineage(start: $start, up: 0, down: 1) {
+    edges { source target taskId action { id hash name } }
+  }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_step_names_the_action_its_task_ran(
+    authenticated_context: HttpContext,
+) -> None:
+    """From the claims rekuest put in the task's provenance token; none without a task."""
+    from tests.test_task_provenance import attach_provenance, clear_provenance, make_provenance
+
+    ctx = authenticated_context
+    acquired = await seed.create_array_dataset(ctx, "Acquired", axes=seed.YX_AXES, shapes=[[64, 64]])
+    lens = await seed.create_lens(ctx, acquired)
+    token = make_provenance(task_id="task-seg").model_copy(
+        update={"aid": "12", "ach": "sha-segment", "anm": "segment"}
+    )
+    attach_provenance(ctx, token)
+    mask = await _derived(ctx, "Mask", lens=lens)
+    clear_provenance(ctx)
+    by_hand = await _derived(ctx, "By hand", lens=lens)
+
+    result = await schema.execute(
+        ACTIONS, context_value=ctx, variable_values={"start": {"kind": "DATASET", "id": str(acquired.pk)}}
+    )
+    assert not result.errors, result.errors
+    edges = {edge["target"]: edge for edge in result.data["lineage"]["edges"]}
+    assert edges[f"dataset:{mask}"]["taskId"] == "task-seg"
+    assert edges[f"dataset:{mask}"]["action"] == {"id": "12", "hash": "sha-segment", "name": "segment"}
+    assert edges[f"dataset:{by_hand}"]["action"] is None
+
+
+CREATORS = """
+query Lineage($start: LineageRootInput!) {
+  lineage(start: $start, up: 0, down: 10) {
+    nodes { key creator app { identifier version clientId } }
+  }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_every_node_names_the_app_and_user_it_was_made_with(
+    authenticated_context: HttpContext,
+) -> None:
+    """From the creation's provenance record, task or not: an upload names its app too.
+
+    The static test token's client is `static`, a release of `static_app`. The seeded file and acquisition are written through the ORM, outside any request, so
+    their records name no client: they come back without one rather than with a guess.
+    """
+    ids = await _chain(authenticated_context)
+
+    result = await schema.execute(
+        CREATORS,
+        context_value=authenticated_context,
+        variable_values={"start": {"kind": "FILE", "id": str(ids["raw"])}},
+    )
+    assert not result.errors, result.errors
+    nodes = {node["key"]: node for node in result.data["lineage"]["nodes"]}
+    made_through_the_api = [
+        f"dataset:{ids['mask']}",
+        f"dataset:{ids['projection']}",
+        f"tabledataset:{ids['objects']}",
+    ]
+    for key in made_through_the_api:
+        assert nodes[key]["app"] == {"identifier": "static_app", "version": "v1.0.0", "clientId": "static"}, nodes[key]
+        assert nodes[key]["creator"] == "1", nodes[key]
+    assert nodes[f"file:{ids['raw']}"]["app"] is None
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_the_walk_is_directed_and_never_turns_sideways(
