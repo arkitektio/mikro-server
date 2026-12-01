@@ -467,6 +467,26 @@ class ArrayDataset(OrgScoped):
         )
 
     @kante.django_field(
+        description=(
+            "The lens keeping exactly one channel of this dataset, by its position along the channel axis: the selection a scene draws that channel through. "
+            "Only one that exists -- a scene staged over the dataset makes them -- and null for a position the dataset does not have or no lens keeps yet"
+        )
+    )
+    def channel_lens(self, info: Info, index: int) -> Optional["ArrayLens"]:
+        axis = scene_logic._intensity_axis(self)
+        if (
+            axis is None
+            or not 0 <= index < self.shape_list[self.axis_names.index(axis)]
+        ):
+            return None
+        slices = coords_logic.normalize_slices(
+            self.shape_list,
+            self.axis_names,
+            [base_models.SliceInputModel(axis=axis, start=index, stop=index + 1)],
+        )
+        return models.ArrayLens.objects.filter(dataset=self, slices=slices).first()
+
+    @kante.django_field(
         prefetch_related=[_NOMINATING_LENS_PREFETCH],
         description=(
             "The scene to open for this dataset, and where `latestSnapshot` comes from: the nomination its whole lens holds (`fullLens.defaultScene`), so `setDefaultScene` here and "
@@ -1198,13 +1218,27 @@ class ArrayLens(Lens, OrgScoped):
     )
     def display_colors(
         self, info: Info, scene: strawberry.ID | None = None
-    ) -> list[list[int] | None]:
+    ) -> list[scalars.RGBAColor | None]:
         if (
             scene is not None
             and scope_queryset(models.Scene.objects, info).filter(pk=scene).exists()
         ):
             return scene_logic.scene_display_colors(info, int(scene), self)
         return list(self.display_colors or [])
+
+    @kante.django_field(
+        description=(
+            "The default colour of the one channel this lens keeps (its default display's tint, or where its single-hue colormap ends), spelled as text for a swatch: "
+            "`#rrggbb` by default. Null when the lens keeps several channels or its channel has none; `displayColors` holds the colours themselves, one per channel"
+        ),
+    )
+    def display_color(
+        self, info: Info, format: enums.ColorFormat = enums.ColorFormat.HEX
+    ) -> str | None:
+        colors = list(self.display_colors or [])
+        if len(colors) != 1 or not colors[0]:
+            return None
+        return scene_logic.format_colour(colors[0], format)
 
     @kante.django_field(
         description="What this selection structurally is: its dataset's `spec` vocabulary, read over the shape its slices cut out. Materialized when the lens is made -- a lens and its dataset are immutable -- and what the `arraySpec` filter reads. An axis counts only when the lens keeps more than one position along it, so one plane of a [VOLUME, MULTICHANNEL] stack is [IMAGE, MULTICHANNEL], one channel of that is [IMAGE], and one row of an image is [PROFILE, TRACE]. The whole lens answers what its dataset does"

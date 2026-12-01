@@ -28,6 +28,8 @@ KonnektionLike = NewType("KonnektionLike", str)
 # three dtypes and three chunkings, and `get_zarr_metadata` refuses anything but an array.
 SporadikLike = NewType("SporadikLike", str)
 ThreeDVector = NewType("ThreeDVector", list)
+#: A colour as four values, red, green, blue, alpha, each 0..255: elektro's scalar of the same name.
+RGBAColor = NewType("RGBAColor", list)
 Any = NewType("Any", object)
 #: A count of rows or values. Its own scalar because GraphQL's ``Int`` is 32-bit and a parquet can
 #: hold more than 2^31 rows; serialized as a plain JSON number (exact up to 2^53).
@@ -88,6 +90,10 @@ SCALAR_MAP: dict[object, ScalarDefinition] = {
     ThreeDVector: _definition(
         "ThreeDVector",
         "The `Vector` scalar type represents a matrix values as specified by",
+    ),
+    RGBAColor: _definition(
+        "RGBAColor",
+        "The Color scalar type represents a color as a list of 4 values RGBA",
     ),
     Any: _definition("Any", "The `Any` scalar any type"),
     RowCount: strawberry.scalar(

@@ -25,7 +25,7 @@ coordinate system are facts about spaces, answerable with no scene in sight, and
 
 import dataclasses
 import datetime
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 
 from django.db import transaction
 from django.db.models import Q
@@ -1217,6 +1217,17 @@ def colour_of(look: dict) -> list[int] | None:
         str(getattr(look.get("colormap"), "value", look.get("colormap")))
     )
     return [*hue, 255] if hue is not None else None
+
+
+def format_colour(rgba: "Sequence[int]", format: "enums.ColorFormat") -> str:
+    """An RGBA colour (0..255, alpha optional) as text: `#rrggbb`, `#rrggbbaa` or a CSS `rgb()`."""
+    red, green, blue, *rest = (int(value) for value in rgba)
+    alpha = rest[0] if rest else 255
+    if format == enums.ColorFormat.HEXA:
+        return f"#{red:02x}{green:02x}{blue:02x}{alpha:02x}"
+    if format == enums.ColorFormat.CSS:
+        return f"rgb({red} {green} {blue} / {round(alpha / 255, 3)})"
+    return f"#{red:02x}{green:02x}{blue:02x}"
 
 
 def display_colors_of(lens: "models.ArrayLens") -> list:

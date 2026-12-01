@@ -1389,6 +1389,23 @@ _describe(
 )
 
 
+@strawberry.enum(description="How a colour is spelled as text")
+class ColorFormat(str, Enum):
+    """How a colour is spelled as text."""
+
+    HEX = "HEX"
+    HEXA = "HEXA"
+    CSS = "CSS"
+
+
+_describe(
+    ColorFormat,
+    HEX="`#rrggbb`, alpha dropped",
+    HEXA="`#rrggbbaa`",
+    CSS="A CSS colour, `rgb(r g b / alpha)`",
+)
+
+
 @strawberry.enum(
     description="What the integer values of a segmentation mean, recorded on an anchor"
 )
