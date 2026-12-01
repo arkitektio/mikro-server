@@ -285,6 +285,24 @@ def links_for(
     )
 
 
+def prefetched_links(
+    container: LinkedContainer, direction: "enums.FileLinkDirectionChoices"
+) -> "list[models.FileLink] | None":
+    """:func:`links_for` answered from a `file_links` prefetch, or None when there is none.
+
+    `links_for` filters, and a filter always queries -- so a prefetch (the field's own
+    `file_links__file` hint, or a list resolver's) was ignored and every container paid a
+    query anyway.
+    """
+    cached = getattr(container, "_prefetched_objects_cache", {}).get("file_links")
+    if cached is None:
+        return None
+    return sorted(
+        (link for link in cached if link.direction == direction.value),
+        key=lambda link: link.pk,
+    )
+
+
 #: The media types a colour photograph arrives in. Consumer picture formats, every one of
 #: them: a converter that read a PNG or a JPEG to write these arrays read a picture, and its
 #: three channels are the red, green and blue of one image rather than three signals.

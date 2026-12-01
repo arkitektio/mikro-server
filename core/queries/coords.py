@@ -1,6 +1,7 @@
 """Queries over the coordinate graph itself, rather than over one of its nodes."""
 
 import strawberry
+from django.db.models import Prefetch, prefetch_related_objects
 from kante.types import Info
 
 from core import enums, models, types
@@ -8,6 +9,7 @@ from core.logic import attribute_plans as attribute_plans_logic
 from core.logic import graph as graph_logic
 from core.logic import join_walk
 from core.scoping import get_for_org
+from core.types.array_dataset import _FULL_LENSES_ATTR
 
 
 def coordinate_graph(
@@ -37,6 +39,8 @@ def coordinate_graph(
         max_depth=max_depth,
         direction=direction,
     )
+
+    _prefetch_residents(systems, fetched=True)
 
     return types.CoordinateGraph(
         root=root, systems=systems, transformations=transformations
@@ -73,8 +77,55 @@ def lineage_graph(
         organization=info.context.request.organization,
         max_depth=max_depth,
     )
+    _prefetch_residents([end for edge in edges for end in (edge.input, edge.output) if end is not None])
+    _prefetch_datasets([node for node in nodes if isinstance(node, models.ArrayDataset)])
 
     return types.LineageGraph(root=root, nodes=nodes, edges=edges)
+
+
+def _prefetch_residents(systems: list["models.CoordinateSystem"], *, fetched: bool = False) -> None:
+    """What clients read off these spaces' residents, batched.
+
+    A list of spaces a resolver builds by hand is invisible to the optimizer, so each
+    `residents` (eight reverse relations), each array lens' dataset and each dataset's
+    `derivedFrom` / `fullLens` / `sourceFiles` would otherwise be a query per object.
+    `fetched` when the residents themselves are already prefetched (`traverse` does it).
+    """
+    if not fetched:
+        prefetch_related_objects(systems, *graph_logic.RESIDENT_RELATIONS)
+    residents = [
+        resident
+        for system in systems
+        for relation in graph_logic.RESIDENT_RELATIONS
+        for resident in getattr(system, relation).all()
+    ]
+    lenses = [resident for resident in residents if isinstance(resident, models.ArrayLens)]
+    prefetch_related_objects(lenses, "dataset")
+    _prefetch_datasets(
+        [resident for resident in residents if isinstance(resident, models.ArrayDataset)]
+        + [lens.dataset for lens in lenses]
+    )
+
+
+def _prefetch_datasets(datasets: list["models.ArrayDataset"]) -> None:
+    """A dataset's `intrinsicSystem`, `sourceFiles`, `fullLens` and `derivedFrom`, for many at once."""
+    prefetch_related_objects(
+        datasets,
+        "coordinate_system",
+        "file_links__file",
+        Prefetch(
+            "lenses",
+            queryset=models.ArrayLens.objects.filter(slices=[])
+            .select_related("coordinate_system")
+            .order_by("pk"),
+            to_attr=_FULL_LENSES_ATTR,
+        ),
+    )
+    for dataset in datasets:
+        # The whole lens' `dataset` is this one: point it back rather than load it again.
+        for lens in getattr(dataset, _FULL_LENSES_ATTR, ()):
+            lens.dataset = dataset
+    graph_logic.prefetch_derivation_edges(datasets)
 
 
 def _sample_step(sample: "attribute_plans_logic.SampleSpec") -> types.SampleStep:

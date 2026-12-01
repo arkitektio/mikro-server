@@ -2676,13 +2676,16 @@ def derivation_edges(dataset: "models.ArrayDataset") -> list["models.Transformat
     silence the kind was invented to break. (Creation refuses an UNMAPPABLE entry ahead of
     a mappable one, so a kind-blind first element is still the placing parent.)
     """
+    batched = getattr(dataset, "_derivation_edges", None)
+    if batched is not None:
+        return batched
     intrinsic = dataset.intrinsic_coordinate_system
     if intrinsic is None:
         return []
 
     candidates = list(
         models.Transformation.objects.filter(input=intrinsic)
-        .select_related("output")
+        .select_related("input", "output")
         .order_by("pk")
     )
     # One batched key lookup for every candidate's output, rather than a `system_dataset`
@@ -2693,6 +2696,35 @@ def derivation_edges(dataset: "models.ArrayDataset") -> list["models.Transformat
         for edge in candidates
         if is_derivation_edge(edge, of_container=("dataset", dataset.pk), keys=keys)
     ]
+
+
+def prefetch_derivation_edges(datasets: "Iterable[models.ArrayDataset]") -> None:
+    """:func:`derivation_edges` for many datasets at once: two queries, not a few per dataset.
+
+    Each answer is stored on its dataset, where :func:`derivation_edges` reads it back -- so a
+    list of datasets a resolver hands out (a lineage's nodes) resolves `derivedFrom` without
+    a query each.
+    """
+    datasets = [dataset for dataset in datasets if dataset.coordinate_system_id]
+    if not datasets:
+        return
+    candidates = list(
+        models.Transformation.objects.filter(
+            input_id__in={dataset.coordinate_system_id for dataset in datasets}
+        )
+        .select_related("input", "output")
+        .order_by("pk")
+    )
+    keys = container_map({edge.output_id for edge in candidates if edge.output_id})
+    by_input: dict[int, list[models.Transformation]] = {}
+    for edge in candidates:
+        by_input.setdefault(edge.input_id, []).append(edge)
+    for dataset in datasets:
+        dataset._derivation_edges = [
+            edge
+            for edge in by_input.get(dataset.coordinate_system_id, [])
+            if is_derivation_edge(edge, of_container=("dataset", dataset.pk), keys=keys)
+        ]
 
 
 def _datasets_derived_into(

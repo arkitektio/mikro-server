@@ -248,6 +248,10 @@ class ArrayDataset(OrgScoped):
         self, info: Info, filters: filters.FileLinkFilter | None = strawberry.UNSET
     ) -> list[Annotated["FileLink", strawberry.lazy("core.types.file_link")]]:
         """The links naming a file this dataset was produced from."""
+        if not filters:
+            prefetched = file_link_logic.prefetched_links(self, enums.FileLinkDirectionChoices.SOURCE)
+            if prefetched is not None:
+                return prefetched
         return apply_link_filters(
             file_link_logic.links_for(self, enums.FileLinkDirectionChoices.SOURCE),
             filters,
@@ -262,6 +266,10 @@ class ArrayDataset(OrgScoped):
         self, info: Info, filters: filters.FileLinkFilter | None = strawberry.UNSET
     ) -> list[Annotated["FileLink", strawberry.lazy("core.types.file_link")]]:
         """The links naming a file written out of this dataset."""
+        if not filters:
+            prefetched = file_link_logic.prefetched_links(self, enums.FileLinkDirectionChoices.RENDITION)
+            if prefetched is not None:
+                return prefetched
         return apply_link_filters(
             file_link_logic.links_for(self, enums.FileLinkDirectionChoices.RENDITION),
             filters,
