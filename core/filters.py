@@ -420,6 +420,24 @@ class CreatedThroughFilterMixin:
         return Q(**{f"{prefix}created_through_by_id": value})
 
 
+@strawberry.input
+class CreatedWithAppFilterMixin:
+    """For models with a provenance history: the app a row was made with."""
+
+    @kante.filter_field(
+        description="Filter by the app it was made with (its identifier, e.g. 'openuc'): through one of the app's clients, by a task or not, as the row's creation provenance record names it"
+    )
+    def created_with_app(self, info: Info, value: str, prefix: str) -> Q:
+        # One creation record per row, so the join never duplicates; both conditions sit
+        # on the same history row.
+        return Q(
+            **{
+                f"{prefix}provenance_entries__history_type": "+",
+                f"{prefix}provenance_entries__client__release__app__identifier": value,
+            }
+        )
+
+
 # Store filters
 
 
@@ -428,6 +446,7 @@ class CreatedThroughFilterMixin:
 
 @kante.filter_type(models.Folder)
 class FolderFilter(
+    CreatedWithAppFilterMixin,
     IdsFilterMixin,
     SemanticSearchFilterMixin,
     OwnedFilterMixin,
@@ -459,6 +478,7 @@ class FolderFilter(
 
 @kante.filter_type(models.File)
 class FileFilter(
+    CreatedWithAppFilterMixin,
     IdsFilterMixin,
     NameSearchFilterMixin,
     OwnedFilterMixin,
@@ -677,6 +697,7 @@ class FileLinkFilter(
 
 @kante.filter_type(models.ArrayDataset)
 class ArrayDatasetFilter(
+    CreatedWithAppFilterMixin,
     IdsFilterMixin,
     SemanticNameSearchFilterMixin,
     OwnedFilterMixin,
@@ -1898,6 +1919,7 @@ class NetworkCollectionFilter(IdsFilterMixin, OwnedFilterMixin, SharingFilterMix
 
 @kante.filter_type(models.SparseDataset)
 class SparseDatasetFilter(
+    CreatedWithAppFilterMixin,
     IdsFilterMixin,
     NameSearchFilterMixin,
     OwnedFilterMixin,
@@ -1935,6 +1957,7 @@ class SparseDatasetFilter(
 
 @kante.filter_type(models.TableDataset)
 class TableDatasetFilter(
+    CreatedWithAppFilterMixin,
     IdsFilterMixin,
     SemanticNameSearchFilterMixin,
     OwnedFilterMixin,

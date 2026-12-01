@@ -72,6 +72,10 @@ class RootFilter:
         default=None,
         description="Only what is named with this text, anywhere in the name, ignoring case, or (array and table datasets) whose name and description mean something close to it. A file also matches by the name of a series converted out of it. An unnamed mesh or network collection never matches. Ranked instead of newest first: an exact match, then a prefix, then other textual matches by trigram similarity, then by meaning",
     )
+    app: str | None = strawberry.field(
+        default=None,
+        description="Only what was made with this app (its identifier, e.g. 'openuc'): through one of its clients, by a task or not, as the creation's provenance record names it -- the app `lineage` names on a node",
+    )
     spec: list[enums.ArrayDatasetSpec] | None = strawberry.field(
         default=None,
         description="Only data satisfying every one of these specs, as `ArrayDatasetFilter.spec` reads them, e.g. [VOLUME, TIMESERIES]. A file is judged by the series converted out of it, and matches only when one series meets both this and the acquisition window; kinds that are not array data drop out",
@@ -249,6 +253,18 @@ class Lineage:
     )
     truncated: bool = strawberry.field(
         description="Whether the walk stopped at `limit` before reaching its depth"
+    )
+
+
+@kante.type(
+    description="An app the organization's data was made with, and how much of it"
+)
+class CreatingApp:
+    identifier: str = strawberry.field(
+        description="The app's identifier, as `RootFilter.app` takes it"
+    )
+    count: int = strawberry.field(
+        description="How many it made: of what `roots` lists, or of the asked kind"
     )
 
 

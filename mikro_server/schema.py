@@ -354,6 +354,11 @@ class Query:
         description="The newest parentless data, whatever its kind, newest first: what a home page lists. A root has no up-hop in `lineage` -- no derivation edge into another container and no file it was converted from; a file is one unless it was exported from a container. A file's converted series and a dataset's mask are not roots: they are reached from their parent, with `descendants`. Annotation collections are drawn rather than brought in and are never listed. `kinds` narrows it; the default is every other kind. `filters` narrows it further, by creator, collaboration, creation time and acquisition time; its `search` ranks by match instead of newest first",
     )
 
+    created_with_apps = field(
+        resolver=queries.created_with_apps,
+        description="The apps the organization's data was made with, most first, with how much each made. Without `kind`: over what `roots` lists (its parentless data), so an app that only derives data is not offered -- what `roots`' `filters.app` takes. With `kind`: over every row of that kind -- what that kind's list filter `createdWithApp` takes. Read off each row's creation provenance record (the client it was written through, task or not)",
+    )
+
     descendants = field(
         resolver=queries.descendants,
         description="What was made from each of many containers or files, `down` hops deep, in one walk: a page of tiles asks once rather than once per tile. Kind-blind like `lineage` -- a table uploaded on its own is a root just as a converted series is -- but downstream only, and without the edges, lenses and arrays `lineage` carries. `limit` is shared by every root; `fanout` caps the hops per node. A root another organization owns answers nothing, so the result can be shorter than `starts`",

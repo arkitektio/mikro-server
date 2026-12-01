@@ -1189,6 +1189,55 @@ ROOT_KINDS = (
 )
 
 
+def created_with_apps(
+    organization: Organization, kind: str | None = None
+) -> list[tuple[str, int]]:
+    """Every app the organization's data was made with, and how much: what an app filter offers.
+
+    Without ``kind``, counted over what :func:`roots` lists (``RootFilter.app``) -- an
+    analysis app that only ever derives data makes no roots, so offering it there would only
+    ever filter to nothing. With ``kind``, over every live row of that kind (a list's
+    ``createdWithApp``). Read off each row's creation provenance record, the record both
+    filters read. Most first.
+    """
+    from django.db.models import Count
+
+    by_kind: dict[str, object] = {}
+    if kind is None:
+        _assert_direct_scoping()
+        sql = _roots_sql(ROOT_KINDS)
+        if sql is None:
+            return []
+        with connection.cursor() as cursor:
+            # Every root: the window and the page are the whole of them.
+            everything = 2**31 - 1
+            cursor.execute(sql, {"org": organization.pk, "window": everything, "offset": 0, "limit": everything})
+            for key, pk, _created in cursor.fetchall():
+                by_kind.setdefault(key, []).append(node_pk(key, pk))  # type: ignore[union-attr]
+    else:
+        model = model_of(kind)
+        if not _has_field(model, "organization"):
+            return []
+        by_kind[kind] = model.objects.filter(organization=organization).values("pk")
+
+    counts: dict[str, int] = {}
+    for key, pks in by_kind.items():
+        model = model_of(key)
+        manager = getattr(model._meta, "simple_history_manager_attribute", None)
+        if manager is None:
+            continue
+        history = getattr(model, manager).model
+        rows = (
+            history.objects.filter(history_type="+", id__in=pks, client__release__app__isnull=False)
+            .values("client__release__app__identifier")
+            .annotate(count=Count("id", distinct=True))
+        )
+        for row in rows:
+            app = row["client__release__app__identifier"]
+            counts[app] = counts.get(app, 0) + row["count"]
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+
+
 @dataclasses.dataclass(frozen=True)
 class RootFilter:
     """What narrows :func:`roots`. Every field is optional; one left as ``None`` does not narrow.
@@ -1202,6 +1251,8 @@ class RootFilter:
     ``collaboration`` is a collaboration's key: what is in it here, put in or part of what was
     -- the very rows ``inCollaboration`` lists -- and a file when it, or a series converted out
     of it, is.
+    ``app`` is an app's identifier: what was made through one of its clients, task or not, as
+    the row's creation provenance record names it (:func:`_created_with_app_sql`).
     ``search`` matches a name, ignoring case, anywhere in it; a file also matches by the name
     of a series converted out of it. A kind that carries an embedding also matches by meaning,
     and the result is ranked as ``embeddings.search.hybrid_search`` ranks, then newest first.
@@ -1215,6 +1266,7 @@ class RootFilter:
     acquired_before: object = None
     spec: tuple[str, ...] | None = None
     search: str | None = None
+    app: str | None = None
 
     @property
     def acquired(self) -> bool:
@@ -1271,6 +1323,31 @@ def _search_sql(key: str, model: type, semantic: bool) -> tuple[str, str, str, s
     # A NULL embedding gives a NULL distance, which is never below the threshold.
     distance = f"x.{_q(_column(model, 'embedding'))} <=> %(search_vector)s::vector"
     return f"({named} OR {distance} < %(search_threshold)s)", rank, similarity, distance
+
+
+def _created_with_app_sql(model: type, pk_sql: str) -> str | None:
+    """Whether the row whose id ``pk_sql`` reads was created through a client of the asked app.
+
+    Read off the row's creation record in its provenance history (``history_type = '+'``),
+    the same record the lineage's ``app`` names: every write is recorded with the client it
+    came through, task or not, and a client belongs to a release of an app. The history's
+    ``id`` (the row's own id) is indexed. ``None`` for a kind that keeps no history.
+    """
+    from authentikate.models import App, Client, Release
+
+    manager = getattr(model._meta, "simple_history_manager_attribute", None)
+    if manager is None:
+        return None
+    history = getattr(model, manager).model
+    client, release, app = Client._meta, Release._meta, App._meta
+    return (
+        f"EXISTS (SELECT 1 FROM {_q(history._meta.db_table)} h"
+        f" JOIN {_q(client.db_table)} c ON c.{_q(client.pk.column)} = h.{_q(_column(history, 'client'))}"
+        f" JOIN {_q(release.db_table)} r ON r.{_q(release.pk.column)} = c.{_q(_column(Client, 'release'))}"
+        f" JOIN {_q(app.db_table)} a ON a.{_q(app.pk.column)} = r.{_q(_column(Release, 'app'))}"
+        f" WHERE h.{_q(_column(history, 'id'))} = {pk_sql} AND h.history_type = '+'"
+        f" AND a.{_q(_column(App, 'identifier'))} = %(app)s)"
+    )
 
 
 def _spec_sql(alias: str) -> str:
@@ -1351,6 +1428,11 @@ def _root_arm_filters(
         clauses.append(held)
     if "search" in shape:
         clauses.append(_search_sql(key, model, semantic)[0])
+    if "app" in shape:
+        made = _created_with_app_sql(model, pk)
+        if made is None:
+            return None
+        clauses.append(made)
     created = _q(_column(model, "created_at"))
     if "created_after" in shape:
         clauses.append(f"x.{created} >= %(created_after)s")

@@ -1,4 +1,4 @@
-__all__ = ["lineage", "descendants", "roots"]
+__all__ = ["lineage", "descendants", "roots", "created_with_apps"]
 
 from kante.types import Info
 from strawberry_django.pagination import OffsetPaginationInput
@@ -7,6 +7,7 @@ from core import enums
 from core.logic import lineage as lineage_logic
 from core.scoping import get_for_org
 from core.types.lineage import (
+    CreatingApp,
     DescendantNode,
     Descendants,
     Lineage,
@@ -206,6 +207,7 @@ def roots(
             acquired_before=filters.acquired_before,
             spec=tuple(spec.value for spec in filters.spec) if filters.spec else None,
             search=filters.search.strip() or None if filters.search else None,
+            app=filters.app or None,
         )
         if filters
         else None,
@@ -219,4 +221,17 @@ def roots(
             created_at=node.created_at,
         )
         for node in result
+    ]
+
+
+def created_with_apps(
+    info: Info, kind: LineageNodeKind | None = None
+) -> list[CreatingApp]:
+    """The apps the organization's data was made with; see :func:`core.logic.lineage.created_with_apps`."""
+    return [
+        CreatingApp(identifier=identifier, count=count)
+        for identifier, count in lineage_logic.created_with_apps(
+            info.context.request.organization,
+            LineageNodeKind(kind).value if kind else None,
+        )
     ]

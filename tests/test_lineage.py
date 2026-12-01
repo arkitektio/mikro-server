@@ -1131,3 +1131,59 @@ async def test_roots_cost_does_not_grow_with_the_page(
         assert counts[0] == counts[1], counts
 
     await sync_to_async(check)()
+
+
+APPS = """
+query Apps($filters: RootFilter) {
+  createdWithApps { identifier count }
+  roots(filters: $filters) { key }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_roots_narrow_to_the_app_they_were_made_with(
+    authenticated_context: HttpContext,
+) -> None:
+    """Read off each root's creation record: the static token's client is a release of `static_app`.
+
+    The seeded file is written through the ORM, outside any request, so its record names no
+    client: it is offered under no app and kept out of every app's roots.
+    """
+    ctx = authenticated_context
+    await seed.create_file(ctx, "raw.czi", await seed.create_folder(ctx, "Apps"))
+    uploaded = await _table(ctx, "Uploaded", columns=_MEASUREMENT_COLUMNS)
+
+    result = await schema.execute(APPS, context_value=ctx, variable_values={"filters": {"app": "static_app"}})
+    assert not result.errors, result.errors
+    assert result.data["createdWithApps"] == [{"identifier": "static_app", "count": 1}]
+    assert [root["key"] for root in result.data["roots"]] == [f"tabledataset:{uploaded['id']}"]
+
+    elsewhere = await schema.execute(APPS, context_value=ctx, variable_values={"filters": {"app": "other_app"}})
+    assert not elsewhere.errors, elsewhere.errors
+    assert elsewhere.data["roots"] == []
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_list_narrows_to_the_app_it_was_made_with(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    uploaded = await _table(ctx, "Uploaded", columns=_MEASUREMENT_COLUMNS)
+    query = """
+    query Tables($app: String!) { tableDatasets(filters: { createdWithApp: $app }) { id } }
+    """
+    mine = await schema.execute(query, context_value=ctx, variable_values={"app": "static_app"})
+    other = await schema.execute(query, context_value=ctx, variable_values={"app": "other_app"})
+    assert not mine.errors and not other.errors, (mine.errors, other.errors)
+    assert [table["id"] for table in mine.data["tableDatasets"]] == [str(uploaded["id"])]
+    assert other.data["tableDatasets"] == []
+
+    # A list offers the apps that made any of its kind, derived or not.
+    offered = await schema.execute(
+        "query { createdWithApps(kind: TABLE_DATASET) { identifier count } }", context_value=ctx
+    )
+    assert not offered.errors, offered.errors
+    assert offered.data["createdWithApps"] == [{"identifier": "static_app", "count": 1}]
