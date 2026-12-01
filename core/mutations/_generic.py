@@ -55,8 +55,8 @@ def assert_can_delete(
 
 
 def self_owner(item: Model) -> tuple[int | None, int | None]:
-    """Owner ids for a model carrying its own creator/assigner fields."""
-    return (item.creator_id, item.created_through_by_id)
+    """Owner ids for a model carrying its own creator (and assigner, where it records one)."""
+    return (item.creator_id, getattr(item, "created_through_by_id", None))
 
 
 def creator_owner(item: Model) -> tuple[int | None]:
