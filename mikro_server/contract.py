@@ -46,6 +46,10 @@ from mikro_server.vocabulary import (
     TRANSFORMATION_DESCRIPTORS,
 )
 
+#: What a delete asks of the app: its own rows, or any.
+DELETE_OWN = "mikro_delete_own"
+DELETE_OTHER = "mikro_delete_other"
+
 #: What an app may do here on a user's behalf: defined at the coordination server when the hub
 #: enrols. Every root field of the schema asks for one of them (`AuthExtension(scopes=...)`).
 SCOPES = [
@@ -60,6 +64,14 @@ SCOPES = [
     Scope(
         key="mikro_annotate",
         description="Draw and change annotations on images, and nothing else.",
+    ),
+    Scope(
+        key=DELETE_OWN,
+        description="Delete what the app itself made.",
+    ),
+    Scope(
+        key=DELETE_OTHER,
+        description="Delete what other apps made, or what records no app.",
     ),
     Scope(
         key="mikro_share",

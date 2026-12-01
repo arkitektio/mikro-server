@@ -53,7 +53,7 @@ from lightpath.constants import interface_types
 from lightpath.inputs.types import element_union_types
 from metric import mutations as metric_mutations
 from metric import types as metric_types
-from mikro_server.contract import ANNOTATOR, EDITOR
+from mikro_server.contract import ANNOTATOR, DELETE_OWN, EDITOR
 from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
 from visualization import mutations as visualization_mutations
@@ -889,6 +889,7 @@ class Mutation:
         description="Nominate the scene to open for a dataset, and take its thumbnail from. Null clears it",
     )
     delete_array_dataset = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_array_dataset,
         description="Delete an existing array dataset",
     )
@@ -927,14 +928,17 @@ class Mutation:
         description="Rename a shared coordinate system or anchor its clock. Shared spaces only -- an owned system's name is its container's business, and where data sits is an edge (updateTransformation), not a property of the space",
     )
     delete_coordinate_system = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_coordinate_system,
         description="Delete an unused shared coordinate system. Refused while any scene is rooted in it or any transformation edge touches it. This is the only door a shared space leaves through -- deleting a scene never deletes one. Other system kinds cascade with their owner and cannot be deleted directly",
     )
     clear_coordinate_system = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.clear_coordinate_system,
         description="Delete every registration INTO a shared space in one call, returning the deleted edge ids. The space, the scenes over it (their layers drop to UNREGISTERED) and the space's own claims into wider spaces all survive. Guarded by the space's creator: clearing a space is the space-owner's act",
     )
     delete_orphaned_coordinate_systems = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_orphaned_coordinate_systems,
         description="Delete every orphaned shared space in the organization -- no scene rooted in it, no edge touching it -- and return the deleted ids. The cleanup sweep for the no-garbage-collection policy: scene deletion never deletes a space, this call takes the leftovers back. Org admins sweep every orphan; anyone else sweeps only their own",
     )
@@ -966,6 +970,7 @@ class Mutation:
         description="Delete an existing annotation",
     )
     delete_derived = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_derived,
         description="Delete everything made from one object -- derived data, data computed within a shape, shapes refined or converted from it, series converted out of a file, files exported from a dataset, transitively -- and keep the object. Every row is held to its own owner and delete guards before anything goes; one refusal deletes nothing. Answers the `<kind>:<id>` keys deleted; nothing made from it deletes nothing (`preflightDeleteDerived` lists what it takes)",
     )
@@ -975,6 +980,7 @@ class Mutation:
         description="Create an annotation collection explicitly, in a coordinate system of its own, optionally derived from the system the shapes are drawn over. The common path -- drawing on a scene -- goes through createAnnotation instead, which mints the scene's collection on first use",
     )
     delete_annotation_collection = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_annotation_collection,
         description="Delete an annotation collection. Its coordinate system, its annotations and its layers cascade with it",
     )
@@ -1029,6 +1035,7 @@ class Mutation:
         description="Nominate the scene to open for a lens, and take its thumbnail from. Null clears it. On an unsliced lens this writes its dataset's nomination: the lens is the dataset, looked at whole",
     )
     delete_lens = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_lens,
         description="Delete a lens of any kind. Refused while a layer draws through it, and for a container's whole lens",
     )
@@ -1055,11 +1062,14 @@ class Mutation:
         description="Set a scene's viewer preferences: how a client should open it",
     )
     clear_scene = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.clear_scene,
         description="Delete every layer of a scene, keeping the scene itself. A pure view-state reset: no coordinate system, registration or dataset is touched, and other scenes over the same space never notice",
     )
     delete_scene = mutation(
-        resolver=mutations.delete_scene, description="Delete an existing scene"
+        scope=DELETE_OWN,
+        resolver=mutations.delete_scene,
+        description="Delete an existing scene",
     )
 
     create_chart = mutation(
@@ -1075,6 +1085,7 @@ class Mutation:
         description="Rename or re-describe a chart. Its world is fixed",
     )
     delete_chart = mutation(
+        scope=DELETE_OWN,
         resolver=chart_mutations.delete_chart,
         description="Delete a chart and its layers. The data they drew and the chart's world are untouched",
     )
@@ -1123,6 +1134,7 @@ class Mutation:
         description="Retune a distribution: summarise another column, regroup or rebin it, switch between histogram and box, or restyle it",
     )
     delete_chart_layer = mutation(
+        scope=DELETE_OWN,
         resolver=chart_mutations.delete_chart_layer,
         description="Delete a chart layer. Deletes nothing it drew",
     )
@@ -1140,6 +1152,7 @@ class Mutation:
         description="Rename or re-describe a grid. Its world is fixed",
     )
     delete_grid = mutation(
+        scope=DELETE_OWN,
         resolver=grid_mutations.delete_grid,
         description="Delete a grid and its layers. The data they drew and the grid's world are untouched",
     )
@@ -1156,6 +1169,7 @@ class Mutation:
         description="Restyle a grid layer. View state only",
     )
     delete_grid_layer = mutation(
+        scope=DELETE_OWN,
         resolver=grid_mutations.delete_grid_layer,
         description="Delete a grid layer. Deletes nothing it drew",
     )
@@ -1169,6 +1183,7 @@ class Mutation:
         description="Record many values in one transaction. No signal is sent for each: a reader finds them in mikro's change feed",
     )
     delete_metric = mutation(
+        scope=DELETE_OWN,
         resolver=metric_mutations.delete_metric,
         description="Delete a metric. One a correction supersedes is kept while the correction stands",
     )
@@ -1189,10 +1204,12 @@ class Mutation:
         description="Refine a transformation's parameters, bumping its version",
     )
     delete_transformation = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_transformation,
         description="Delete an existing transformation",
     )
     delete_registration = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_registration,
         description="Un-register a source from a space by naming the source and the space rather than the edge. Deletes every edge from the source's space into that one -- rivals are allowed, so there is no single edge to mean -- and returns their ids. An UNMAPPABLE declaration is not a placement and is never matched",
     )
@@ -1202,6 +1219,7 @@ class Mutation:
         description="Register an immutable mesh collection against a coordinate system",
     )
     delete_mesh_collection = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_mesh_collection,
         description="Delete an existing mesh collection",
     )
@@ -1210,6 +1228,7 @@ class Mutation:
         description="Register an immutable network collection from an uploaded konnektion store, in a coordinate system of its own",
     )
     delete_network_collection = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_network_collection,
         description="Delete an existing network collection",
     )
@@ -1218,7 +1237,9 @@ class Mutation:
         description="Register a fixture -- a coverslip, a dish, a holder -- from an uploaded binary glTF, in a unit-carrying coordinate system of its own",
     )
     delete_fixture = mutation(
-        resolver=mutations.delete_fixture, description="Delete an existing fixture"
+        scope=DELETE_OWN,
+        resolver=mutations.delete_fixture,
+        description="Delete an existing fixture",
     )
     create_sparse_dataset = mutation(
         resolver=mutations.create_sparse_dataset,
@@ -1235,6 +1256,7 @@ class Mutation:
         description="Rename a sparse dataset or redescribe it -- the whole of what is editable. Its stores, axes and coordinate system are fixed at creation; a recomputation is a new dataset",
     )
     delete_sparse_dataset = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_sparse_dataset,
         description="Delete an existing sparse dataset",
     )
@@ -1248,6 +1270,7 @@ class Mutation:
         description="Rename a table dataset or redescribe it -- the whole of what is editable. Its store, columns and coordinate system are fixed at creation; a recomputation is a new table",
     )
     delete_table_dataset = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_table_dataset,
         description="Delete an existing table dataset",
     )
@@ -1257,7 +1280,9 @@ class Mutation:
         description="Create a general image layer: array (lens) data rendered through a composable render graph. The kind for a layer that actually composites -- several channels together, an authored transfer curve, a tint, per-channel opacity. For a recipe of fixed shape, createIntensityLayer, createRgbLayer, createVolumeLayer and createPhasorLayer make a layer of that kind, whose settings are fields rather than a tree",
     )
     delete_layer = mutation(
-        resolver=mutations.delete_layer, description="Delete an existing layer"
+        scope=DELETE_OWN,
+        resolver=mutations.delete_layer,
+        description="Delete an existing layer",
     )
     update_layer = mutation(
         resolver=mutations.update_layer,
@@ -1362,6 +1387,7 @@ class Mutation:
         description="Record a link between a file and the data it encodes, after both already exist",
     )
     unlink_file = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.unlink_file,
         description="Delete a file link",
     )
@@ -1370,7 +1396,9 @@ class Mutation:
         description="Create a file from file-like data",
     )
     delete_file = mutation(
-        resolver=mutations.delete_file, description="Delete an existing file"
+        scope=DELETE_OWN,
+        resolver=mutations.delete_file,
+        description="Delete an existing file",
     )
 
     # Folder
@@ -1393,7 +1421,9 @@ class Mutation:
         resolver=mutations.pin_folder, description="Pin a folder for quick access"
     )
     delete_folder = mutation(
-        resolver=mutations.delete_folder, description="Delete an existing folder"
+        scope=DELETE_OWN,
+        resolver=mutations.delete_folder,
+        description="Delete an existing folder",
     )
     put_folders_in_folder = mutation(
         resolver=mutations.put_folders_in_folder,
@@ -1460,6 +1490,7 @@ class Mutation:
         description="Adopt an uploaded media file as a pre-rendered picture of a scene",
     )
     delete_scene_snapshot = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_scene_snapshot,
         description="Delete an existing scene snapshot",
     )
@@ -1478,6 +1509,7 @@ class Mutation:
         description="Re-author a camera tour: rename it, or replace its stops",
     )
     delete_animation = mutation(
+        scope=DELETE_OWN,
         resolver=mutations.delete_animation,
         description="Delete an existing camera tour",
     )

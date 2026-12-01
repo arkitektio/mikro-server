@@ -10,6 +10,9 @@ the organization. Ownership is expressed per model by an explicit ``owner``
 callable that returns the user ids allowed to delete the item; passing
 ``owner=None`` keeps the historical org-scope-only behaviour (used for shared
 catalog resources like instruments that have no per-user owner).
+
+The app is held apart from the user: it deletes only what it made itself unless it holds
+``mikro_delete_other`` (:func:`foreign_rows`), whoever the user is.
 """
 
 from collections.abc import Callable, Iterable
@@ -17,6 +20,8 @@ from typing import TypeAlias
 
 import strawberry
 from arkitekt_datalayer import storage
+from authentikate.catch_alls import catch_alls
+from authentikate.settings import get_settings
 from django.db import transaction
 from django.db.models import Model
 from kante.types import Info
@@ -24,7 +29,7 @@ from kante.types import Info
 from core import scoping
 from core.logic import compositions as compositions_logic
 from core.logic import deletion as deletion_logic
-from mikro_server.contract import ADMIN
+from mikro_server.contract import ADMIN, DELETE_OTHER
 
 #: Who may delete a row: the user ids an owner function returns for it.
 Owner: TypeAlias = Callable[[Model], Iterable[int | None]]
@@ -52,6 +57,70 @@ def assert_can_delete(
     allowed = {owner_id for owner_id in owner(item) if owner_id is not None}
     if user_id not in allowed:
         raise PermissionError(f"Only the creator or assignee can {action} this")
+
+
+def holds_scope(info: Info, scope: str) -> bool:
+    """Whether the request's app holds ``scope``, judged as ``AuthExtension`` judges it."""
+    if not get_settings().enforce_scopes:
+        return True
+    held = info.context.request.get_extension("token").scopes
+    catch_all = catch_alls().scope
+    return scope in held or (catch_all is not None and catch_all in held)
+
+
+def client_app(info: Info) -> str | None:
+    """The identifier of the app the request comes from, if its token names one."""
+    return info.context.request.get_extension("token").client_app
+
+
+def apps_of(rows: Iterable[Model]) -> dict[tuple[type[Model], object], str | None]:
+    """The app each row was made with, keyed ``(type, pk)``; None when its client names none or it records no client."""
+    rows = list(rows)
+    wanted: dict[type[Model], set[object]] = {}
+    for row in rows:
+        if hasattr(row, "creator_client_id"):
+            wanted.setdefault(type(row), set()).add(row.pk)
+    made: dict[tuple[type[Model], object], str | None] = {}
+    for model, pks in wanted.items():
+        made.update(
+            ((model, pk), app)
+            for pk, app in model.objects.filter(pk__in=pks).values_list(
+                "pk", "creator_client__release__app__identifier"
+            )
+        )
+    return {(type(row), row.pk): made.get((type(row), row.pk)) for row in rows}
+
+
+def foreign_rows(info: Info, rows: Iterable[Model]) -> list[tuple[Model, str | None]]:
+    """The rows the request's app may not delete, each with the app it was made with.
+
+    Without ``mikro_delete_other`` an app deletes only what it made itself: a row made with
+    another app, or whose making no record names, is foreign. Empty when it holds the scope.
+    """
+    rows = list(rows)
+    if not rows or holds_scope(info, DELETE_OTHER):
+        return []
+    app = client_app(info)
+    made = apps_of(rows)
+    return [
+        (row, made[(type(row), row.pk)])
+        for row in rows
+        if app is None or made[(type(row), row.pk)] != app
+    ]
+
+
+def app_refusal(row: Model, made: str | None) -> str:
+    by = f"with the app '{made}'" if made else "with no app on record"
+    return f"{type(row).__name__} {row.pk} was made {by}: deleting it needs the `{DELETE_OTHER}` scope"
+
+
+def assert_app_may_delete(info: Info, *rows: Model) -> None:
+    """Raise unless the request's app may delete every one of ``rows`` (see :func:`foreign_rows`).
+
+    The scope limits the app, not the user: an org admin's app is held to it too.
+    """
+    for row, made in foreign_rows(info, rows):
+        raise PermissionError(app_refusal(row, made))
 
 
 def self_owner(item: Model) -> tuple[int | None, int | None]:
@@ -99,6 +168,7 @@ def make_delete(
     def resolve(info: Info, input: input_type) -> strawberry.ID:
         parsed = input.to_pydantic()
         item = scoping.get_for_org(model, info, id=parsed.id)
+        assert_app_may_delete(info, item)
         if owner is not None:
             assert_can_delete(info, item, owner)
         compositions_logic.assert_deletable(item)

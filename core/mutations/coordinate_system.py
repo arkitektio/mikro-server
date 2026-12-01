@@ -36,7 +36,13 @@ from core.inputs.coords import (
 from core.logic import compositions as compositions_logic
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import graph as graph_logic
-from core.mutations._generic import assert_can_delete, creator_owner, user_is_org_admin
+from core.mutations._generic import (
+    assert_app_may_delete,
+    assert_can_delete,
+    creator_owner,
+    foreign_rows,
+    user_is_org_admin,
+)
 from core.scoping import for_org, get_for_org
 
 
@@ -244,6 +250,7 @@ def delete_coordinate_system(
     model = input.to_pydantic()
 
     system = get_for_org(models.CoordinateSystem, info, id=model.id)
+    assert_app_may_delete(info, system)
     _assert_shared(system, "deleted")
 
     # Every composition laid out over the space -- a scene, a chart -- refuses here, by name.
@@ -303,6 +310,7 @@ def clear_coordinate_system(
     assert_can_delete(info, system, creator_owner)
 
     edges = models.Transformation.objects.filter(output=system)
+    assert_app_may_delete(info, *edges)
     deleted = [strawberry.ID(str(pk)) for pk in edges.values_list("pk", flat=True)]
     edges.delete()
     return deleted
@@ -337,7 +345,13 @@ def delete_orphaned_coordinate_systems(info: Info) -> list[strawberry.ID]:
     )
     if not user_is_org_admin(info):
         orphans = orphans.filter(creator=info.context.request.user)
+    # Another app's orphan is skipped like another user's.
+    foreign = {row.pk for row, _ in foreign_rows(info, orphans)}
 
-    deleted = [strawberry.ID(str(pk)) for pk in orphans.values_list("pk", flat=True)]
+    deleted = [
+        strawberry.ID(str(pk))
+        for pk in orphans.values_list("pk", flat=True)
+        if pk not in foreign
+    ]
     models.CoordinateSystem.objects.filter(pk__in=deleted).delete()
     return deleted

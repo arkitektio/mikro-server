@@ -18,7 +18,7 @@ from core.inputs.coords import (
 from core.inputs.validators import assert_rgba
 from core.logic import scene as scene_logic
 from core.mutations import lens as lens_mutations
-from core.mutations._generic import make_delete, self_owner
+from core.mutations._generic import assert_app_may_delete, make_delete, self_owner
 from core.scoping import get_for_org
 
 
@@ -351,6 +351,7 @@ def clear_scene(info: Info, input: ClearSceneInput) -> types.Scene:
     """
     parsed = input.to_pydantic()
     scene = get_for_org(models.Scene, info, id=parsed.id)
+    assert_app_may_delete(info, scene)
     models.Layer.objects.filter(scene=scene).delete()
     return scene
 

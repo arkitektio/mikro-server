@@ -1,6 +1,7 @@
 """``preflightDelete<Model>``: what deleting one object would cost; see :func:`core.logic.deletion.preflight`."""
 
 from collections.abc import Callable
+from typing import Annotated
 
 import strawberry
 from kante.types import Info
@@ -75,7 +76,15 @@ def _preflight_for(
 
 
 def preflight_delete_derived(
-    info: Info, kind: LineageNodeKind, id: strawberry.ID
+    info: Info,
+    kind: LineageNodeKind,
+    id: strawberry.ID,
+    own_only: Annotated[
+        bool,
+        strawberry.argument(
+            description="Only what the calling app made from it, as `deleteDerived`'s `ownOnly`"
+        ),
+    ] = False,
 ) -> DeletePreflight:
     """What ``deleteDerived`` would delete: the same casualties as a cascade, the object itself kept and unchecked."""
     key = LineageNodeKind(kind).value
@@ -83,7 +92,9 @@ def preflight_delete_derived(
     return _as_type(
         key,
         target,
-        deletion_logic.preflight(info, target, key, self_owner, keep_target=True),
+        deletion_logic.preflight(
+            info, target, key, self_owner, keep_target=True, own_only=own_only
+        ),
     )
 
 

@@ -39,7 +39,12 @@ from core.inputs.coords import (
 from core.logic import compositions as compositions_logic
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import graph as graph_logic
-from core.mutations._generic import assert_can_delete, creator_owner, make_delete
+from core.mutations._generic import (
+    assert_app_may_delete,
+    assert_can_delete,
+    creator_owner,
+    make_delete,
+)
 from core.scoping import get_for_org
 
 
@@ -379,6 +384,7 @@ def delete_registration(
     # one by one *inside* it, so each guard sees the edges before it already gone -- two
     # rival crossings are each harmless alone and strand a picker together.
     deleted = [strawberry.ID(str(edge.pk)) for edge in edges]
+    assert_app_may_delete(info, *edges)
     with transaction.atomic():
         for edge in edges:
             assert_can_delete(info, edge, creator_owner)

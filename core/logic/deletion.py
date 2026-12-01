@@ -225,13 +225,20 @@ def _checks(
     rows: dict[NodeKey, Model],
     owner: Callable[[Model], Iterable[int | None]] | None,
 ) -> list[Blocker]:
-    """Every row's own refusals: not the caller's to delete, or a delete guard."""
-    from core.mutations._generic import (
-        assert_can_delete,  # the permission half lives with the mutations
+    """Every row's own refusals: not the app's or the caller's to delete, or a delete guard."""
+    from core.mutations._generic import (  # the permission half lives with the mutations
+        app_refusal,
+        assert_can_delete,
+        foreign_rows,
     )
 
+    foreign = {id(row): made for row, made in foreign_rows(info, rows.values())}
     blockers: list[Blocker] = []
     for (kind, pk), row in rows.items():
+        if id(row) in foreign:
+            blockers.append(
+                Blocker(kind=kind, pk=pk, reason=app_refusal(row, foreign[id(row)]))
+            )
         checks: list[Callable[[], None]] = [
             lambda row=row: compositions_logic.assert_deletable(row)
         ]
@@ -325,6 +332,36 @@ def _internal_links(rows: list[Model]) -> "QuerySet[models.AnnotationDerivation]
     )
 
 
+def own_part(info: Info, planned: Plan) -> Plan:
+    """The part of ``planned`` the request's app made: the nearest casualties made with it, and
+    everything made from those. What another app or a person made from the targets is left out."""
+    from core.mutations._generic import apps_of, client_app
+
+    organization = info.context.request.organization
+    app = client_app(info)
+    nearest = [casualty for casualty in planned.casualties if casualty.depth == 1]
+    rows = instances(((c.kind, c.pk) for c in nearest), organization)
+    made = apps_of(rows.values())
+    mine = [
+        casualty
+        for casualty in nearest
+        if app is not None
+        and (row := rows.get((casualty.kind, casualty.pk))) is not None
+        and made[(type(row), row.pk)] == app
+    ]
+    if not mine:
+        return Plan(targets=planned.targets, casualties=[], truncated=False)
+    below = plan([(c.kind, c.pk) for c in mine], organization=organization)
+    return Plan(
+        targets=planned.targets,
+        casualties=[
+            *mine,
+            *(dataclasses.replace(c, depth=c.depth + 1) for c in below.casualties),
+        ],
+        truncated=below.truncated,
+    )
+
+
 def preflight(
     info: Info,
     target: Model,
@@ -332,11 +369,13 @@ def preflight(
     owner: Callable[[Model], Iterable[int | None]] | None,
     *,
     keep_target: bool = False,
+    own_only: bool = False,
 ) -> Preflight:
     """What deleting ``target`` would take along and what stops it, computed and not acted on.
 
     With ``keep_target`` it is what :func:`delete_derived` would do: the same casualties, the
-    target neither deleted nor checked (it stays, so whether it may go does not matter).
+    target neither deleted nor checked (it stays, so whether it may go does not matter), and
+    with ``own_only`` too only what the request's app made from it (:func:`own_part`).
 
     Run in a transaction that is rolled back: the internal shape links are removed so the
     collector sees what the delete itself would, and nothing of it is kept.
@@ -344,6 +383,8 @@ def preflight(
     organization = info.context.request.organization
     key = (kind, lineage_logic.node_pk(kind, target.pk))
     planned = plan([key], organization=organization)
+    if keep_target and own_only:
+        planned = own_part(info, planned)
     casualties = instances(((c.kind, c.pk) for c in planned.casualties), organization)
     rows = casualties if keep_target else {key: target, **casualties}
     blockers = _checks(info, rows, owner)
@@ -466,14 +507,18 @@ def delete_derived(
     kind: str,
     *,
     owner: Callable[[Model], Iterable[int | None]] | None,
+    own_only: bool = False,
 ) -> list[NodeKey]:
     """Delete everything made from ``target``, transitively, and leave ``target`` standing.
 
     The same closure and the same checks as a cascade (:func:`delete_with_lineage`), the target
     left out of both: each casualty is held to its own owner and guards, all before anything
-    goes. Answers the keys deleted, nearest first; nothing made from it deletes nothing.
+    goes. With ``own_only``, only what the request's app made from it (:func:`own_part`).
+    Answers the keys deleted, nearest first; nothing made from it deletes nothing.
     """
     planned = plan([(kind, target.pk)], organization=info.context.request.organization)
+    if own_only:
+        planned = own_part(info, planned)
     if not planned.casualties:
         return []
     _refuse_truncated(planned)

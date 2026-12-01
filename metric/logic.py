@@ -275,7 +275,10 @@ def delete_metric(info: Info, id: str) -> str:
 
     A metric a correction supersedes is protected while the correction stands.
     """
+    from core.mutations._generic import assert_app_may_delete
+
     metric = for_org(models.Metric, info).select_related("organization").get(pk=id)
+    assert_app_may_delete(info, metric)
     with transaction.atomic():
         record_change(_change(metric, "DELETED", metric.organization.identifier))
         metric.delete()
