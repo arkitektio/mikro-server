@@ -16,7 +16,10 @@ from core.creation import app_identifier_of
 from core.types._shared import OrgScoped
 
 if TYPE_CHECKING:
+    from core.types.array_dataset import ArrayDataset, Scene
+    from core.types.coords import MeshCollection
     from core.types.folder import Folder
+    from core.types.table_dataset import TableDataset
 
 
 @kante.django_type(
@@ -174,6 +177,28 @@ class Task(OrgScoped):
         description="The organization the task ran in"
     )
     created_at: datetime.datetime
+    # What the task made: one run's results, found together.
+    array_datasets: list[
+        Annotated["ArrayDataset", strawberry.lazy("core.types.array_dataset")]
+    ] = kante.django_field(
+        field_name="created_arraydatasets", description="The images this task made"
+    )
+    table_datasets: list[
+        Annotated["TableDataset", strawberry.lazy("core.types.table_dataset")]
+    ] = kante.django_field(
+        field_name="created_tabledatasets", description="The tables this task made"
+    )
+    mesh_collections: list[
+        Annotated["MeshCollection", strawberry.lazy("core.types.coords")]
+    ] = kante.django_field(
+        field_name="created_meshcollections",
+        description="The mesh collections this task made",
+    )
+    scenes: list[Annotated["Scene", strawberry.lazy("core.types.array_dataset")]] = (
+        kante.django_field(
+            field_name="created_scenes", description="The scenes this task made"
+        )
+    )
 
 
 @strawberry_django.type(

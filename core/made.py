@@ -38,7 +38,7 @@ class Assigned(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="+",
+        related_name="created_%(class)ss",
         help_text="The task this was made through, if any",
     )
     created_through_by = models.ForeignKey(
@@ -46,7 +46,7 @@ class Assigned(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="+",
+        related_name="assigned_%(class)ss",
         help_text="The assigner of that task: who asked for it",
     )
 
