@@ -1335,8 +1335,9 @@ def scene_display_colors(info: object, scene_id: int, lens: "models.ArrayLens") 
 
 
 def with_declared_look(lens: "models.ArrayLens", given: dict) -> dict:
-    """``given`` with the units it leaves unset taken from :func:`declared_look`."""
-    return overlay_look(declared_look(lens), given)
+    """``given`` with the units it leaves unset taken from :func:`declared_look`; every key of ``given`` is there."""
+    look = overlay_look(declared_look(lens), given)
+    return {name: look.get(name) for name in given}
 
 
 def _create_inherited_layer(
