@@ -17,6 +17,7 @@ from core.inputs.coords import (
     DerivedFromInput,
     DerivedFromSpec,
 )
+from core.inputs.display import DefaultDisplayInput, DefaultDisplayInputModel
 from core.inputs.file_link import SourceFileInput, SourceFileInputModel
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
@@ -24,6 +25,7 @@ from core.logic import deletion as deletion_logic
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
+from core.logic import scene as scene_logic
 from core.mutations._generic import assert_can_delete, make_delete, self_owner
 from core.scoping import get_for_org
 from lightpath.inputs.models import LightpathGraphInputModel
@@ -347,6 +349,7 @@ class CoordinateAnchorInputModel(BaseModel):
     value_histogram: ValueHistogramInputModel | None = None
     label: LabelInputModel | None = None
     segmentation: SegmentationInputModel | None = None
+    default_display: DefaultDisplayInputModel | None = None
     light_graph: LightpathGraphInputModel | None = None
     phasor_histogram: PhasorHistogramInputModel | None = None
     phasor_calibration: PhasorCalibrationInputModel | None = None
@@ -381,6 +384,10 @@ class CoordinateAnchorInput:
     segmentation: SegmentationInput | None = strawberry.field(
         default=None,
         description="The values here are a segmentation: instance or semantic ids",
+    )
+    default_display: DefaultDisplayInput | None = strawberry.field(
+        default=None,
+        description="How the values here are drawn unless a layer says otherwise: a converter that knows a channel's colour records it here",
     )
     light_graph: LightpathGraphInput | None = strawberry.field(
         default=None,
@@ -824,6 +831,10 @@ def create_array_dataset(
     # be named from the first moment -- not a row that appears as a side effect of staging the
     # first scene. It costs one row and no system: an unsliced lens lives in the grid above.
 
+    if model.derived_from:
+        # Its lenses were minted before the edges they inherit a default colour through.
+        scene_logic.refresh_display_colors([dataset.pk])
+
     # The hub's rekuest hears of this dataset through its model signal (mikro_server/service.py),
     # after the commit — when the axes and levels written above exist too.
     return dataset
@@ -926,6 +937,7 @@ _ARRAY_ONLY_SPOKES: tuple[str, ...] = (
     "phasor_histogram",
     "phasor_calibration",
     "segmentation",
+    "default_display",
 )
 
 
@@ -1069,6 +1081,16 @@ def _write_anchor_spokes(
         models.Segmentation.objects.update_or_create(
             anchor=anchor, defaults={"kind": input.segmentation.kind.value}
         )
+
+    if input.default_display:
+        if input.default_display.rgb is not None and anchor.coordinates:
+            raise ValueError(
+                f"An RGB display maps the channels of the whole dataset: put it on the dataset-wide anchor (no axis anchors), not on {anchor.coordinates}."
+            )
+        models.DefaultDisplay.objects.update_or_create(
+            anchor=anchor, defaults=input.default_display.fields()
+        )
+        scene_logic.refresh_display_colors([anchor.dataset_id])
 
     if input.light_graph:
         # The storage graph's dump, not the input's: `to_graph` builds the union the

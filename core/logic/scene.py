@@ -25,7 +25,7 @@ coordinate system are facts about spaces, answerable with no scene in sight, and
 
 import dataclasses
 import datetime
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from django.db import transaction
 from django.db.models import Q
@@ -280,6 +280,28 @@ def _bootstrap_image_layers(
 
     # Values identical to data whose producer declared how to draw them are drawn the same
     # way: the declaration is copied, before anything is inferred. An explicit kind still wins.
+    # An RGB default display draws the channels it maps as one picture, before anything is
+    # inherited or inferred. An explicit kind still wins.
+    rgb = None if kind is not None else declared_rgb(dataset)
+    if rgb is not None and set(rgb["rgb"]) <= set(kept):
+        _assert_rgb_capacity(render, size)
+        red, green, blue = rgb["rgb"]
+        return [
+            models.Layer.objects.create(
+                kind=enums.LayerKind.RGB,
+                lens=lens,
+                scene=scene,
+                blending=_LAYER_BLENDING[enums.BootstrapLayerKind.RGB],
+                order=order,
+                red_lens=channel_lens(red),
+                green_lens=channel_lens(green),
+                blue_lens=channel_lens(blue),
+                clim_min=rgb.get("clim_min"),
+                clim_max=rgb.get("clim_max"),
+                white_balance=rgb.get("white_balance"),
+            )
+        ]
+
     inherited = (
         None if kind is not None else _inherited_layers(dataset, kept, render.intensity)
     )
@@ -349,24 +371,42 @@ def _bootstrap_image_layers(
         ]
 
     projection_mode = _projection_mode(render, resolved_kind)
-    return [
-        models.Layer.objects.create(
-            kind=enums.LayerKind.INTENSITY,
-            lens=channel_lens(channel.channel),
-            scene=scene,
-            name=channel.name,
-            blending=channel.blending or blending,
-            order=order + offset,
-            colormap=channel.colormap,
-            clim_min=channel.clim_min,
-            clim_max=channel.clim_max,
-            gamma=1.0,
-            projection_mode=projection_mode,
+    layers = []
+    for offset, channel in enumerate(_channel_sources(dataset, render, kept, recorded)):
+        drawn = channel_lens(channel.channel)
+        # Declared before inferred: a derivation that is not IDENTICAL (so not inherited
+        # above) still carries its source's colour, and its window when the values are kept.
+        look = with_declared_look(
+            drawn,
+            {
+                "colormap": None,
+                "color": None,
+                "clim_min": None,
+                "clim_max": None,
+                "gamma": None,
+            },
         )
-        for offset, channel in enumerate(
-            _channel_sources(dataset, render, kept, recorded)
+        layers.append(
+            models.Layer.objects.create(
+                kind=enums.LayerKind.INTENSITY,
+                lens=drawn,
+                scene=scene,
+                name=channel.name,
+                blending=channel.blending or blending,
+                order=order + offset,
+                colormap=look["colormap"] or channel.colormap,
+                color=look["color"],
+                clim_min=look["clim_min"]
+                if look["clim_min"] is not None
+                else channel.clim_min,
+                clim_max=look["clim_max"]
+                if look["clim_min"] is not None
+                else channel.clim_max,
+                gamma=look["gamma"] if look["gamma"] is not None else 1.0,
+                projection_mode=projection_mode,
+            )
         )
-    ]
+    return layers
 
 
 def _kept_channels(
@@ -955,15 +995,368 @@ def _inherited_layers(
     return merged or None
 
 
+#: What a channel's look is made of: the colour (a colormap, or a tint over INTENSITY) and the
+#: window. Each unit is taken whole or not at all: a tint is stored as INTENSITY beside its
+#: colour, and one contrast bound beside another's is no window.
+_LOOK_COLOUR = ("colormap", "color")
+_LOOK_WINDOW = ("clim_min", "clim_max", "gamma")
+_LOOK_UNITS = (_LOOK_COLOUR, ("clim_min", "clim_max"), ("gamma",))
+
+
+def overlay_look(base: dict, top: dict) -> dict:
+    """``base`` with every unit ``top`` sets taken from ``top``."""
+    out = dict(base)
+    for unit in _LOOK_UNITS:
+        if any(top.get(name) is not None for name in unit):
+            out.update({name: top.get(name) for name in unit})
+    return out
+
+
+def _intensity_axis(dataset: "models.ArrayDataset") -> str | None:
+    """The dataset's channel axis; None without one, or for data that is not drawn (no two spatial axes)."""
+    try:
+        return coords_logic.resolve_render_axes(dataset.axis_specs).intensity
+    except ValueError:
+        return None
+
+
+def channel_of_lens(
+    lens: "models.ArrayLens",
+) -> "tuple[str | None, int | None] | None":
+    """The channel axis and the one position of it ``lens`` keeps: ``(None, None)`` without a channel axis, None when it keeps several."""
+    dataset = lens.dataset
+    axis = _intensity_axis(dataset)
+    if axis is None:
+        return None, None
+    kept = _kept_channels(dataset, lens, axis)
+    return (axis, kept[0]) if len(kept) == 1 else None
+
+
+def display_coordinates(axis: str | None, channel: int | None) -> dict:
+    """The anchor a channel's `DefaultDisplay` sits at: that channel's, or the global one without a channel axis."""
+    return {} if axis is None else {axis: channel}
+
+
+#: The hue a single-hue colormap ends at: the frontend's `MONOCHROME_TARGETS`, in 0..255. Grey
+#: is drawn lighter than its white end, so a dot of it reads on a light background too.
+_MONOCHROME: dict[str, tuple[int, int, int]] = {
+    "black": (0, 0, 0),
+    "blue": (0, 0, 255),
+    "brown": (158, 102, 51),
+    "cyan": (0, 255, 255),
+    "green": (0, 255, 0),
+    "grey": (200, 200, 200),
+    "magenta": (255, 0, 255),
+    "orange": (255, 140, 0),
+    "pink": (255, 140, 191),
+    "purple": (148, 64, 230),
+    "red": (255, 0, 0),
+    "white": (255, 255, 255),
+    "yellow": (255, 255, 0),
+}
+#: What an RGB display tints each of its three channels.
+_PRIMARIES = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255])
+
+
+def _anchored_display(
+    dataset: "models.ArrayDataset", channel: int | None, axis: str | None
+) -> dict:
+    """The `DefaultDisplay` of a channel: its own anchor's, else what the dataset-wide one says of it.
+
+    The dataset-wide one speaks for every channel, unless it is an RGB display: that tints the
+    three channels it maps red, green and blue, and says nothing of the others.
+    """
+    displays = list(
+        models.DefaultDisplay.objects.filter(anchor__dataset=dataset).select_related(
+            "anchor"
+        )
+    )
+    own = display_coordinates(axis, channel)
+    for display in displays:
+        if display.anchor.coordinates == own and not display.rgb:
+            return {
+                name: getattr(display, name) for name in _LOOK_COLOUR + _LOOK_WINDOW
+            }
+    for display in displays:
+        if display.anchor.coordinates != {}:
+            continue
+        if not display.rgb:
+            return {
+                name: getattr(display, name) for name in _LOOK_COLOUR + _LOOK_WINDOW
+            }
+        if channel in display.rgb:
+            return {
+                "colormap": enums.ColorMap.INTENSITY.value,
+                "color": _PRIMARIES[display.rgb.index(channel)],
+                "clim_min": display.clim_min,
+                "clim_max": display.clim_max,
+            }
+    return {}
+
+
+def _channel_look(
+    dataset: "models.ArrayDataset", channel: int | None, axis: str | None
+) -> dict:
+    """A channel's default look: its dataset's `DefaultDisplay`, the units it leaves unset from its primary source.
+
+    The colour crosses any derivation but a CATEGORIZED one (ids are not intensities), the
+    window -- contrast limits and gamma -- only IDENTICAL ones, where the values are still the
+    source's. Scenes say nothing here: a layer is a view, the default display the statement.
+    """
+    look = _anchored_display(dataset, channel, axis)
+    for edge in graph_logic.derivation_edges(dataset):
+        if edge.value_relation == enums.ValueRelationChoices.CATEGORIZED.value:
+            continue
+        mapped = _source_channel(edge, dataset, axis, channel)
+        if mapped is None:
+            continue
+        source, source_axis, source_channel = mapped
+        inherited = _channel_look(source, source_channel, source_axis)
+        if edge.value_relation != enums.ValueRelationChoices.IDENTICAL.value:
+            inherited = {name: inherited.get(name) for name in _LOOK_COLOUR}
+        return overlay_look(inherited, look)
+    return look
+
+
+def _source_channel(
+    edge: "models.Transformation",
+    dataset: "models.ArrayDataset",
+    axis: str | None,
+    channel: int | None,
+) -> "tuple[models.ArrayDataset, str | None, int | None] | None":
+    """The source dataset, its channel axis and the position the derived ``channel`` came from; None when the channels do not map one to one."""
+    source_lens = (
+        models.ArrayLens.objects.filter(coordinate_system=edge.output)
+        .select_related("dataset")
+        .first()
+    )
+    source = (
+        source_lens.dataset
+        if source_lens is not None
+        else graph_logic.system_dataset(edge.output)
+    )
+    if not isinstance(source, models.ArrayDataset):
+        return None
+    source_axis = _intensity_axis(source)
+    if source_axis is None:
+        sources: list[int | None] = [None]
+    elif source_lens is not None:
+        sources = list(_kept_channels(source, source_lens, source_axis))
+    else:
+        sources = list(range(source.shape_list[source.axis_names.index(source_axis)]))
+    targets: list[int | None] = (
+        list(range(dataset.shape_list[dataset.axis_names.index(axis)]))
+        if axis is not None
+        else [None]
+    )
+    if len(sources) != len(targets) or channel not in targets:
+        return None
+    return source, source_axis, sources[targets.index(channel)]
+
+
+def declared_look(lens: "models.ArrayLens") -> dict:
+    """How the one channel ``lens`` keeps is drawn by default (:func:`_channel_look`); ``{}`` when it keeps several or nothing says."""
+    found = channel_of_lens(lens)
+    if found is None:
+        return {}
+    axis, channel = found
+    return _channel_look(lens.dataset, channel, axis)
+
+
+def declared_rgb(dataset: "models.ArrayDataset") -> dict | None:
+    """The RGB display ``dataset`` is drawn by, in its own channel positions: its own, else its primary source's.
+
+    The mapping crosses any derivation but a CATEGORIZED one, the window and white balance only
+    IDENTICAL ones. None when nothing maps it, or the source's mapped channels do not map back.
+    """
+    axis = _intensity_axis(dataset)
+    if axis is None:
+        return None
+    own = models.DefaultDisplay.objects.filter(
+        anchor__dataset=dataset, anchor__coordinates={}, rgb__isnull=False
+    ).first()
+    if own is not None:
+        return {
+            "rgb": list(own.rgb),
+            "clim_min": own.clim_min,
+            "clim_max": own.clim_max,
+            "white_balance": own.white_balance,
+        }
+    extent = dataset.shape_list[dataset.axis_names.index(axis)]
+    for edge in graph_logic.derivation_edges(dataset):
+        if edge.value_relation == enums.ValueRelationChoices.CATEGORIZED.value:
+            continue
+        back = {}
+        source = None
+        for channel in range(extent):
+            mapped = _source_channel(edge, dataset, axis, channel)
+            if mapped is None:
+                break
+            source, _, source_channel = mapped
+            back[source_channel] = channel
+        if source is None or len(back) != extent:
+            continue
+        inherited = declared_rgb(source)
+        if inherited is None or not set(inherited["rgb"]) <= set(back):
+            return None
+        out = {"rgb": [back[channel] for channel in inherited["rgb"]]}
+        if edge.value_relation == enums.ValueRelationChoices.IDENTICAL.value:
+            out |= {
+                name: inherited[name]
+                for name in ("clim_min", "clim_max", "white_balance")
+            }
+        return out
+    return None
+
+
+def colour_of(look: dict) -> list[int] | None:
+    """The one colour a look is drawn in, RGBA: its tint, or where a single-hue colormap ends. None for a gradient map or no look."""
+    if look.get("color"):
+        return list(look["color"])
+    hue = _MONOCHROME.get(
+        str(getattr(look.get("colormap"), "value", look.get("colormap")))
+    )
+    return [*hue, 255] if hue is not None else None
+
+
+def display_colors_of(lens: "models.ArrayLens") -> list:
+    """The default colour of each channel the lens keeps, in order; one entry without a channel axis."""
+    dataset = lens.dataset
+    axis = _intensity_axis(dataset)
+    channels = _kept_channels(dataset, lens, axis) if axis is not None else [None]
+    return [colour_of(_channel_look(dataset, channel, axis)) for channel in channels]
+
+
+def refresh_display_colors(dataset_ids: "Iterable[int] | None" = None) -> int:
+    """Recompute `ArrayLens.display_colors` for the lenses of these datasets (all, without), and every dataset derived from them.
+
+    The writers of `DefaultDisplay` call this: a default changes the colour of its dataset's
+    lenses and of everything that inherits it. Written with `update`, so nothing is announced.
+    Returns how many lenses changed.
+    """
+    lenses = models.ArrayLens.objects.select_related("dataset")
+    if dataset_ids is not None:
+        from core.filters import _descendant_dataset_ids
+
+        roots = set(dataset_ids)
+        everything = set(roots)
+        for root in roots:
+            everything |= _descendant_dataset_ids(root, depth=32)
+        lenses = lenses.filter(dataset_id__in=everything)
+    changed = 0
+    for lens in lenses.iterator():
+        colors = display_colors_of(lens)
+        if colors != lens.display_colors:
+            models.ArrayLens.objects.filter(pk=lens.pk).update(display_colors=colors)
+            changed += 1
+    return changed
+
+
+#: Where `scene_display_colors` memoizes per request, beside the scene graphs.
+_SCENE_COLOURS_KEY = "scene_display_colors"
+
+
+def _scene_colours(scene_id: int) -> "dict[tuple[int, int | None], list[int] | None]":
+    """What a scene's intensity and RGB layers colour each (dataset, channel) they draw: two queries."""
+    layers = list(
+        models.Layer.objects.filter(scene_id=scene_id).order_by("order", "pk")
+    )
+    lens_ids = {
+        lens_id
+        for layer in layers
+        for lens_id in (
+            layer.lens_id,
+            layer.red_lens_id,
+            layer.green_lens_id,
+            layer.blue_lens_id,
+        )
+        if lens_id is not None
+    }
+    lenses = {
+        lens.pk: lens
+        for lens in models.ArrayLens.objects.filter(pk__in=lens_ids).select_related(
+            "dataset"
+        )
+    }
+    axes: dict[int, str | None] = {}
+
+    def channel(lens_id: int | None) -> "tuple[int, int | None] | None":
+        lens = lenses.get(lens_id) if lens_id is not None else None
+        if lens is None:
+            return None
+        if lens.dataset_id not in axes:
+            axes[lens.dataset_id] = _intensity_axis(lens.dataset)
+        axis = axes[lens.dataset_id]
+        kept = _kept_channels(lens.dataset, lens, axis) if axis is not None else [None]
+        return (lens.dataset_id, kept[0]) if len(kept) == 1 else None
+
+    out: dict[tuple[int, int | None], list[int] | None] = {}
+    for layer in layers:
+        kind = str(getattr(layer.kind, "value", layer.kind))
+        if kind == enums.LayerKind.INTENSITY.value:
+            key = channel(layer.lens_id)
+            if key is not None:
+                out.setdefault(
+                    key, colour_of({"colormap": layer.colormap, "color": layer.color})
+                )
+        elif kind == enums.LayerKind.RGB.value:
+            for primary, lens_id in zip(
+                _PRIMARIES,
+                (layer.red_lens_id, layer.green_lens_id, layer.blue_lens_id),
+                strict=True,
+            ):
+                key = channel(lens_id)
+                if key is not None:
+                    out.setdefault(key, list(primary))
+    return out
+
+
+def scene_display_colors(info: object, scene_id: int, lens: "models.ArrayLens") -> list:
+    """``lens.display_colors`` as one scene shows them: a channel a layer of the scene draws takes that layer's colour.
+
+    A view, never stored: the default display stays the statement. The scene's layers are
+    read once per request, however many lenses ask.
+    """
+    loaders = getattr(getattr(info, "context", None), "_loaders", None)
+    memo = loaders.setdefault(_SCENE_COLOURS_KEY, {}) if loaders is not None else {}
+    if scene_id not in memo:
+        memo[scene_id] = _scene_colours(scene_id)
+    colours = memo[scene_id]
+    dataset = lens.dataset
+    axis = _intensity_axis(dataset)
+    channels = _kept_channels(dataset, lens, axis) if axis is not None else [None]
+    stored = list(lens.display_colors or [])
+    return [
+        colours.get(
+            (dataset.pk, channel), stored[index] if index < len(stored) else None
+        )
+        for index, channel in enumerate(channels)
+    ]
+
+
+def with_declared_look(lens: "models.ArrayLens", given: dict) -> dict:
+    """``given`` with the units it leaves unset taken from :func:`declared_look`."""
+    return overlay_look(declared_look(lens), given)
+
+
 def _create_inherited_layer(
     plan: _InheritedLayer,
     scene: "models.Scene",
     channel_lens: "Callable[[int | None], models.ArrayLens]",
     order: int,
 ) -> "models.Layer":
-    """One inherited layer, over the derived dataset's lenses."""
+    """One inherited layer, over the derived dataset's lenses.
+
+    The structure is the declaration's -- kind, channel mapping, name, blending -- the colour
+    and window never: those are the default display's (:func:`declared_look`), else none.
+    """
     if plan.kind == enums.LayerKind.RGB.value:
         red, green, blue = plan.channels
+        fields = {
+            name: value
+            for name, value in plan.fields.items()
+            if name not in ("clim_min", "clim_max", "white_balance")
+        }
         return models.Layer.objects.create(
             kind=enums.LayerKind.RGB,
             lens=channel_lens(None),
@@ -972,15 +1365,33 @@ def _create_inherited_layer(
             red_lens=channel_lens(red),
             green_lens=channel_lens(green),
             blue_lens=channel_lens(blue),
-            **plan.fields,
+            **fields,
         )
     (channel,) = plan.channels
+    lens = channel_lens(channel)
+    fields = plan.fields
+    if plan.kind == enums.LayerKind.INTENSITY.value:
+        look = with_declared_look(
+            lens, {name: None for name in _LOOK_COLOUR + _LOOK_WINDOW}
+        )
+        fields = {
+            **{
+                name: value
+                for name, value in fields.items()
+                if name not in _LOOK_COLOUR + _LOOK_WINDOW
+            },
+            "colormap": look["colormap"] or enums.ColorMap.GREY.value,
+            "color": look["color"],
+            "clim_min": look["clim_min"],
+            "clim_max": look["clim_max"],
+            "gamma": look["gamma"] if look["gamma"] is not None else 1.0,
+        }
     return models.Layer.objects.create(
         kind=plan.kind,
-        lens=channel_lens(channel),
+        lens=lens,
         scene=scene,
         order=order,
-        **plan.fields,
+        **fields,
     )
 
 

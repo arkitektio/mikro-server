@@ -79,6 +79,7 @@ from .lens import (
     create_sparse_lens,
     create_table_lens,
     delete_lens,
+    set_default_display,
     set_lens_default_scene,
     set_position_label,
 )

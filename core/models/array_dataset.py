@@ -600,6 +600,56 @@ class Segmentation(models.Model):
     )
 
 
+class DefaultDisplay(models.Model):
+    """1:1 Spoke: how the values at these coordinates are drawn unless a layer says otherwise.
+
+    What a new intensity layer over them takes for what it leaves unset
+    (:func:`core.logic.scene.declared_look`), and what data derived from them inherits: the
+    colour through any derivation but a CATEGORIZED one, the window only through IDENTICAL
+    ones. Written at ingest by a converter that knows the channel's colour, or later with
+    ``setDefaultDisplay``. A default, never a constraint: every layer overrides it.
+    """
+
+    anchor = models.OneToOneField(
+        CoordinateAnchor, related_name="default_display", on_delete=models.CASCADE
+    )
+    colormap = TextChoicesField(
+        choices_enum=enums.ColorMapChoices,
+        null=True,
+        blank=True,
+        help_text="The colormap; 'intensity' beside a tint",
+    )
+    color = models.JSONField(
+        null=True, blank=True, help_text="A solid RGBA tint, four components 0..255"
+    )
+    clim_min = models.FloatField(
+        null=True, blank=True, help_text="Lower contrast limit"
+    )
+    clim_max = models.FloatField(
+        null=True, blank=True, help_text="Upper contrast limit"
+    )
+    gamma = models.FloatField(null=True, blank=True, help_text="Gamma correction")
+    rgb = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="(dataset-wide anchor only) The channel positions drawn as red, green and blue of one picture",
+    )
+    white_balance = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="(with `rgb`) Per-component gains, red, green, blue",
+    )
+    creator = models.ForeignKey(
+        get_user_model(),
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="default_displays",
+        help_text="Who set it; null when ingest recorded it",
+    )
+    updated_at = models.DateTimeField(auto_now=True, help_text="When it was last set")
+
+
 class PositionLabel(models.Model):
     """1:1 Spoke (a person's name for a position): what someone calls the data at an anchor's coordinates.
 
@@ -1226,6 +1276,16 @@ class ArrayLens(Lens):
         help_text="The selection this lens makes over its dataset, as a list of per-dimension slices in the one normalized spelling",
         default=list,
     )
+    display_colors = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="The default colour of each channel the lens keeps, RGBA or null, in channel order. Cached from the `DefaultDisplay` spokes (its dataset's, then its sources'); refreshed by their writers",
+    )
+    cropped = models.BooleanField(
+        default=False,
+        db_index=True,
+        help_text="Whether the selection narrows a SPACE axis: a crop, not a channel or a frame of the whole field. Fixed with the selection",
+    )
 
     class Meta:
         constraints = [
@@ -1268,6 +1328,11 @@ class ArrayLens(Lens):
         )
 
     SPEC_ENUM = enums.ArrayDatasetSpec
+
+    def derive_cropped(self) -> bool:
+        """Whether a slice narrows a SPACE axis. Normalized slices never span a whole axis, so any one there is a cut."""
+        space = {axis.name for axis in coords_logic.spatial_axes(self.axis_specs)}
+        return any(entry.get("axis") in space for entry in self.selection)
 
     def derive_spec(self) -> list:
         """Its dataset's vocabulary over the shape its slices cut out: one plane of a stack is an IMAGE, one row of an image a TRACE.
@@ -1997,7 +2062,7 @@ class Layer(models.Model):
     #
     # `default=None` for `colormap`'s reason below. For an intensity layer it excludes rather
     # than overrides: a tinted layer's `colormap` is INTENSITY, and the mutations refuse any
-    # other map beside a tint (`core.mutations.layer._tint_colormap`). A vector layer still
+    # other map beside a tint (`core.inputs.validators.tint_colormap`). A vector layer still
     # keeps `TransferFunction`'s rule -- both may be set, and the colour wins.
     color = models.JSONField(
         null=True,

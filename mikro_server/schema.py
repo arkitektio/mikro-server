@@ -1012,6 +1012,13 @@ class Mutation:
             "annotation it was cut to, a container by its own name"
         ),
     )
+    set_default_display = mutation(
+        resolver=mutations.set_default_display,
+        description=(
+            "Set how a channel is drawn unless a layer says otherwise -- from fields, or from an intensity layer ('make this the default') -- or remove it by naming "
+            "a lens and no field. It sits at the channel's coordinate anchor; every intensity layer created over the channel without a colour, and data derived from it, reads it"
+        ),
+    )
     set_lens_default_scene = mutation(
         resolver=mutations.set_lens_default_scene,
         description="Nominate the scene to open for a lens, and take its thumbnail from. Null clears it. On an unsliced lens this writes its dataset's nomination: the lens is the dataset, looked at whole",

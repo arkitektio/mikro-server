@@ -18,6 +18,8 @@ from typing import Annotated
 
 from pydantic import AfterValidator
 
+from core import enums
+
 #: An RGBA colour is four components. Named so the several colour checks cannot drift apart.
 _RGBA_LENGTH = 4
 
@@ -189,3 +191,26 @@ def assert_shape_vectors(vectors: list, *, kind: str | None) -> None:
         raise ValueError(
             f"A {kind} is drawn from at least {minimum} vertices, but `vectors` has {len(vectors)}."
         )
+
+
+def tint_colormap(
+    colormap: enums.ColorMap | None, color: list[int] | None
+) -> enums.ColorMap | None:
+    """The colormap an intensity input means, given the tint sent beside it. Either/or.
+
+    A tint is not drawn *over* a colormap, it stands in for one: the channel's own intensity
+    scaled into that colour. So a tinted layer's colormap is INTENSITY -- the map that adds
+    no hue of its own -- and never whatever was sent or defaulted beside it. Any other
+    colormap sent with a tint is two answers to one question, and refused rather than
+    resolved: silently letting the colour win stored a map the layer never drew, and a
+    client reading `colormap` back was told something false.
+    """
+    if color is None:
+        return colormap
+    if colormap is not None and colormap != enums.ColorMap.INTENSITY:
+        raise ValueError(
+            f"Set either `color` or `colormap`, not both: got the tint {color} beside the colormap '{colormap.value}'. "
+            "A tint replaces the colormap rather than combining with it -- the channel's intensity is drawn in that one colour -- "
+            "so a tinted layer's colormap is always 'intensity'. Drop `colormap` to tint the channel, or drop `color` to draw it through the map."
+        )
+    return enums.ColorMap.INTENSITY

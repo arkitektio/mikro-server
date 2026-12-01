@@ -21,6 +21,7 @@ from core.logic import coords as coords_logic
 from core.logic import file_link as file_link_logic
 from core.logic import graph as graph_logic
 from core.logic import phasor as phasor_logic
+from core.logic import scene as scene_logic
 from core.logic import scene_graph, space_graph
 from core.logic.sizes import array_dataset_size_bytes
 from core.render import color_by as color_by_models
@@ -678,6 +679,35 @@ class Segmentation:
 
 
 @kante.django_type(
+    models.DefaultDisplay,
+    pagination=True,
+    description="How the values at an anchor's coordinates are drawn unless a layer says otherwise: what a new intensity layer over them takes for what it leaves unset, and what data derived from them inherits (the colour through any but a CATEGORIZED derivation, the window only through IDENTICAL ones)",
+)
+class DefaultDisplay:
+    """How the values at an anchor's coordinates are drawn by default."""
+
+    id: auto
+    colormap: enums.ColorMap | None = kante.django_field(
+        description="The colormap; 'intensity' beside a tint"
+    )
+    color: list[int] | None = kante.django_field(
+        description="A solid RGBA tint, four components 0..255"
+    )
+    clim_min: float | None = kante.django_field(description="Lower contrast limit")
+    clim_max: float | None = kante.django_field(description="Upper contrast limit")
+    gamma: float | None = kante.django_field(description="Gamma correction")
+    rgb: list[int] | None = kante.django_field(
+        description="(dataset-wide anchor) The channel positions drawn as red, green and blue of one picture"
+    )
+    white_balance: list[float] | None = kante.django_field(
+        description="(with `rgb`) Per-component gains, red, green, blue"
+    )
+    creator: User | None = kante.django_field(
+        description="Who set it; null when ingest recorded it"
+    )
+
+
+@kante.django_type(
     models.PositionLabel,
     pagination=True,
     description="What a person calls the data at a coordinate anchor's positions, e.g. 'GFP'. Beside the channel label ingest recorded, and read before it: it is how a lens pinning those positions is named",
@@ -777,6 +807,9 @@ class CoordinateAnchor:
     )
     segmentation: Segmentation | None = kante.django_field(
         description="Whether the values at this coordinate are a segmentation, and which kind"
+    )
+    default_display: DefaultDisplay | None = kante.django_field(
+        description="How the values at this coordinate are drawn unless a layer says otherwise (`setDefaultDisplay`)"
     )
     position_label: PositionLabel | None = kante.django_field(
         description="What a person calls the data at this coordinate (`setPositionLabel`): read before `channelLabel` when a lens is named"
@@ -1143,6 +1176,27 @@ class ArrayLens(Lens, OrgScoped):
 
     id: auto
     dataset: ArrayDataset
+    cropped: bool = kante.django_field(
+        description="Whether the selection narrows a SPACE axis: a crop, not a channel or a frame of the whole field"
+    )
+
+    @kante.django_field(
+        select_related=["dataset"],
+        description=(
+            "The default colour of each channel the lens keeps, RGBA, in channel order: a tint, or where a single-hue colormap ends; null for a channel without one "
+            "(a gradient map, or no default display). The default display is the authority (its dataset's, else what it was derived from). With `scene`, a channel "
+            "that scene draws takes the colour its layer gives it instead -- a view of the lens, never stored"
+        ),
+    )
+    def display_colors(
+        self, info: Info, scene: strawberry.ID | None = None
+    ) -> list[list[int] | None]:
+        if (
+            scene is not None
+            and scope_queryset(models.Scene.objects, info).filter(pk=scene).exists()
+        ):
+            return scene_logic.scene_display_colors(info, int(scene), self)
+        return list(self.display_colors or [])
 
     @kante.django_field(
         description="What this selection structurally is: its dataset's `spec` vocabulary, read over the shape its slices cut out. Materialized when the lens is made -- a lens and its dataset are immutable -- and what the `arraySpec` filter reads. An axis counts only when the lens keeps more than one position along it, so one plane of a [VOLUME, MULTICHANNEL] stack is [IMAGE, MULTICHANNEL], one channel of that is [IMAGE], and one row of an image is [PROFILE, TRACE]. The whole lens answers what its dataset does"

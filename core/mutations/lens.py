@@ -15,13 +15,15 @@ import kante
 import strawberry
 from django.db import transaction
 from kante.types import Info
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from core import base_models, inputs, models, types
+from core import base_models, enums, inputs, models, types
 from core.creation import CreationContext
+from core.inputs.display import DefaultDisplayInput, DefaultDisplayInputModel
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import lens_names as lens_names_logic
+from core.logic import scene as scene_logic
 from core.mutations._generic import assert_can_delete, make_delete
 from core.mutations._sources import resolve_source_lens
 from core.scoping import get_for_org
@@ -551,6 +553,140 @@ def set_position_label(info: Info, input: SetPositionLabelInput) -> types.Lens:
 
     lens.refresh_from_db(fields=["name"])
     return lens
+
+
+class SetDefaultDisplayInputModel(DefaultDisplayInputModel):
+    lens: str | None = Field(
+        default=None,
+        description="The single-channel array lens whose channel to set it for",
+    )
+    layer: str | None = Field(
+        default=None,
+        description="An intensity layer whose look to make the default of its lens' channel",
+    )
+
+    @model_validator(mode="after")
+    def _lens_or_layer(self) -> "SetDefaultDisplayInputModel":
+        if (self.lens is None) == (self.layer is None):
+            raise ValueError(
+                "Name either `lens` or `layer`: the channel to set the default display of."
+            )
+        return self
+
+
+@kante.pydantic_input(
+    SetDefaultDisplayInputModel,
+    description="Input for setting how a channel is drawn unless a layer says otherwise",
+)
+class SetDefaultDisplayInput(DefaultDisplayInput):
+    lens: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The single-channel array lens whose channel to set it for. With no display field given, its default display is removed",
+    )
+    layer: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="An intensity layer whose colour and window become the default of its lens' channel; fields given beside it override the layer's",
+    )
+
+
+def _layer_look(layer: "models.Layer") -> tuple["models.ArrayLens", dict]:
+    """The lens a layer draws and its look as `DefaultDisplay` columns: an intensity layer's colour and window, an RGB layer's mapping."""
+    kind = str(getattr(layer.kind, "value", layer.kind))
+    lens = models.ArrayLens.objects.select_related("dataset").get(pk=layer.lens_id)
+    if kind == enums.LayerKind.INTENSITY.value:
+        return lens, {
+            "colormap": getattr(layer.colormap, "value", layer.colormap),
+            "color": layer.color,
+            "clim_min": layer.clim_min,
+            "clim_max": layer.clim_max,
+            "gamma": layer.gamma,
+        }
+    if kind == enums.LayerKind.RGB.value:
+        dataset = lens.dataset
+        axis = scene_logic._intensity_axis(dataset)
+        channels = [
+            scene_logic._channel_of(dataset, lens_id, axis)
+            if axis is not None
+            else False
+            for lens_id in (layer.red_lens_id, layer.green_lens_id, layer.blue_lens_id)
+        ]
+        if any(channel is None or channel is False for channel in channels):
+            raise ValueError(
+                f"RGB layer {layer.pk} does not draw one channel per component: it has no mapping to keep."
+            )
+        return lens, {
+            "rgb": channels,
+            "clim_min": layer.clim_min,
+            "clim_max": layer.clim_max,
+            "white_balance": layer.white_balance,
+        }
+    raise ValueError(
+        f"Layer {layer.pk} is a {kind} layer: only an intensity layer's colour and window, or an RGB layer's mapping, can be a default display."
+    )
+
+
+def set_default_display(
+    info: Info, input: SetDefaultDisplayInput
+) -> types.DefaultDisplay | None:
+    """Set, or remove, how data is drawn unless a layer says otherwise.
+
+    A lens keeping one channel sets that channel's default, at its coordinate anchor; one
+    keeping several (or a dataset without channels) the dataset-wide one, the only place an
+    RGB mapping goes. Every lens of the dataset and of what was derived from it reads it,
+    and so does every intensity layer created over it without a colour. From a layer it is
+    "make this the default". Guarded by the dataset's owner, or an org admin: it is how
+    their data is drawn for everyone.
+    """
+    model = input.to_pydantic()
+    given = model.fields()
+    if model.layer is not None:
+        lens, look = _layer_look(get_for_org(models.Layer, info, id=model.layer))
+        fields = scene_logic.overlay_look(look, given)
+        if given.get("rgb") is not None or "rgb" in look:
+            fields |= {
+                name: given[name] if given.get(name) is not None else look.get(name)
+                for name in ("rgb", "white_balance")
+            }
+    else:
+        lens = get_for_org(models.Lens, info, id=model.lens)._real()
+        if not isinstance(lens, models.ArrayLens):
+            raise ValueError(
+                f"A {type(lens).KIND.lower()} lens has no intensities to draw: a default display is set on an array dataset."
+            )
+        fields = given
+
+    dataset = lens.dataset
+    assert_can_delete(info, dataset, _container_owner)
+    found = scene_logic.channel_of_lens(lens)
+    coordinates = scene_logic.display_coordinates(*found) if found is not None else {}
+    if fields.get("rgb") is not None:
+        axis = scene_logic._intensity_axis(dataset)
+        extent = (
+            dataset.shape_list[dataset.axis_names.index(axis)]
+            if axis is not None
+            else 0
+        )
+        if coordinates or max(fields["rgb"]) >= extent:
+            raise ValueError(
+                f"An RGB display maps three of the dataset's {extent} channels: name a lens keeping them all (not one channel), with positions below {extent}."
+            )
+
+    with transaction.atomic():
+        if all(value is None for value in fields.values()):
+            models.DefaultDisplay.objects.filter(
+                anchor__dataset=dataset, anchor__coordinates=coordinates
+            ).delete()
+            display = None
+        else:
+            anchor, _ = models.CoordinateAnchor.objects.get_or_create(
+                coordinates=coordinates, dataset=dataset
+            )
+            display, _ = models.DefaultDisplay.objects.update_or_create(
+                anchor=anchor,
+                defaults={**fields, "creator": info.context.request.user},
+            )
+        scene_logic.refresh_display_colors([dataset.pk])
+    return display
 
 
 class SetLensDefaultSceneInputModel(BaseModel):

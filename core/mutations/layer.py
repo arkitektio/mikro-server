@@ -14,11 +14,13 @@ from core.inputs.validators import (
     assert_contrast_limits,
     assert_rgba,
     assert_white_balance,
+    tint_colormap,
 )
 from core.logic import attribute_plans as attribute_plans_logic
 from core.logic import column_options as column_options_logic
 from core.logic import coords as coords_logic
 from core.logic import graph as graph_logic
+from core.logic import scene as scene_logic
 from core.logic.column_options import mesh_collection_system
 from core.logic.layer_preview import persist_layer
 from core.mutations._generic import make_delete
@@ -776,29 +778,6 @@ def create_rgb_layer(info: Info, input: CreateRgbLayerInput) -> types.RgbLayer:
     )
 
 
-def _tint_colormap(
-    colormap: enums.ColorMap | None, color: list[int] | None
-) -> enums.ColorMap | None:
-    """The colormap an intensity input means, given the tint sent beside it. Either/or.
-
-    A tint is not drawn *over* a colormap, it stands in for one: the channel's own intensity
-    scaled into that colour. So a tinted layer's colormap is INTENSITY -- the map that adds
-    no hue of its own -- and never whatever was sent or defaulted beside it. Any other
-    colormap sent with a tint is two answers to one question, and refused rather than
-    resolved: silently letting the colour win stored a map the layer never drew, and a
-    client reading `colormap` back was told something false.
-    """
-    if color is None:
-        return colormap
-    if colormap is not None and colormap != enums.ColorMap.INTENSITY:
-        raise ValueError(
-            f"Set either `color` or `colormap`, not both: got the tint {color} beside the colormap '{colormap.value}'. "
-            "A tint replaces the colormap rather than combining with it -- the channel's intensity is drawn in that one colour -- "
-            "so a tinted layer's colormap is always 'intensity'. Drop `colormap` to tint the channel, or drop `color` to draw it through the map."
-        )
-    return enums.ColorMap.INTENSITY
-
-
 class CreateIntensityLayerInputModel(BaseModel):
     lens: str
     scene: str
@@ -826,7 +805,7 @@ class CreateIntensityLayerInputModel(BaseModel):
 
     @model_validator(mode="after")
     def _tint_or_colormap(self) -> "CreateIntensityLayerInputModel":
-        self.colormap = _tint_colormap(self.colormap, self.color)
+        self.colormap = tint_colormap(self.colormap, self.color)
         return self
 
 
@@ -844,7 +823,7 @@ class CreateIntensityLayerInput:
     )
     colormap: enums.ColorMap | None = strawberry.field(
         default=None,
-        description="The colormap to render the intensity through (default 'grey'). Set either this or `color`, not both",
+        description="The colormap to render the intensity through. Set either this or `color`, not both. Left out with `color` too: the channel's declared colour, else 'grey'",
     )
     color: list[int] | None = strawberry.field(
         default=None,
@@ -859,7 +838,8 @@ class CreateIntensityLayerInput:
         description="Upper contrast limit, in the data's own intensity units -- not a normalized fraction",
     )
     gamma: float | None = strawberry.field(
-        default=None, description="Gamma correction (default 1.0)"
+        default=None,
+        description="Gamma correction. Left out: the channel's declared gamma, else 1.0",
     )
     blending: enums.Blending | None = strawberry.field(
         default=None,
@@ -909,6 +889,18 @@ def _create_intensity_layer(
             "Drawing it as a grey intensity layer renders the components as if they were a picture. Use createVectorLayer -- or name a CHANNEL axis explicitly if the lens genuinely carries one beside the vector."
         )
 
+    # What the caller leaves unset is the channel's declared look (its producer's scene, or
+    # its source's through a derivation), and only then the plain defaults.
+    look = scene_logic.with_declared_look(
+        lens,
+        {
+            "colormap": model.colormap,
+            "color": model.color,
+            "clim_min": model.clim_min,
+            "clim_max": model.clim_max,
+            "gamma": model.gamma,
+        },
+    )
     return _create_flat_layer(
         info,
         lens_id=model.lens,
@@ -918,13 +910,13 @@ def _create_intensity_layer(
         opacity=model.opacity,
         visible=model.visible,
         order=model.order,
-        # Either/or: a tint has already made this INTENSITY (`_tint_colormap`), so the grey
+        # Either/or: a tint has already made this INTENSITY (`tint_colormap`), so the grey
         # default is only ever the default of a layer that has no tint.
-        colormap=model.colormap or enums.ColorMap.GREY,
-        color=model.color,
-        clim_min=model.clim_min,
-        clim_max=model.clim_max,
-        gamma=model.gamma if model.gamma is not None else 1.0,
+        colormap=look["colormap"] or enums.ColorMap.GREY,
+        color=look["color"],
+        clim_min=look["clim_min"],
+        clim_max=look["clim_max"],
+        gamma=look["gamma"] if look["gamma"] is not None else 1.0,
         projection_mode=projection_mode,
     )
 
@@ -2111,7 +2103,7 @@ class CreateVolumeLayerInputModel(BaseModel):
 
     @model_validator(mode="after")
     def _tint_or_colormap(self) -> "CreateVolumeLayerInputModel":
-        self.colormap = _tint_colormap(self.colormap, self.color)
+        self.colormap = tint_colormap(self.colormap, self.color)
         return self
 
 
@@ -2133,7 +2125,7 @@ class CreateVolumeLayerInput:
     )
     colormap: enums.ColorMap | None = strawberry.field(
         default=None,
-        description="The colormap to render the intensity through (default 'grey'). Set either this or `color`, not both",
+        description="The colormap to render the intensity through. Set either this or `color`, not both. Left out with `color` too: the channel's declared colour, else 'grey'",
     )
     color: list[int] | None = strawberry.field(
         default=None,
@@ -2148,7 +2140,8 @@ class CreateVolumeLayerInput:
         description="Upper contrast limit, in the data's own intensity units -- not a normalized fraction",
     )
     gamma: float | None = strawberry.field(
-        default=None, description="Gamma correction (default 1.0)"
+        default=None,
+        description="Gamma correction. Left out: the channel's declared gamma, else 1.0",
     )
     blending: enums.Blending | None = strawberry.field(
         default=None, description="Layer-level blend mode (default 'additive')"
@@ -2310,7 +2303,7 @@ class UpdateIntensityLayerInputModel(BaseModel):
 
     @model_validator(mode="after")
     def _tint_or_colormap(self) -> "UpdateIntensityLayerInputModel":
-        self.colormap = _tint_colormap(self.colormap, self.color)
+        self.colormap = tint_colormap(self.colormap, self.color)
         return self
 
 
@@ -2380,7 +2373,7 @@ def update_intensity_layer(
     layer.clim_min = clim_min
     layer.clim_max = clim_max
     # Either/or on the row too, not only within one input. A tint arrives with its colormap
-    # already resolved to INTENSITY (`_tint_colormap`); a colormap sent alone replaces the
+    # already resolved to INTENSITY (`tint_colormap`); a colormap sent alone replaces the
     # tint, which is the spelling for "go back to the colormap" that a null `color` cannot
     # be. INTENSITY alone is the one map a tint already carries, so it leaves the tint be.
     if model.colormap is not None:

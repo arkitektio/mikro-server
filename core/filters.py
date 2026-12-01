@@ -1256,6 +1256,13 @@ class LensFilter(
             **{f"{prefix}polymorphic_ctype": ContentType.objects.get_for_model(model)}
         )
 
+    @kante.filter_field(
+        description="Filter by whether the lens is a crop: false keeps the lenses over the whole field (a channel, a frame, the whole dataset) and drops those narrowing a SPACE axis; true keeps only the crops. Every lens that is not an array lens counts as uncropped"
+    )
+    def cropped(self, info: Info, value: bool, prefix: str) -> Q:
+        crops = Q(**{f"{prefix}arraylens__cropped": True})
+        return crops if value else ~crops
+
     # One filter per vocabulary, because a GraphQL argument has one type and the three enums
     # share member names (SCALAR is an array's and a matrix's). Each reads the spec
     # materialized on the row and keeps only its own kind, so `arraySpec: [IMAGE]` never

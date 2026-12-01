@@ -908,6 +908,11 @@ def _mint(kind: "type[models.Lens]", **fields: object) -> "models.Lens":
     """
     lens = kind(**fields)
     lens.stored_spec = [member.value for member in lens.derive_spec()]
+    if isinstance(lens, models.ArrayLens):
+        from core.logic import scene as scene_logic  # scene logic builds on this module
+
+        lens.cropped = lens.derive_cropped()
+        lens.display_colors = scene_logic.display_colors_of(lens)
     lens.name = lens_names_logic.resolve_name(lens)
     lens.save()  # and described, once it is inserted
     return lens
