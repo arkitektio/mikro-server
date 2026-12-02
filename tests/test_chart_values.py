@@ -545,6 +545,29 @@ async def test_a_table_with_no_place_is_shown_as_a_chart_of_its_values(
     }
 
 
+OPTIONS = """
+query Options($lens: ID!) {
+  visualizationOptions(lens: $lens) { world { id } kind own chosen }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_the_options_offer_a_table_with_no_place_as_a_chart_of_its_values(
+    authenticated_context: HttpContext,
+) -> None:
+    """Asked beforehand, the answer is the one the mutation gives: a chart, in its own space."""
+    ctx = authenticated_context
+    _, lens, space = await _nuclei(ctx)
+
+    options = (await _ok(ctx, OPTIONS, {"lens": lens}))["visualizationOptions"]
+
+    assert options == [
+        {"world": {"id": space}, "kind": "CHART", "own": True, "chosen": True}
+    ]
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_a_values_world_says_whose_rows(

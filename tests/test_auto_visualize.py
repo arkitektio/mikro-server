@@ -586,3 +586,23 @@ async def test_a_world_without_a_lens_is_refused(authenticated_context: HttpCont
     assert refused.errors and "`world` says where to show a `lens`" in str(
         refused.errors[0]
     ), refused.errors
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_line_with_no_chart_in_reach_offers_no_scene_the_build_would_refuse(
+    authenticated_context: HttpContext,
+) -> None:
+    """A unitless time trace, registered nowhere: its space is navigable, but a scene draws on x and y."""
+    ctx = authenticated_context
+    trace = await seed.create_array_dataset(
+        ctx, "Trace", axes=[seed.axis("t", enums.AxisType.TIME)], shapes=[[100]]
+    )
+    lens = await seed.whole_lens_id(models.ArrayDataset, trace.pk)
+
+    (own,) = (await _ok(ctx, OPTIONS, lens=lens))["visualizationOptions"]
+
+    assert own["kind"] is None and not own["chosen"]
+    assert "x and a y axis" in own["reason"]
+    refused = await _run(ctx, AUTO, {"lens": lens})
+    assert refused.errors and "x and a y axis" in str(refused.errors[0]), refused.errors

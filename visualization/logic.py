@@ -19,6 +19,7 @@ from core import models
 from core.creation import CreationContext
 from core.inputs.coords import ScenePolicyInputModel
 from core.logic import coordinate_system as coordinate_system_logic
+from core.logic import coords as coords_logic
 from core.logic import graph as graph_logic
 from core.logic import scene as scene_logic
 from grid import enums as grid_enums
@@ -90,17 +91,22 @@ _CHART_LAYER_KIND: dict[type, str] = {
 }
 
 
+def _measured_columns(lens: models.TableLens) -> list[str]:
+    """A table lens' numeric attribute columns: what a chart of its values draws."""
+    return [
+        column.name
+        for column in lens.table_dataset.columns.all()
+        if column.role == core_enums.ColumnRoleChoices.ATTRIBUTE.value
+        and chart_logic.is_numeric(column)
+    ]
+
+
 def _chart_of_values(
     lens: models.TableLens, *, name: str | None, ctx: CreationContext
 ) -> chart_models.Chart | None:
     """A chart of a table lens' values, over its table's space: a scatter of its first two numeric attribute columns, or a histogram of its only one. None when it has none."""
     table = lens.table_dataset
-    measured = [
-        column.name
-        for column in table.columns.all()
-        if column.role == core_enums.ColumnRoleChoices.ATTRIBUTE.value
-        and chart_logic.is_numeric(column)
-    ]
+    measured = _measured_columns(lens)
     if not measured:
         return None
     label = table.name if not lens.name else f"{table.name} · {lens.name}"
@@ -142,6 +148,8 @@ class Option:
     reason: str | None
     #: The lens' own space, rather than one it is registered into.
     own: bool
+    #: A chart of a table's values (its measurements against each other), not along an axis.
+    values: bool = False
 
 
 def _kind_or_reason(system: models.CoordinateSystem) -> tuple[Kind | None, str | None]:
@@ -187,10 +195,20 @@ def options_for_lens(lens: models.Lens) -> list[Option]:
     layer is held to -- so a key edge to a table's rows is listed with the reason instead.
     """
     own = lens.coordinate_system
+    unsceneable = _scene_refusal(lens)
     kind, reason = _kind_or_reason(own)
-    options = [Option(world=own, kind=kind, reason=reason, own=True)]
+    values = False
+    if kind is None and isinstance(lens, models.TableLens) and _measured_columns(lens):
+        # A table whose rows have no place -- enumerated objects and their measurements -- is
+        # still a table of values: a chart of them, in its own space.
+        kind, reason, values = "CHART", None, True
+    elif kind == "SCENE" and unsceneable:
+        kind, reason = None, unsceneable
+    options = [Option(world=own, kind=kind, reason=reason, own=True, values=values)]
     for space in _registered_spaces(own):
         kind, reason = _kind_or_reason(space)
+        if kind == "SCENE" and unsceneable:
+            kind, reason = None, unsceneable
         if kind is not None:
             try:
                 graph_logic.assert_placeable_in(space, own)
@@ -198,6 +216,24 @@ def options_for_lens(lens: models.Lens) -> list[Option]:
                 kind, reason = None, str(unplaced)
         options.append(Option(world=space, kind=kind, reason=reason, own=False))
     return options
+
+
+def _scene_refusal(lens: models.Lens) -> str | None:
+    """Why a scene of this lens would be refused whatever its world, or None.
+
+    The scene build draws an array on its x and y axes, so an array lens without two spatial
+    axes of more than one pixel -- a spectrum, a trace -- is refused there however navigable
+    the world. Asked here so an option is not offered that the build would refuse.
+    """
+    if not isinstance(lens, models.ArrayLens):
+        return None
+    dataset = lens.dataset
+    if coords_logic.is_renderable(dataset.axis_specs, dataset.axis_names, lens.shape_list):
+        return None
+    return (
+        f"A scene draws an array on an x and a y axis of more than one pixel, and dataset '{dataset.name}' has no such pair "
+        f"({', '.join(dataset.axis_names)}). It is a line or a single point, which a chart shows."
+    )
 
 
 def choose(options: list[Option]) -> Option | None:
@@ -252,23 +288,23 @@ def auto_visualize_lens(
     own = lens.coordinate_system
     if world is not None and world.pk != own.pk:
         kind, reason = _kind_or_reason(world)
+        if kind == "SCENE":
+            reason = _scene_refusal(lens)
+            kind = None if reason else kind
         if kind is None:
             raise ValueError(reason)
         graph_logic.assert_placeable_in(world, own)
         option = Option(world=world, kind=kind, reason=None, own=False)
     else:
         options = options_for_lens(lens)
-        # A table whose rows have no place -- enumerated objects and their measurements -- is
-        # still a table of values: shown as a chart of them, its first two measurements against
-        # each other, or the distribution of its only one. That is its answer before any space
-        # it may be registered into.
-        if options[0].kind is None and isinstance(lens, models.TableLens):
-            chart = _chart_of_values(lens, name=name, ctx=ctx)
-            if chart is not None:
-                return chart
         option = options[0] if world is not None else choose(options)
         if option is None or option.kind is None:
             raise ValueError(options[0].reason)
+        if option.values:
+            # Its first two measurements against each other, or the distribution of its only one.
+            chart = _chart_of_values(lens, name=name, ctx=ctx)  # type: ignore[arg-type]
+            assert chart is not None, "an option of values has measured columns"
+            return chart
 
     system = option.world
     label = _label(lens)
