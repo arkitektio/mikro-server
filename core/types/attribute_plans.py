@@ -321,4 +321,9 @@ class RowPlan:
 
 #: The implementations of ``SampleStep``, for the schema's ``types=[...]``. Reachable only
 #: through the interface, so dropping one erases it from the SDL silently.
-sample_step_types: list[type] = [ArraySample, MeshSample, NetworkSample, AnnotationSample]
+sample_step_types: list[type] = [
+    ArraySample,
+    MeshSample,
+    NetworkSample,
+    AnnotationSample,
+]

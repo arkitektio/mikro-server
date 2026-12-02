@@ -159,7 +159,9 @@ def _kind_or_reason(system: models.CoordinateSystem) -> tuple[Kind | None, str |
         return None, str(refusal)
 
 
-def _registered_spaces(origin: models.CoordinateSystem) -> list[models.CoordinateSystem]:
+def _registered_spaces(
+    origin: models.CoordinateSystem,
+) -> list[models.CoordinateSystem]:
     """The spaces ``origin`` is registered INTO, nearest first, then by edge.
 
     Only edges leaving a space: an edge INTO it is the space's own furniture (a pyramid
@@ -228,7 +230,9 @@ def _scene_refusal(lens: models.Lens) -> str | None:
     if not isinstance(lens, models.ArrayLens):
         return None
     dataset = lens.dataset
-    if coords_logic.is_renderable(dataset.axis_specs, dataset.axis_names, lens.shape_list):
+    if coords_logic.is_renderable(
+        dataset.axis_specs, dataset.axis_names, lens.shape_list
+    ):
         return None
     return (
         f"A scene draws an array on an x and a y axis of more than one pixel, and dataset '{dataset.name}' has no such pair "

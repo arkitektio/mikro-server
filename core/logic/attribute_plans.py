@@ -489,7 +489,7 @@ def build_attribute_plans(
     organization: "Organization",
     max_depth: int | None = None,
     max_join_depth: int = 1,
-    tables: "Iterable[int] | None" = None,
+    tables: "Iterable[int | str] | None" = None,
 ) -> list[AttributePlanSpec]:
     """Every attribute plan reachable from ``system``: one per key landing on a table or a matrix.
 

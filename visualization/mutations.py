@@ -84,7 +84,9 @@ def auto_visualize(info: Info, input: AutoVisualizeInput) -> types.Visualization
 
     lens = get_for_org(models.Lens, info, id=model.lens)
     world = (
-        get_for_org(models.CoordinateSystem, info, id=model.world) if model.world else None
+        get_for_org(models.CoordinateSystem, info, id=model.world)
+        if model.world
+        else None
     )
     with transaction.atomic():
         shown = logic.auto_visualize_lens(lens, name=model.name, ctx=ctx, world=world)

@@ -2,6 +2,7 @@
 
 import pytest
 from asgiref.sync import sync_to_async
+from graphql import ExecutionResult
 from kante.context import HttpContext
 
 from core import models
@@ -59,7 +60,9 @@ async def _collection(ctx: HttpContext) -> dict:
     return result.data["createAnnotationCollection"]
 
 
-async def _draw(ctx: HttpContext, collection: str, indices: list[int | None]) -> list:
+async def _draw(
+    ctx: HttpContext, collection: str, indices: list[int | None]
+) -> ExecutionResult:
     result = await schema.execute(
         DRAW,
         context_value=ctx,

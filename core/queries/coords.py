@@ -77,13 +77,19 @@ def lineage_graph(
         organization=info.context.request.organization,
         max_depth=max_depth,
     )
-    _prefetch_residents([end for edge in edges for end in (edge.input, edge.output) if end is not None])
-    _prefetch_datasets([node for node in nodes if isinstance(node, models.ArrayDataset)])
+    _prefetch_residents(
+        [end for edge in edges for end in (edge.input, edge.output) if end is not None]
+    )
+    _prefetch_datasets(
+        [node for node in nodes if isinstance(node, models.ArrayDataset)]
+    )
 
     return types.LineageGraph(root=root, nodes=nodes, edges=edges)
 
 
-def _prefetch_residents(systems: list["models.CoordinateSystem"], *, fetched: bool = False) -> None:
+def _prefetch_residents(
+    systems: list["models.CoordinateSystem"], *, fetched: bool = False
+) -> None:
     """What clients read off these spaces' residents, batched.
 
     A list of spaces a resolver builds by hand is invisible to the optimizer, so each
@@ -99,10 +105,16 @@ def _prefetch_residents(systems: list["models.CoordinateSystem"], *, fetched: bo
         for relation in graph_logic.RESIDENT_RELATIONS
         for resident in getattr(system, relation).all()
     ]
-    lenses = [resident for resident in residents if isinstance(resident, models.ArrayLens)]
+    lenses = [
+        resident for resident in residents if isinstance(resident, models.ArrayLens)
+    ]
     prefetch_related_objects(lenses, "dataset")
     _prefetch_datasets(
-        [resident for resident in residents if isinstance(resident, models.ArrayDataset)]
+        [
+            resident
+            for resident in residents
+            if isinstance(resident, models.ArrayDataset)
+        ]
         + [lens.dataset for lens in lenses]
     )
 

@@ -206,8 +206,14 @@ def _scene_snapshot(info: Info, scene_id: "int | None") -> "SceneSnapshot | None
 )
 class ArrayDataset(OrgScoped):
     """A multi-dimensional array dataset with named dimensions, described by its intrinsic pixel-grid coordinate system."""
-    creator_client: Client | None = kante.django_field(description="The client (one login of an app) it was made through: its app, release and device")
-    assigner: User | None = kante.django_field(field_name="created_through_by", description="Who assigned the task it was made through, if any: who asked for it")
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
     creator: User | None = kante.django_field(description="The user who made it")
 
     descriptors: JSON = kante.django_field(
@@ -252,7 +258,9 @@ class ArrayDataset(OrgScoped):
     ) -> list[Annotated["FileLink", strawberry.lazy("core.types.file_link")]]:
         """The links naming a file this dataset was produced from."""
         if not filters:
-            prefetched = file_link_logic.prefetched_links(self, enums.FileLinkDirectionChoices.SOURCE)
+            prefetched = file_link_logic.prefetched_links(
+                self, enums.FileLinkDirectionChoices.SOURCE
+            )
             if prefetched is not None:
                 return prefetched
         return apply_link_filters(
@@ -270,7 +278,9 @@ class ArrayDataset(OrgScoped):
     ) -> list[Annotated["FileLink", strawberry.lazy("core.types.file_link")]]:
         """The links naming a file written out of this dataset."""
         if not filters:
-            prefetched = file_link_logic.prefetched_links(self, enums.FileLinkDirectionChoices.RENDITION)
+            prefetched = file_link_logic.prefetched_links(
+                self, enums.FileLinkDirectionChoices.RENDITION
+            )
             if prefetched is not None:
                 return prefetched
         return apply_link_filters(
@@ -927,10 +937,18 @@ class OmeMetadata:
 )
 class Scene(OrgScoped, Visualization):
     """A composition of layers over a shared world coordinate system."""
-    creator_client: Client | None = kante.django_field(description="The client (one login of an app) it was made through: its app, release and device")
-    assigner: User | None = kante.django_field(field_name="created_through_by", description="Who assigned the task it was made through, if any: who asked for it")
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
     creator: User | None = kante.django_field(description="The user who made it")
-    created_through: Task | None = kante.django_field(description="The task it was made through, if any")
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,
@@ -1052,8 +1070,14 @@ _LENS_SYSTEM_DESCRIPTION = (
 )
 class Lens:
     """A selection over a container. The concrete kind says what the container is and how it is selected over."""
-    creator_client: Client | None = kante.django_field(description="The client (one login of an app) it was made through: its app, release and device")
-    assigner: User | None = kante.django_field(field_name="created_through_by", description="Who assigned the task it was made through, if any: who asked for it")
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
 
     id: auto
     descriptors: JSON = kante.django_field(
@@ -1621,8 +1645,14 @@ class AnimationWaypoint:
 )
 class Animation:
     """A named camera tour of a scene: the poses a viewer pans through, in order."""
-    creator_client: Client | None = kante.django_field(description="The client (one login of an app) it was made through: its app, release and device")
-    assigner: User | None = kante.django_field(field_name="created_through_by", description="Who assigned the task it was made through, if any: who asked for it")
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
 
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors, description=DESCRIPTORS_DESCRIPTION
@@ -1661,8 +1691,14 @@ class Animation:
 )
 class SceneSnapshot:
     """A pre-rendered picture of a composition: every layer of the scene, blended."""
-    creator_client: Client | None = kante.django_field(description="The client (one login of an app) it was made through: its app, release and device")
-    assigner: User | None = kante.django_field(field_name="created_through_by", description="Who assigned the task it was made through, if any: who asked for it")
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
 
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors, description=DESCRIPTORS_DESCRIPTION
@@ -1897,10 +1933,18 @@ def _resolve_laser_frequency(dataset: "models.ArrayDataset") -> int | None:
 )
 class Layer:
     """A layer placed in a scene, carrying the shared placement and compositing settings. No spatial fields."""
-    creator_client: Client | None = kante.django_field(description="The client (one login of an app) it was made through: its app, release and device")
-    assigner: User | None = kante.django_field(field_name="created_through_by", description="Who assigned the task it was made through, if any: who asked for it")
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
     creator: User | None = kante.django_field(description="The user who made it")
-    created_through: Task | None = kante.django_field(description="The task it was made through, if any")
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     id: auto
     kind: enums.LayerKind
@@ -2388,9 +2432,17 @@ class BoundingBox:
 )
 class AnnotationCollection:
     """A named set of human-drawn annotations, owning the space they are drawn in."""
-    creator_client: Client | None = kante.django_field(description="The client (one login of an app) it was made through: its app, release and device")
-    assigner: User | None = kante.django_field(field_name="created_through_by", description="Who assigned the task it was made through, if any: who asked for it")
-    created_through: Task | None = kante.django_field(description="The task it was made through, if any")
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,
@@ -2548,9 +2600,17 @@ class AnnotationDerivation:
 )
 class Annotation:
     """A human-drawn shape in its collection's coordinate system, described by its vectors and the discrete coordinates it is pinned to."""
-    creator_client: Client | None = kante.django_field(description="The client (one login of an app) it was made through: its app, release and device")
-    assigner: User | None = kante.django_field(field_name="created_through_by", description="Who assigned the task it was made through, if any: who asked for it")
-    created_through: Task | None = kante.django_field(description="The task it was made through, if any")
+
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) it was made through: its app, release and device"
+    )
+    assigner: User | None = kante.django_field(
+        field_name="created_through_by",
+        description="Who assigned the task it was made through, if any: who asked for it",
+    )
+    created_through: Task | None = kante.django_field(
+        description="The task it was made through, if any"
+    )
 
     id: auto
     collection: AnnotationCollection = kante.django_field(

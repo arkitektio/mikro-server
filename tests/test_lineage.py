@@ -141,7 +141,9 @@ async def test_a_step_names_the_action_its_task_ran(
     )
 
     ctx = authenticated_context
-    acquired = await seed.create_array_dataset(ctx, "Acquired", axes=seed.YX_AXES, shapes=[[64, 64]])
+    acquired = await seed.create_array_dataset(
+        ctx, "Acquired", axes=seed.YX_AXES, shapes=[[64, 64]]
+    )
     lens = await seed.create_lens(ctx, acquired)
     token = make_provenance(task_id="task-seg").model_copy(
         update={"aid": "12", "ach": "sha-segment", "anm": "segment"}
@@ -152,12 +154,18 @@ async def test_a_step_names_the_action_its_task_ran(
     by_hand = await _derived(ctx, "By hand", lens=lens)
 
     result = await schema.execute(
-        ACTIONS, context_value=ctx, variable_values={"start": {"kind": "DATASET", "id": str(acquired.pk)}}
+        ACTIONS,
+        context_value=ctx,
+        variable_values={"start": {"kind": "DATASET", "id": str(acquired.pk)}},
     )
     assert not result.errors, result.errors
     edges = {edge["target"]: edge for edge in result.data["lineage"]["edges"]}
     assert edges[f"dataset:{mask}"]["taskId"] == "task-seg"
-    assert edges[f"dataset:{mask}"]["action"] == {"id": "12", "hash": "sha-segment", "name": "segment"}
+    assert edges[f"dataset:{mask}"]["action"] == {
+        "id": "12",
+        "hash": "sha-segment",
+        "name": "segment",
+    }
     assert edges[f"dataset:{by_hand}"]["action"] is None
 
 
@@ -195,7 +203,11 @@ async def test_every_node_names_the_app_and_user_it_was_made_with(
         f"tabledataset:{ids['objects']}",
     ]
     for key in made_through_the_api:
-        assert nodes[key]["app"] == {"identifier": "static_app", "version": "v1.0.0", "clientId": "static"}, nodes[key]
+        assert nodes[key]["app"] == {
+            "identifier": "static_app",
+            "version": "v1.0.0",
+            "clientId": "static",
+        }, nodes[key]
         assert nodes[key]["creator"] == "1", nodes[key]
     assert nodes[f"file:{ids['raw']}"]["app"] is None
 
@@ -1155,12 +1167,18 @@ async def test_roots_narrow_to_the_app_they_were_made_with(
     await seed.create_file(ctx, "raw.czi", await seed.create_folder(ctx, "Apps"))
     uploaded = await _table(ctx, "Uploaded", columns=_MEASUREMENT_COLUMNS)
 
-    result = await schema.execute(APPS, context_value=ctx, variable_values={"filters": {"app": "static_app"}})
+    result = await schema.execute(
+        APPS, context_value=ctx, variable_values={"filters": {"app": "static_app"}}
+    )
     assert not result.errors, result.errors
     assert result.data["createdWithApps"] == [{"identifier": "static_app", "count": 1}]
-    assert [root["key"] for root in result.data["roots"]] == [f"tabledataset:{uploaded['id']}"]
+    assert [root["key"] for root in result.data["roots"]] == [
+        f"tabledataset:{uploaded['id']}"
+    ]
 
-    elsewhere = await schema.execute(APPS, context_value=ctx, variable_values={"filters": {"app": "other_app"}})
+    elsewhere = await schema.execute(
+        APPS, context_value=ctx, variable_values={"filters": {"app": "other_app"}}
+    )
     assert not elsewhere.errors, elsewhere.errors
     assert elsewhere.data["roots"] == []
 
@@ -1175,15 +1193,22 @@ async def test_a_list_narrows_to_the_app_it_was_made_with(
     query = """
     query Tables($app: String!) { tableDatasets(filters: { createdWithApp: $app }) { id } }
     """
-    mine = await schema.execute(query, context_value=ctx, variable_values={"app": "static_app"})
-    other = await schema.execute(query, context_value=ctx, variable_values={"app": "other_app"})
+    mine = await schema.execute(
+        query, context_value=ctx, variable_values={"app": "static_app"}
+    )
+    other = await schema.execute(
+        query, context_value=ctx, variable_values={"app": "other_app"}
+    )
     assert not mine.errors and not other.errors, (mine.errors, other.errors)
-    assert [table["id"] for table in mine.data["tableDatasets"]] == [str(uploaded["id"])]
+    assert [table["id"] for table in mine.data["tableDatasets"]] == [
+        str(uploaded["id"])
+    ]
     assert other.data["tableDatasets"] == []
 
     # A list offers the apps that made any of its kind, derived or not.
     offered = await schema.execute(
-        "query { createdWithApps(kind: TABLE_DATASET) { identifier count } }", context_value=ctx
+        "query { createdWithApps(kind: TABLE_DATASET) { identifier count } }",
+        context_value=ctx,
     )
     assert not offered.errors, offered.errors
     assert offered.data["createdWithApps"] == [{"identifier": "static_app", "count": 1}]

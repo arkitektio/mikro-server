@@ -482,10 +482,14 @@ async def test_a_spectrum_in_pixels_is_charted_in_the_space_it_is_registered_int
     assert shown["name"] == "Spectrum"
     assert [layer["__typename"] for layer in shown["layers"]] == ["TraceChartLayer"]
 
-    listed = (await _ok(ctx, DATASET_VISUALIZATIONS, id=str(spectrum.pk)))["arrayDataset"]
+    listed = (await _ok(ctx, DATASET_VISUALIZATIONS, id=str(spectrum.pk)))[
+        "arrayDataset"
+    ]
     assert [(row["__typename"], row["id"]) for row in listed["visualizations"]] == [
         ("Chart", shown["id"])
-    ], "the dataset lists the chart drawing it, so a page can open it instead of making another"
+    ], (
+        "the dataset lists the chart drawing it, so a page can open it instead of making another"
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -524,7 +528,9 @@ async def test_a_one_axis_space_gives_way_to_a_chart_in_reach(
     trace = await seed.create_array_dataset(
         ctx, "Trace", axes=[seed.axis("t", enums.AxisType.TIME)], shapes=[[100]]
     )
-    seconds = await _space(ctx, "time", [{"name": "t", "type": "TIME", "unit": "second"}])
+    seconds = await _space(
+        ctx, "time", [{"name": "t", "type": "TIME", "unit": "second"}]
+    )
     await _ok(
         ctx,
         REGISTER,
@@ -564,13 +570,17 @@ async def test_a_named_world_nothing_can_be_shown_in_is_refused_and_nothing_is_m
         ctx, AUTO, {"lens": lens, "world": str(spectrum.coordinate_system_id)}
     )
 
-    assert refused.errors and "carries no unit" in str(refused.errors[0]), refused.errors
+    assert refused.errors and "carries no unit" in str(refused.errors[0]), (
+        refused.errors
+    )
     assert await _compositions() == before
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_a_world_without_a_lens_is_refused(authenticated_context: HttpContext) -> None:
+async def test_a_world_without_a_lens_is_refused(
+    authenticated_context: HttpContext,
+) -> None:
     ctx = authenticated_context
     image = await seed.create_array_dataset(ctx, "Cells")
 

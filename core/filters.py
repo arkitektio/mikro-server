@@ -848,19 +848,20 @@ class ArrayDatasetFilter(
         description="Filter to the datasets computed from a dataset (or a lens' dataset), transitively: its children, theirs, down to `depth`. `derivedFrom` is the one-hop case"
     )
     def descendant_of(self, info: Info, value: DescendantOfInput, prefix: str) -> Q:
-        if (value.dataset is None) == (value.lens is None):
+        spec = value.to_pydantic()
+        if (spec.dataset is None) == (spec.lens is None):
             raise ValueError("`descendantOf` takes a dataset or a lens, exactly one")
-        root = value.dataset
-        if value.lens is not None:
+        root = spec.dataset
+        if spec.lens is not None:
             root = (
                 for_org(models.ArrayLens, info)
-                .filter(pk=value.lens)
+                .filter(pk=spec.lens)
                 .values_list("dataset_id", flat=True)
                 .first()
             )
         if root is None:
             return Q(**{f"{prefix}pk__in": []})
-        return Q(**{f"{prefix}id__in": _descendant_dataset_ids(int(root), value.depth)})
+        return Q(**{f"{prefix}id__in": _descendant_dataset_ids(int(root), spec.depth)})
 
     @kante.filter_field(
         description="Filter to the datasets with an anchor recording a segmentation of this kind: the instance or semantic label maps"
@@ -1135,22 +1136,23 @@ class AnnotationFilter(
         description="Filter to the annotations related to a lens, or to a dataset's whole lens, by `relation`. The mirror of `LensFilter.relatedTo`"
     )
     def related_to(self, info: Info, value: AnnotationRelationInput, prefix: str) -> Q:
-        if value.lens is not None and value.dataset is not None:
+        spec = value.to_pydantic()
+        if spec.lens is not None and spec.dataset is not None:
             raise ValueError("`relatedTo` takes a lens or a dataset, not both")
-        if value.dataset is not None:
+        if spec.dataset is not None:
             lens = (
                 for_org(models.ArrayLens, info)
-                .filter(dataset_id=value.dataset, slices=[])
+                .filter(dataset_id=spec.dataset, slices=[])
                 .order_by("pk")
                 .first()
             )
-        elif value.lens is not None:
-            lens = for_org(models.Lens, info).filter(pk=value.lens).first()
+        elif spec.lens is not None:
+            lens = for_org(models.Lens, info).filter(pk=spec.lens).first()
         else:
             return Q()
         if lens is None:
             return Q(**{f"{prefix}pk__in": []})
-        related = space_graph.annotations_related_to(info, lens, value.relation)
+        related = space_graph.annotations_related_to(info, lens, spec.relation)
         return Q(
             **{
                 f"{prefix}pk__in": models.Annotation.objects.filter(related).values(
@@ -1507,9 +1509,12 @@ class LensFilter(
         description="Filter to the lenses related to an annotation by `relation`. The mirror of `AnnotationFilter.relatedTo`"
     )
     def related_to(self, info: Info, value: LensRelationInput, prefix: str) -> Q:
-        if value.annotation is None:
+        spec = value.to_pydantic()
+        if spec.annotation is None:
             return Q()
-        return _lenses_related(info, value.annotation, value.relation, prefix)
+        return _lenses_related(
+            info, strawberry.ID(spec.annotation), spec.relation, prefix
+        )
 
     @kante.filter_field(
         description="Filter to the lenses whose extent overlaps this annotation",
