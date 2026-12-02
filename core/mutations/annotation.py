@@ -29,7 +29,7 @@ from core.creation import CreationContext
 from core.input_unions import camel_field, prose_errors
 from core.inputs.coords import AxisInputModel, CoordinateInput, CoordinateInputModel
 from core.inputs.validators import assert_rgba, assert_shape_vectors
-from core.logic import annotation_lineage
+from core.logic import annotation_index, annotation_lineage
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import deletion as deletion_logic
 from core.logic import graph as graph_logic
@@ -100,6 +100,12 @@ def _traced_on(info: Info, lens: str | None) -> "models.Lens | None":
     return found
 
 
+_INDEX_DESCRIPTION = (
+    "The shape's index in its collection: positive, unique there, and what a table keyed by the collection reads. Omit it for the next one above every index the "
+    "collection has handed out; give it to keep a number from where the shape came from (an ROI's id in Suite2p, plus one). Refused when a shape holds it"
+)
+
+
 @prose_errors
 @kante.pydantic_input(
     annotation_lineage.AnnotationSourceInputModel,
@@ -131,6 +137,7 @@ class CreateAnnotationInputModel(_ShapeInputModel):
     filled: bool | None = None
     derived_from: list[annotation_lineage.AnnotationSourceInputModel] | None = None
     traced_on: str | None = None
+    index: int | None = None
 
 
 @prose_errors
@@ -189,6 +196,7 @@ class CreateAnnotationInput:
     traced_on: strawberry.ID | None = strawberry.field(
         default=None, description=_TRACED_ON_DESCRIPTION
     )
+    index: int | None = strawberry.field(default=None, description=_INDEX_DESCRIPTION)
 
 
 def _mint_scene_collection(
@@ -388,8 +396,10 @@ def create_annotation(
     intrinsic_bbox = graph_logic.compute_intrinsic_bbox(system, vectors)
 
     with transaction.atomic():
+        (index,) = annotation_index.allocate(collection, [model.index])
         annotation = models.Annotation.objects.create(
             collection=collection,
+            index=index,
             name=model.name or f"Annotation in {collection.name}",
             description=model.description,
             kind=model.kind.value,
@@ -529,6 +539,7 @@ class AnnotationSpecInputModel(_ShapeInputModel):
     filled: bool | None = None
     derived_from: list[annotation_lineage.AnnotationSourceInputModel] | None = None
     traced_on: str | None = None
+    index: int | None = None
 
 
 @prose_errors
@@ -579,6 +590,7 @@ class AnnotationSpecInput:
     traced_on: strawberry.ID | None = strawberry.field(
         default=None, description=_TRACED_ON_DESCRIPTION
     )
+    index: int | None = strawberry.field(default=None, description=_INDEX_DESCRIPTION)
 
 
 class CreateAnnotationsInputModel(BaseModel):
@@ -700,6 +712,11 @@ def create_annotations(
         )
 
     with transaction.atomic():
+        indices = annotation_index.allocate(
+            collection, [spec.index for spec in model.annotations]
+        )
+        for row, index in zip(rows, indices, strict=True):
+            row.index = index
         # Described before the insert (a shape's descriptors are its kind and its collection's
         # axes, both in hand), since no save sees a bulk write.
         for row in rows:

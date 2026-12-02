@@ -58,6 +58,7 @@ from core.types.array_dataset import (
     Window,
 )
 from core.types.attribute_plans import (
+    AnnotationSample,
     ArraySample,
     AttributePlan,
     Hop,

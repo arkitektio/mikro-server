@@ -1,11 +1,10 @@
 """The one question an axis of positions has to answer: what *are* these positions?
 
 An axis is a list of positions and nothing else. To mean anything it has to say what they
-are, and there are exactly four ways to answer -- a mask whose pixel values are the ids, a
-mesh collection whose geometry carries them, a network collection whose object ids they are,
-or a table whose rows the positions are. This module is that answer, shared by the two places
-an axis is declared: a sparse matrix's axes, which have nothing *but* this to say, and a
-table's INDEX coordinate columns.
+are: a mask whose pixel values are the ids, a mesh or network collection whose geometry
+carries them, an annotation collection whose shapes do, or a table whose rows they are. This
+module is that answer, shared by the two places an axis is declared: a sparse matrix's axes,
+which have nothing *but* this to say, and a table's INDEX coordinate columns.
 
 **It lives on the axis, which is the whole point.** For a table it used to be split across two
 sibling lists -- ``keyedBy`` and the columns' ``references`` -- of which only the second named
@@ -18,7 +17,7 @@ mask and a cell mask keying the same object id -- and ``write_key_edges`` has al
 edge per entry and refused only *duplicate sources*. The singular form sparse shipped with was
 under-modelling, not a guarantee.
 
-Three of the five kinds author a FIELD edge and two do not, and that difference is real
+Four of the six kinds author a FIELD edge and two do not, and that difference is real
 rather than an implementation detail: a mask and a collection are things whose *contents*
 identify an object, which is a claim about space and therefore an edge; a table is already in
 record-land, where the relation is a foreign key. ``TABLE`` is valid on an **INDEX** axis only,
@@ -95,6 +94,16 @@ class MeshCollectionIdentifiesInputModel(IdentificationInputBase):
     SOURCE_FIELD: ClassVar[str] = "mesh_collection"
 
 
+class AnnotationCollectionIdentifiesInputModel(IdentificationInputBase):
+    """Identified by an annotation collection: a position is the index of the shape containing it."""
+
+    kind: Literal[enums.IdentificationKind.ANNOTATION_COLLECTION] = (
+        enums.IdentificationKind.ANNOTATION_COLLECTION
+    )
+    annotation_collection: str
+    SOURCE_FIELD: ClassVar[str] = "annotation_collection"
+
+
 class NetworkCollectionIdentifiesInputModel(IdentificationInputBase):
     """Identified by a network collection's **object** ids, through its coordinate system.
 
@@ -158,6 +167,7 @@ IDENTIFICATION_MEMBERS: dict[str, type[BaseModel]] = {
     enums.IdentificationKind.MESH_COLLECTION.value: MeshCollectionIdentifiesInputModel,
     enums.IdentificationKind.NETWORK_COLLECTION.value: NetworkCollectionIdentifiesInputModel,
     enums.IdentificationKind.NETWORK_COLLECTION_NODES.value: NetworkCollectionNodesIdentifiesInputModel,
+    enums.IdentificationKind.ANNOTATION_COLLECTION.value: AnnotationCollectionIdentifiesInputModel,
     enums.IdentificationKind.TABLE.value: TableIdentifiesInputModel,
 }
 
@@ -167,12 +177,19 @@ IdentificationSpec = Annotated[
     | MeshCollectionIdentifiesInputModel
     | NetworkCollectionIdentifiesInputModel
     | NetworkCollectionNodesIdentifiesInputModel
+    | AnnotationCollectionIdentifiesInputModel
     | TableIdentifiesInputModel,
     Field(discriminator="kind"),
 ]
 
 #: The wire fields carrying a source id, one per member.
-_SOURCE_FIELDS = ("dataset", "mesh_collection", "network_collection", "table")
+_SOURCE_FIELDS = (
+    "dataset",
+    "mesh_collection",
+    "network_collection",
+    "annotation_collection",
+    "table",
+)
 
 
 @prose_errors
@@ -180,7 +197,7 @@ _SOURCE_FIELDS = ("dataset", "mesh_collection", "network_collection", "table")
     description=(
         "What a column's values or an axis' positions **are**, as a discriminated union: `kind` selects which sort of thing is being named, and only that member's id field is "
         "read -- any other is rejected. Carried by a sparse dataset's axes and by a table's columns alike -- the one spelling of every 'values here identify things there' claim. "
-        "`DATASET`, `MESH_COLLECTION` and `NETWORK_COLLECTION` author a FIELD edge from the source into this data, which is also what makes it reachable from a layer over that "
+        "`DATASET`, `MESH_COLLECTION`, `NETWORK_COLLECTION` and `ANNOTATION_COLLECTION` author a FIELD edge from the source into this data, which is also what makes it reachable from a layer over that "
         "source (INDEX axes only -- the edge produces an axis); `TABLE` authors no edge and states a foreign key instead, on an INDEX axis or a plain data column; "
         "`NETWORK_COLLECTION_NODES` likewise authors none, on an INDEX axis scoped by a sibling object axis"
     ),
@@ -211,6 +228,10 @@ class IdentificationInput:
             "by a sibling INDEX axis keyed by the same collection's objects; two such axes over one collection are its edges' (source, target), in axis declaration order. One field "
             "for both kinds because the id names the same sort of thing and `kind` already says which claim is being made"
         ),
+    )
+    annotation_collection: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="(ANNOTATION_COLLECTION) The annotation collection whose shapes carry the positions: a point inside a shape with an area yields that shape's `index`. Its drawing space is both the edge's input and its field",
     )
     table: strawberry.ID | None = strawberry.field(
         default=None,
@@ -288,6 +309,26 @@ class MeshCollectionIdentifiesInput:
 
 
 @_identification_member(
+    AnnotationCollectionIdentifiesInputModel,
+    enums.IdentificationKind.ANNOTATION_COLLECTION,
+    "The fields an ANNOTATION_COLLECTION identification reads",
+)
+class AnnotationCollectionIdentifiesInput:
+    """The ANNOTATION_COLLECTION member of the identification union."""
+
+    kind: enums.IdentificationKind = strawberry.field(
+        description="The discriminator: which member of IdentificationInput this is"
+    )
+    annotation_collection: strawberry.ID = strawberry.field(
+        description="The annotation collection whose shapes carry the positions: a point inside a shape yields its `index`"
+    )
+    name: str | None = strawberry.field(default=None, description=_NAME_DESCRIPTION)
+    validity: enums.PlacementValidity | None = strawberry.field(
+        default=None, description="How far the edge this authors may be trusted"
+    )
+
+
+@_identification_member(
     NetworkCollectionIdentifiesInputModel,
     enums.IdentificationKind.NETWORK_COLLECTION,
     "The fields a NETWORK_COLLECTION identification reads",
@@ -346,5 +387,6 @@ identification_union_types: list[type] = [
     MeshCollectionIdentifiesInput,
     NetworkCollectionIdentifiesInput,
     NetworkCollectionNodesIdentifiesInput,
+    AnnotationCollectionIdentifiesInput,
     TableIdentifiesInput,
 ]

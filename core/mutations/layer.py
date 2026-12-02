@@ -472,8 +472,8 @@ _KIND_VOCABULARY: "dict[str, tuple[str, str]]" = {
         "updateLabelLayer",
     ),
     enums.LayerKind.ANNOTATION.value: (
-        "no render settings of its own -- per-shape styling lives on the annotations",
-        "",
+        "a colour picker over the tables its collection keys -- per-shape styling lives on the annotations",
+        "updateAnnotationLayer",
     ),
     enums.LayerKind.POINT.value: (
         "per-point size and color columns",

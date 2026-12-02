@@ -70,13 +70,14 @@ class PlanStepSpec:
 class SampleSpec:
     """The first half of a plan: where the id comes from, and what it means.
 
-    ``store`` discriminates the two substrates on its own, so there is no ``kind`` beside
-    it to disagree with it: a ``ZarrStore`` is an array the worker samples at a coordinate,
-    a ``FabriksStore`` is a collection whose geometry already carries the id.
+    ``store`` discriminates the substrates on its own, so there is no ``kind`` beside it to
+    disagree with it: a ``ZarrStore`` is an array the worker samples at a coordinate, a
+    ``FabriksStore`` / ``KonnektionStore`` a collection whose geometry already carries the id.
+    An annotation collection has no store -- its shapes are rows -- so it stands here itself.
     """
 
     system: "models.CoordinateSystem"
-    store: "models.ZarrStore | models.FabriksStore | models.KonnektionStore"
+    store: "models.ZarrStore | models.FabriksStore | models.KonnektionStore | models.AnnotationCollection"
     consumes: list[str]
     produces: list[str]
     passthrough: list[str]
@@ -319,7 +320,7 @@ def _hop_from(found: "join_walk.JoinHop") -> HopSpec:
 
 def resolve_field_store(
     system: "models.CoordinateSystem",
-) -> "models.ZarrStore | models.FabriksStore | models.KonnektionStore":
+) -> "models.ZarrStore | models.FabriksStore | models.KonnektionStore | models.AnnotationCollection":
     """The store holding whatever carries the ids: an array's zarr, or a collection's prefix.
 
     Four owners resolve. An ARRAY system answers with its own level's store and an
@@ -351,6 +352,11 @@ def resolve_field_store(
         if dataset is not None:
             level_zero = dataset.data_arrays.filter(level=0).first()
             store = level_zero.store if level_zero else None
+        elif (
+            collection := next(iter(system.annotation_collections.all()[:1]), None)
+        ) is not None:
+            # Shapes are rows, not a store: the collection is what a worker reads them from.
+            return collection
         else:
             # A collection, which the guard above already established is what is left --
             # mesh or network, either way through a non-null `store` FK, so there is no
@@ -483,6 +489,7 @@ def build_attribute_plans(
     organization: "Organization",
     max_depth: int | None = None,
     max_join_depth: int = 1,
+    tables: "Iterable[int] | None" = None,
 ) -> list[AttributePlanSpec]:
     """Every attribute plan reachable from ``system``: one per key landing on a table or a matrix.
 
@@ -490,8 +497,12 @@ def build_attribute_plans(
     (clamped to :data:`core.logic.join_walk.MAX_JOIN_DEPTH`; ``0`` walks nothing). The hops are
     found by one batched walk over every plan's landing at once (:func:`core.logic.join_walk.walk_joins`),
     so the cost grows with the depth asked for and not with the number of plans.
+
+    ``tables`` keeps only the plans landing on those tables: the reader names what it reads,
+    since nothing here can say which of several runs over one source is meant.
     """
     paths, edges = field_edges_from(system, organization, max_depth=max_depth)
+    wanted = None if tables is None else {int(pk) for pk in tables}
 
     # One query for the whole set rather than one per edge: whether a target is a product space
     # is a schema fact about its columns, and asking it inside the loop is an N+1 that grows
@@ -507,6 +518,8 @@ def build_attribute_plans(
         matrix = next(iter(output.sparse_datasets.all()[:1]), None)
         if table is None and matrix is None:
             continue  # a warp-field target: a pixel grid, and neither record-land nor a matrix
+        if wanted is not None and (table is None or table.pk not in wanted):
+            continue
 
         key = next(
             part

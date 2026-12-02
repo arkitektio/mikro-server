@@ -2356,6 +2356,14 @@ class Layer(Made):
         help_text="(network) The filters this layer offers, in the order a picker should show them. Each keeps or drops objects by a reachable table column or sparse slice, or nodes and segments by a per-node attribute the collection carries. Empty means nothing is offered and everything draws",
     )
 
+    # The colour picker once more, for an annotation layer: shapes coloured by the row their
+    # `index` keys. `active_color_by` is shared, per the rule above the point pair.
+    annotation_color_bys = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="(annotation) The colourings this layer offers, in the order a picker should show them. Each colours shapes by a column of a table this collection keys. Empty means each shape takes its own stroke and fill",
+    )
+
     # --- vector render settings ---
     #
     # The columns pass the RFC-8 test above: two layers over one flow field may honestly

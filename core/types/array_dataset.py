@@ -2484,6 +2484,17 @@ class AnnotationCollection:
         system = getattr(self, "coordinate_system", None)
         return graph_logic.collection_derivation_edges(system) if system else []
 
+    @kante.django_field(
+        description="Every column an annotation layer over this collection can be coloured by -- the same set `createAnnotationLayer(colorBys:)` accepts: tables this collection keys, never tables keyed by what the shapes were drawn over"
+    )
+    def color_by_options(
+        self, info: Info, max_join_depth: int = 1
+    ) -> list[Annotated["ColorByOption", strawberry.lazy("core.types.column_options")]]:
+        """The picker's candidates, built by the walk the write path validates against."""
+        from core.queries.column_options import annotation_color_by_options
+
+        return annotation_color_by_options(info, self, max_join_depth=max_join_depth)
+
     @classmethod
     def get_queryset(
         cls,
@@ -2547,6 +2558,9 @@ class Annotation:
         description="The collection this annotation belongs to; its vectors are expressed in the collection's own coordinate system"
     )
     name: auto
+    index: int | None = kante.django_field(
+        description="The shape's index in its collection: positive, unique there, never handed out twice. A table keyed by the collection is looked up by it, never by `id`. Null only for a shape no mutation drew"
+    )
     description: str | None
     kind: enums.AnnotationKind
     vectors: list[list[float]]
@@ -2783,6 +2797,22 @@ class AnnotationLayer(Layer):
     def annotation_collection(self, info: Info) -> AnnotationCollection:
         """The lens' collection."""
         return self.lens.annotation_collection
+
+    active_color_by: int | None = kante.django_field(
+        description="Which entry of `colorBys` is drawn, as an index into it. Null draws each shape in its own stroke and fill"
+    )
+
+    @kante.django_field(
+        field_name="annotation_color_bys",
+        description="The colourings this layer offers, in the order a picker should show them. Each names a column of a table keyed by this collection: a shape takes the value of the row its `index` keys. Empty means there is nothing to pick",
+    )
+    def color_bys(self, info: Info) -> list[LabelColorBy]:
+        """The published picker, rehydrated from its stored dumps."""
+        del info
+        return [
+            color_by_models.LabelColorByModel(**entry)
+            for entry in (self.annotation_color_bys or [])
+        ]
 
     @classmethod
     def is_type_of(cls, obj: object, info: Info) -> bool:

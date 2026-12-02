@@ -1114,6 +1114,12 @@ class AnnotationFilter(
         return Q(**{f"{prefix}collection_id": value})
 
     @kante.filter_field(
+        description="Filter to the shapes with these indices: from a row of a table the collection keys back to its shape. Indices are unique per collection only, so pair it with `collection`"
+    )
+    def indices(self, info: Info, value: list[int], prefix: str) -> Q:
+        return Q(**{f"{prefix}index__in": value})
+
+    @kante.filter_field(
         description="Filter by the coordinate system this annotation is drawn in (its collection's own)"
     )
     def coordinate_system(self, info: Info, value: strawberry.ID, prefix: str) -> Q:

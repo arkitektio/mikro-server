@@ -41,6 +41,7 @@ _PICKER_COLUMNS = (
     "point_filter_bys",
     "network_color_bys",
     "network_filter_bys",
+    "annotation_color_bys",
 )
 _LABEL_PICKER_KEYS = ("color_bys", "filter_bys")
 

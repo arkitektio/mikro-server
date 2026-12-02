@@ -1120,6 +1120,7 @@ class IdentificationKind(str, Enum):
     MESH_COLLECTION = "MESH_COLLECTION"
     NETWORK_COLLECTION = "NETWORK_COLLECTION"
     NETWORK_COLLECTION_NODES = "NETWORK_COLLECTION_NODES"
+    ANNOTATION_COLLECTION = "ANNOTATION_COLLECTION"
     TABLE = "TABLE"
 
 
@@ -1129,6 +1130,7 @@ _describe(
     MESH_COLLECTION="A mesh collection, through its vertex coordinate system: the ids ride on the geometry rows, so a client that picked a surface is already holding one. Authors a FIELD edge, exactly as DATASET does.",
     NETWORK_COLLECTION="A network collection, through its coordinate system, identified by its **object** ids -- one row per traced object (a filament, an arbor, a vessel tree), never per node. The object ids ride on the geometry rows and the object catalog, so a client that picked a wireframe is already holding one. Authors a FIELD edge, exactly as MESH_COLLECTION does. A per-node identification is the sibling member NETWORK_COLLECTION_NODES: a node id is unique only within its object, so it cannot key a row on its own.",
     NETWORK_COLLECTION_NODES="A network collection's **node** ids -- the values along this axis are node ids, scoped by a sibling INDEX axis keyed by the same collection's object ids (a node id is unique only within its traced object, so the pair is the row's key). Authors no edge, like TABLE, and for the same reason: the object axis' edge already supplies the one id an edge supplies, and this says what the *other* axis enumerates. One such axis makes the table per-node; two over one collection make it per-edge, (source, target) in axis declaration order. Node ids survive every octree level; edge rows resolve exactly at level 0 and on pruned levels and are void on simplified ones, where edges are re-linked chords.",
+    ANNOTATION_COLLECTION="An annotation collection, through its drawing space: a position is the `index` of the shape containing it. Only shapes with an area (polygons, boxes, circles, ...) contain anything. Authors a FIELD edge, exactly as MESH_COLLECTION does.",
     TABLE="A table whose rows this axis' positions are -- the relation `Column.references` carries, said of the axis. Authors no edge and touches no coordinate system: a table is already in record-land, where the relation is a foreign key rather than a map between spaces. It is what lets a FIELD edge land beside it, because an axis identified this way is one the edge is not expected to supply. Valid on an INDEX axis only: a SPACE or TIME coordinate's values are positions, and a position in nanometres and a row id are different things.",
 )
 

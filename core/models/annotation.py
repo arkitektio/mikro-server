@@ -116,6 +116,13 @@ class AnnotationCollection(Described, MadeWith):
         ),
     )
 
+    # Kept rather than read as max(index): a deleted newest shape must not free its index.
+    # Written only by `core.logic.annotation_index.allocate`, under a row lock.
+    index_high_water = models.PositiveIntegerField(
+        default=0,
+        help_text="The highest index this collection has handed out. The next unrequested shape takes the one above, so a deleted shape's index is not reused",
+    )
+
     @property
     def effective_bbox_system(self) -> "CoordinateSystem | None":
         """The frame this collection's boxes are in: the stored one, or its own when null.
@@ -215,6 +222,13 @@ class Annotation(Described, MadeWith):
         help_text="The collection this annotation belongs to; its geometry is expressed in the collection's own coordinate system",
     )
     name = models.TextField()
+    # Nullable in the database only for the history twin and rows made outside a mutation;
+    # both create mutations allocate one (`core.logic.annotation_index`).
+    index = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="The shape's index in its collection: positive, unique there, never handed out twice. What a table keyed by the collection reads",
+    )
     description = models.TextField(null=True, blank=True)
     kind = TextChoicesField(
         choices_enum=enums.AnnotationKindChoices,
@@ -343,6 +357,11 @@ class Annotation(Described, MadeWith):
                 name="annotation_desc_gin",
                 opclasses=["jsonb_path_ops"],
             ),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["collection", "index"], name="annotation_index_per_collection"
+            )
         ]
 
     def __str__(self) -> str:

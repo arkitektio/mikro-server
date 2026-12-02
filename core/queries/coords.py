@@ -145,6 +145,8 @@ def _sample_step(sample: "attribute_plans_logic.SampleSpec") -> types.SampleStep
         return types.MeshSample(store=sample.store, **shared)
     if isinstance(sample.store, models.KonnektionStore):
         return types.NetworkSample(store=sample.store, **shared)
+    if isinstance(sample.store, models.AnnotationCollection):
+        return types.AnnotationSample(collection=sample.store, **shared)
     return types.ArraySample(store=sample.store, **shared)
 
 
@@ -197,6 +199,7 @@ def attribute_plans(
     system: strawberry.ID,
     max_depth: int | None = None,
     max_join_depth: int = 1,
+    tables: list[strawberry.ID] | None = None,
 ) -> list[types.AttributePlan]:
     """Every attribute plan reachable from one system: one per FIELD edge landing on a table or a matrix.
 
@@ -218,6 +221,7 @@ def attribute_plans(
         organization=info.context.request.organization,
         max_depth=max_depth,
         max_join_depth=max(0, min(max_join_depth, join_walk.MAX_JOIN_DEPTH)),
+        tables=tables,
     )
 
     return [

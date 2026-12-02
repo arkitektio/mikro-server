@@ -1133,7 +1133,10 @@ def assert_field_is_dereferenceable(field: "models.CoordinateSystem") -> None:
       surface is already holding one and samples nothing;
     - a **network collection**, the same sentence over a wireframe: its object ids ride on
       the geometry rows and the object catalog, so picking a filament is already a
-      dereference.
+      dereference;
+    - an **annotation collection**, whose shapes carry their ``index``: a point inside a
+      shape with an area yields it. Only when the collection is alone in its space, or the
+      map would be every collection's shapes at once.
 
     This is the geometry/record-land boundary, and it is checked where the edge is written
     rather than left until someone probes it: **a map out of a table is not a FIELD**, it is
@@ -1160,12 +1163,19 @@ def assert_field_is_dereferenceable(field: "models.CoordinateSystem") -> None:
         return
     if next(iter(field.network_collections.all()[:1]), None) is not None:
         return
+    collections = list(field.annotation_collections.all()[:2])
+    if len(collections) > 1:
+        raise ValueError(
+            f"Two annotation collections draw in coordinate system '{field.name}', so a point in it does not say whose shape it is in. Key by a collection that owns its space alone."
+        )
+    if collections:
+        return
     if models.ArrayLens.objects.filter(coordinate_system=field).exists():
         raise ValueError(
             f"Only a lens lives in coordinate system '{field.name}': a lens is a selection over a dataset and owns no array, so there is nothing to sample. Name the dataset's own system as the field."
         )
     raise ValueError(
-        f"Nothing carrying ids lives in coordinate system '{field.name}', so standing in it dereferences nothing and it cannot be a FIELD's map. A FIELD's map is the contents of an array, of a mesh collection's geometry, or of a network collection's geometry. "
+        f"Nothing carrying ids lives in coordinate system '{field.name}', so standing in it dereferences nothing and it cannot be a FIELD's map. A FIELD's map is the contents of an array, the geometry of a mesh or network collection, or the shapes of an annotation collection. "
         "A map out of a *table* is not a FIELD edge -- it does no coordinate work, so no walk can use it: declare it as a column reference (Column.references) instead."
     )
 

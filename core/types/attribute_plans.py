@@ -24,7 +24,7 @@ from core.types.table_dataset import Column, TableDataset
 
 if TYPE_CHECKING:
     # Only for the lazy (string) annotations below; a runtime import would be a cycle.
-    from core.types.array_dataset import ArrayDataset
+    from core.types.array_dataset import AnnotationCollection, ArrayDataset
     from core.types.sparse_dataset import SparseArray, SparseDataset
 
 
@@ -104,6 +104,22 @@ class NetworkSample(SampleStep):
 
     store: KonnektionStore = strawberry.field(
         description="The konnektion store holding the collection -- its manifest, both catalogs and every octree level. Ask it for an accessGrant; one grant covers the whole prefix"
+    )
+
+
+@kante.type(
+    description=(
+        "An annotation collection whose shapes carry the ids. **Nothing is sampled at a coordinate here**: the id is the picked shape's `index` -- never its `id`, which "
+        "addresses the row in the server, not the position along the keyed axis. Only shapes with an area carry one. A headless worker reads the shapes from `collection`"
+    )
+)
+class AnnotationSample(SampleStep):
+    """The collection whose shapes carry the id: bind the picked shape's index."""
+
+    collection: Annotated[
+        "AnnotationCollection", strawberry.lazy("core.types.array_dataset")
+    ] = strawberry.field(
+        description="The annotation collection whose shapes are the map. Their `index` is the id"
     )
 
 
@@ -278,7 +294,7 @@ class AttributePlan:
         description="The steps from the PROBED system to this plan's root (the key's input system -- equal to `sample.system` when the mask's own pixels are the map). Empty when the plan is rooted where you probed. Compose in order, inverting the flagged steps, to map a probed-space point into the space `consumes` and `passthrough` are stated in -- the same contract as `pathToWorld`. The path crosses derivations, levels, lenses and physical spaces, never a registration"
     )
     sample: SampleStep = strawberry.field(
-        description="Where the id comes from: an `ArraySample` to read at the (path-mapped) point, or a `MeshSample`/`NetworkSample` whose id the client already picked"
+        description="Where the id comes from: an `ArraySample` to read at the (path-mapped) point, or a `MeshSample`/`NetworkSample`/`AnnotationSample` whose id the client already picked"
     )
     hops: list[Hop] = strawberry.field(
         description="The chain, in execution order. `hops[0]` is the landing: the table or matrix the key's id keys, bound from `sample`. Each later hop crosses one declared reference from a parent hop, up to the query's `maxJoinDepth`. A client that only wants the landing reads `hops[0]`"
@@ -305,4 +321,4 @@ class RowPlan:
 
 #: The implementations of ``SampleStep``, for the schema's ``types=[...]``. Reachable only
 #: through the interface, so dropping one erases it from the SDL silently.
-sample_step_types: list[type] = [ArraySample, MeshSample, NetworkSample]
+sample_step_types: list[type] = [ArraySample, MeshSample, NetworkSample, AnnotationSample]

@@ -465,8 +465,8 @@ def resolve_derivation_source(
     ANNOTATION_COLLECTION on the shape's collection does -- an annotation owns no space, it
     is drawn in its collection's -- and hands the annotation back beside it, for the edge to
     carry. It is the only arm whose third member is not None, and deliberately not an entry
-    of ``_DERIVATION_SOURCES``: that table is also what a ``keyedBy`` reads, and a shape
-    keys nothing. MESH_OBJECT is the same move for one object of a mesh collection: the
+    of ``_DERIVATION_SOURCES``: that table is also what a ``keyedBy`` reads, and one shape
+    keys nothing (its collection may). MESH_OBJECT is the same move for one object of a mesh collection: the
     collection's vertex space, and which object.
     """
     if lowered.source_kind == enums.DerivationSourceKind.ANNOTATION.value:

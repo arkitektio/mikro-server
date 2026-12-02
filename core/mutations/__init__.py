@@ -9,7 +9,7 @@ from .annotation_collection import (
     create_annotation_collection,
     delete_annotation_collection,
 )
-from .annotation_layer import create_annotation_layer
+from .annotation_layer import create_annotation_layer, update_annotation_layer
 from .array_dataset import (
     create_array_dataset,
     create_phasor_calibration,
