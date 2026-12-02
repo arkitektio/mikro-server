@@ -447,6 +447,10 @@ class Query:
         ),
     )
 
+    annotation_color_by_options = field(
+        resolver=queries.annotation_color_by_options,
+        description="Everything an annotation layer over one collection can be coloured by: columns of tables the collection keys (`identifiedBy: {kind: ANNOTATION_COLLECTION}`), never tables keyed by what the shapes were drawn over. **Exactly the set `createAnnotationLayer(colorBys:)` accepts.** Searchable and pageable like `colorByOptions`",
+    )
     network_color_by_options = field(
         resolver=queries.network_color_by_options,
         description=(

@@ -156,14 +156,13 @@ async def test_a_collection_keys_a_table_by_its_shapes(
     assert plan["hops"][0]["table"]["id"] == table
 
     options = await schema.execute(
-        "query O($id: ID!) { annotationCollection(id: $id) { colorByOptions { column { name } } } }",
+        "query O($id: ID!) { annotationColorByOptions(annotationCollection: $id) { column { name } } }",
         context_value=ctx,
         variable_values={"id": collection["id"]},
     )
     assert not options.errors, options.errors
     assert "peak_dff" in [
-        o["column"]["name"]
-        for o in options.data["annotationCollection"]["colorByOptions"]
+        o["column"]["name"] for o in options.data["annotationColorByOptions"]
     ]
 
     none = await schema.execute(

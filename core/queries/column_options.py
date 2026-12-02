@@ -295,24 +295,42 @@ def network_filter_by_options(
     )
 
 
-def annotation_color_by_options(
-    info: Info, collection: "models.AnnotationCollection", max_join_depth: int = 1
-) -> list[types.ColorByOption]:
-    """What an annotation layer over `collection` may be coloured by: keys on its own space only.
+def _annotation_options(
+    info: Info,
+    collection: "models.AnnotationCollection",
+    filters: "core_filters.ColumnOptionFilter | None" = None,
+    pagination: OffsetPaginationInput | None = None,
+    max_join_depth: int = 1,
+) -> list[column_options_logic.ColumnOptionSpec]:
+    """Keys on the collection's own space only: depth zero, as `createAnnotationLayer` validates.
 
-    Depth zero, as `createAnnotationLayer` validates: the shapes' index cannot look up a table
-    keyed by the image they were drawn over.
+    A shape's index cannot look up a table keyed by the image it was drawn over.
     """
     system = collection.coordinate_system_or_none
     if system is None:
         return []
+    specs = column_options_logic.build_column_options(
+        system,
+        info.context.request.organization,
+        max_join_depth=max_join_depth,
+        max_depth=0,
+    )
+    return _narrow(specs, filters, pagination)
+
+
+def annotation_color_by_options(
+    info: Info,
+    annotation_collection: strawberry.ID,
+    filters: "core_filters.ColumnOptionFilter | None" = None,
+    pagination: OffsetPaginationInput | None = None,
+    max_join_depth: int = 1,
+) -> list[types.ColorByOption]:
+    """What an annotation layer over this collection may be coloured by."""
+    collection = get_for_org(
+        models.AnnotationCollection, info, id=annotation_collection
+    )
     return _color_by_options(
-        column_options_logic.build_column_options(
-            system,
-            info.context.request.organization,
-            max_join_depth=max_join_depth,
-            max_depth=0,
-        )
+        _annotation_options(info, collection, filters, pagination, max_join_depth)
     )
 
 

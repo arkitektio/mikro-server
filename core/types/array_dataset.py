@@ -2542,9 +2542,14 @@ class AnnotationCollection:
         self, info: Info, max_join_depth: int = 1
     ) -> list[Annotated["ColorByOption", strawberry.lazy("core.types.column_options")]]:
         """The picker's candidates, built by the walk the write path validates against."""
-        from core.queries.column_options import annotation_color_by_options
+        from core.queries.column_options import (
+            _annotation_options,
+            _color_by_options,
+        )
 
-        return annotation_color_by_options(info, self, max_join_depth=max_join_depth)
+        return _color_by_options(
+            _annotation_options(info, self, max_join_depth=max_join_depth)
+        )
 
     @classmethod
     def get_queryset(
