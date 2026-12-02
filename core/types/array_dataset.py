@@ -16,6 +16,7 @@ from core import base_models, enums, filters, models, order, scalars
 from core import descriptors as descriptors_logic
 from core.inputs import SliceInput, WindowInput
 from core.inputs.coords import CoordinateInput, at_map
+from core.logic import compositions
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import file_link as file_link_logic
@@ -408,6 +409,21 @@ class ArrayDataset(OrgScoped):
     def shape(self, info: Info) -> list[int]:
         """The dataset's shape."""
         return self.shape_list
+
+    @kante.django_field(
+        description=(
+            "The compositions that draw this dataset: every scene, chart and grid with a layer through any lens of it -- its whole lens or a crop of it. Derived, never "
+            "stored, kind by kind in registration order and oldest first within a kind. `scenes` is the scenes alone"
+        )
+    )
+    def visualizations(self, info: Info) -> list[Visualization]:
+        """The scenes, charts and grids with a layer through a lens of this dataset."""
+        lens_ids = list(self.lenses.values_list("pk", flat=True))
+        return [
+            row
+            for _composition, rows in compositions.drawing(lens_ids)
+            for row in build_prescoped_queryset(info, rows).order_by("pk")
+        ]
 
     @kante.django_field(
         description="The scenes this dataset is rendered in, reached through its lenses' layers. Derived, never stored: a scene is a composition and this is a fact of the graph, so there is no dataset-to-scene column that could disagree with it. A scene shows this dataset once a layer over one of its lenses is composed there -- typically by staging one of its spaces with createSceneFromCoordinateSystem"

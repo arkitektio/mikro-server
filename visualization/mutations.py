@@ -17,6 +17,7 @@ from visualization import logic
 class AutoVisualizeInputModel(BaseModel):
     coordinate_system: str | None = None
     lens: str | None = None
+    world: str | None = None
     name: str | None = None
 
     @model_validator(mode="after")
@@ -24,6 +25,10 @@ class AutoVisualizeInputModel(BaseModel):
         if (self.coordinate_system is None) == (self.lens is None):
             raise ValueError(
                 "Name exactly one of `coordinateSystem` (show what resides in a space) or `lens` (show one selection, and nothing else of its container)."
+            )
+        if self.world is not None and self.lens is None:
+            raise ValueError(
+                "`world` says where to show a `lens`; a `coordinateSystem` is shown as itself."
             )
         return self
 
@@ -35,7 +40,7 @@ class AutoVisualizeInputModel(BaseModel):
         "Show a coordinate system, or one lens, without choosing how. A space with exactly one metric, unit-carrying axis becomes a chart; a space of two enumerating axes "
         "(genes against cells, objects against channels) a grid; any other space with a time or space axis a scene; a table lens whose rows have no place a chart of "
         "its measurements' values. Over a `coordinateSystem`, either is bootstrapped from what already resides in the space; over a `lens`, it shows that lens' selection and nothing else of "
-        "its container, the choice read off the space the selection lives in. Both use that kind's default policy and register nothing into any space. Provide exactly one of the two. For a say in "
+        "its container, in the space `world` names or the one its axes call for (its own, or one it is registered into, see `visualizationOptions`). Both use that kind's default policy and register nothing into any space. Provide exactly one of the two. For a say in "
         "the kind or the policy, use `createChartFromCoordinateSystem`, `createSceneFromCoordinateSystem` or `createSceneFromLens`"
     ),
 )
@@ -54,6 +59,14 @@ class AutoVisualizeInput:
             "lens' own space with the lens as its one layer. Provide exactly one of this and `coordinateSystem`"
         ),
     )
+    world: strawberry.ID | None = strawberry.field(
+        default=None,
+        description=(
+            "Only with `lens`: the space to show it in -- its own, or one it is registered into (see `visualizationOptions`). The kind is read off this space, and a space "
+            "nothing can be shown in, or the lens does not reach affinely, is refused. Left out, the lens' own space when that can be shown, except that a lens whose own "
+            "space is one axis is charted in the nearest registered space a chart can be laid along; when its own space cannot be shown, the nearest one that can"
+        ),
+    )
     name: str | None = strawberry.field(
         default=None,
         description="The name of the scene or chart. Defaults to the coordinate system's name, or to the lens' container's label with the lens' name when it has one",
@@ -70,8 +83,11 @@ def auto_visualize(info: Info, input: AutoVisualizeInput) -> types.Visualization
         return logic.auto_visualize(system, name=model.name, ctx=ctx)
 
     lens = get_for_org(models.Lens, info, id=model.lens)
+    world = (
+        get_for_org(models.CoordinateSystem, info, id=model.world) if model.world else None
+    )
     with transaction.atomic():
-        shown = logic.auto_visualize_lens(lens, name=model.name, ctx=ctx)
+        shown = logic.auto_visualize_lens(lens, name=model.name, ctx=ctx, world=world)
         # What `createSceneFromLens` does by default: the scene becomes the one the lens opens
         # on when it nominates nothing yet, skipped silently for a caller who may not write it.
         if isinstance(shown, models.Scene) and lens.default_scene_id is None:

@@ -6,6 +6,7 @@ that already gate them -- ``chart_axis``, ``grid_axes`` and the navigable-axes c
 exactly when ``createGrid`` would, and staged as a scene exactly when ``createScene`` would.
 """
 
+from dataclasses import dataclass
 from typing import Literal
 
 from django.db import transaction
@@ -18,6 +19,7 @@ from core import models
 from core.creation import CreationContext
 from core.inputs.coords import ScenePolicyInputModel
 from core.logic import coordinate_system as coordinate_system_logic
+from core.logic import graph as graph_logic
 from core.logic import scene as scene_logic
 from grid import enums as grid_enums
 from grid import models as grid_models
@@ -126,41 +128,160 @@ def _chart_of_values(
     return chart
 
 
+#: How many hops out of a lens' own space a world is looked for. Enough for a crop: its cut space,
+#: the dataset's grid, and the physical space the grid is registered into.
+REGISTRATION_DEPTH = 3
+
+
+@dataclass(frozen=True)
+class Option:
+    """One space a lens could be shown in, and how: the kind, or why it cannot be."""
+
+    world: models.CoordinateSystem
+    kind: Kind | None
+    reason: str | None
+    #: The lens' own space, rather than one it is registered into.
+    own: bool
+
+
+def _kind_or_reason(system: models.CoordinateSystem) -> tuple[Kind | None, str | None]:
+    try:
+        return kind_for(system), None
+    except ValueError as refusal:
+        return None, str(refusal)
+
+
+def _registered_spaces(origin: models.CoordinateSystem) -> list[models.CoordinateSystem]:
+    """The spaces ``origin`` is registered INTO, nearest first, then by edge.
+
+    Only edges leaving a space: an edge INTO it is the space's own furniture (a pyramid
+    level, a lens mapping up into its grid), never a place to show it in. The same direction
+    the client reads a dataset's registrations off the coordinate graph.
+    """
+    seen = {origin.pk}
+    frontier = [origin.pk]
+    found: list[models.CoordinateSystem] = []
+    for _ in range(REGISTRATION_DEPTH):
+        edges = (
+            models.Transformation.objects.filter(input_id__in=frontier)
+            .exclude(output_id__in=seen)
+            .select_related("output")
+            .order_by("pk")
+        )
+        frontier = []
+        for edge in edges:
+            if edge.output_id in seen:
+                continue
+            seen.add(edge.output_id)
+            frontier.append(edge.output_id)
+            found.append(edge.output)
+        if not frontier:
+            break
+    return found
+
+
+def options_for_lens(lens: models.Lens) -> list[Option]:
+    """Every space this lens could be shown in: its own first, then those it is registered into.
+
+    A registered space is offered only when the lens reaches it affinely -- the line every
+    layer is held to -- so a key edge to a table's rows is listed with the reason instead.
+    """
+    own = lens.coordinate_system
+    kind, reason = _kind_or_reason(own)
+    options = [Option(world=own, kind=kind, reason=reason, own=True)]
+    for space in _registered_spaces(own):
+        kind, reason = _kind_or_reason(space)
+        if kind is not None:
+            try:
+                graph_logic.assert_placeable_in(space, own)
+            except ValueError as unplaced:
+                kind, reason = None, str(unplaced)
+        options.append(Option(world=space, kind=kind, reason=reason, own=False))
+    return options
+
+
+def choose(options: list[Option]) -> Option | None:
+    """The option ``autoVisualize`` takes for a lens when it is not told where.
+
+    Its own space, when that can be shown. Except that a line is an axis to read values off
+    before it is a place to stand in -- ``kind_for``'s own rule -- so a lens whose own space
+    is one axis is charted wherever a chart is in reach: a spectrum in pixels, registered
+    into nanometres, is a chart in nanometres, not a refusal and not a one-axis scene. When
+    the own space cannot be shown at all, the nearest registered space that can.
+    """
+    own = options[0]
+    if own.kind in ("CHART", "GRID"):
+        return own
+    shown = [option for option in options[1:] if option.kind is not None]
+    if own.kind is None or own.world.axes.count() == 1:
+        chart = next((option for option in shown if option.kind == "CHART"), None)
+        if chart is not None:
+            return chart
+    if own.kind is not None:
+        return own
+    return shown[0] if shown else None
+
+
+def _label(lens: models.Lens) -> str:
+    container = lens.container
+    return (
+        getattr(container, "name", None)
+        or getattr(container, "label", None)
+        or f"{type(container).__name__} {container.pk}"
+    )
+
+
 def auto_visualize_lens(
-    lens: models.Lens, *, name: str | None, ctx: CreationContext
+    lens: models.Lens,
+    *,
+    name: str | None,
+    ctx: CreationContext,
+    world: models.CoordinateSystem | None = None,
 ) -> "models.Scene | chart_models.Chart | grid_models.Grid":
     """A scene or a chart of one lens: its selection, and nothing else of its container.
 
     The lens-first twin of :func:`auto_visualize`, for the reason ``bootstrap_scene_from_lens``
     gives: which lens a layer reads is not a fact of the space, so showing a crop's or a
-    window's space draws its whole container again. The choice between the two compositions is
-    still read off the space the selection lives in, by the same rule. A scene is the one
-    ``createSceneFromLens`` makes with its defaults; a chart is laid along the lens' own space
-    with the lens as its one layer, and a lens no chart layer reads is refused in prose.
+    window's space draws its whole container again. The choice between the compositions is
+    read off a space by the same rule. Without ``world`` the space is the one :func:`choose`
+    takes among the lens' own and those it is registered into; with it, that space, refused in
+    prose when nothing can be shown there. A scene is the one ``createSceneFromLens`` makes
+    with its defaults; a chart is laid along the space with the lens as its one layer, and a
+    lens no chart layer reads is refused in prose.
     """
-    system = lens.coordinate_system
-    try:
-        shown_as = kind_for(system)
-    except ValueError:
-        # A table whose rows have no place -- enumerated objects and their measurements --
-        # is still a table of values: shown as a chart of them, its first two measurements
-        # against each other, or the distribution of its only one.
-        if isinstance(lens, models.TableLens):
+    own = lens.coordinate_system
+    if world is not None and world.pk != own.pk:
+        kind, reason = _kind_or_reason(world)
+        if kind is None:
+            raise ValueError(reason)
+        graph_logic.assert_placeable_in(world, own)
+        option = Option(world=world, kind=kind, reason=None, own=False)
+    else:
+        options = options_for_lens(lens)
+        # A table whose rows have no place -- enumerated objects and their measurements -- is
+        # still a table of values: shown as a chart of them, its first two measurements against
+        # each other, or the distribution of its only one. That is its answer before any space
+        # it may be registered into.
+        if options[0].kind is None and isinstance(lens, models.TableLens):
             chart = _chart_of_values(lens, name=name, ctx=ctx)
             if chart is not None:
                 return chart
-        raise
-    if shown_as == "SCENE":
-        return scene_logic.bootstrap_scene_from_lens(lens, ctx, name=name)
-    if shown_as == "GRID":
+        option = options[0] if world is not None else choose(options)
+        if option is None or option.kind is None:
+            raise ValueError(options[0].reason)
+
+    system = option.world
+    label = _label(lens)
+    default_name = f"{label} · {lens.name}" if lens.name else label
+    if option.kind == "SCENE":
+        # In its own space the scene keeps its default world (an array lens' dataset grid, so
+        # a crop sits where it was cut from); elsewhere it is composed where it was named.
+        return scene_logic.bootstrap_scene_from_lens(
+            lens, ctx, name=name, world=None if option.own else system
+        )
+    if option.kind == "GRID":
         # Members against members: a sparse matrix or an array as a heatmap of its values, a
         # long-form table as cells coloured by its one numeric column.
-        container = lens.container
-        label = (
-            getattr(container, "name", None)
-            or getattr(container, "label", None)
-            or f"{type(container).__name__} {container.pk}"
-        )
         kind = (
             grid_enums.GridLayerKindChoices.CELLS.value
             if isinstance(lens, models.TableLens)
@@ -168,9 +289,7 @@ def auto_visualize_lens(
         )
         with transaction.atomic():
             grid = grid_logic.create_grid(
-                name=name or (f"{label} · {lens.name}" if lens.name else label),
-                world=system,
-                ctx=ctx,
+                name=name or default_name, world=system, ctx=ctx
             )
             grid_logic.create_layer(
                 grid, kind=kind, source=lens, name=lens.name or label
@@ -185,17 +304,9 @@ def auto_visualize_lens(
         raise ValueError(
             f"Lens {lens.pk} over {type(lens.container).__name__} {lens.container.pk} cannot be charted: no chart layer reads a {type(lens).__name__}."
         )
-    container = lens.container
-    label = (
-        getattr(container, "name", None)
-        or getattr(container, "label", None)
-        or f"{type(container).__name__} {container.pk}"
-    )
     with transaction.atomic():
         chart = chart_logic.create_chart(
-            name=name or (f"{label} · {lens.name}" if lens.name else label),
-            world=system,
-            ctx=ctx,
+            name=name or default_name, world=system, ctx=ctx
         )
         chart_logic.create_layer(chart, kind=kind, source=lens, name=lens.name or label)
     return chart

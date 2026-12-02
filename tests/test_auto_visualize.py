@@ -415,3 +415,174 @@ async def test_a_space_and_a_lens_together_or_neither_is_refused_and_nothing_is_
         refused.errors[0]
     ), refused.errors
     assert await _compositions() == before
+
+
+OPTIONS = """
+query Options($lens: ID!) {
+  visualizationOptions(lens: $lens) { world { id } kind reason own chosen }
+}
+"""
+
+DATASET_VISUALIZATIONS = """
+query Dataset($id: ID!) {
+  arrayDataset(id: $id) { visualizations { __typename id worldCoordinateSystem { id } } }
+}
+"""
+
+
+async def _spectrum_in_nanometres(ctx: HttpContext) -> tuple[object, str, str]:
+    """A spectrum in pixels -- one SPECTRUM axis, no unit -- registered into a nanometre space."""
+    spectrum = await seed.create_array_dataset(
+        ctx,
+        "Spectrum",
+        axes=[seed.axis("wavelength", enums.AxisType.SPECTRUM)],
+        shapes=[[512]],
+    )
+    nanometres = await _space(
+        ctx,
+        "wavelength",
+        [{"name": "wavelength", "type": "SPECTRUM", "unit": "nanometer"}],
+    )
+    await _ok(
+        ctx,
+        REGISTER,
+        {
+            "input": str(spectrum.coordinate_system_id),
+            "output": nanometres,
+            "transform": {
+                "kind": "BY_DIMENSION",
+                "parts": [
+                    {
+                        "kind": "AFFINE",
+                        "inputAxes": ["wavelength"],
+                        "outputAxes": ["wavelength"],
+                        "affine": [[0.78, 400.0]],
+                    }
+                ],
+            },
+        },
+    )
+    lens = await seed.whole_lens_id(models.ArrayDataset, spectrum.pk)
+    return spectrum, lens, nanometres
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_spectrum_in_pixels_is_charted_in_the_space_it_is_registered_into(
+    authenticated_context: HttpContext,
+) -> None:
+    """Its own space has no unit, so nothing can be shown there; the nanometre space is a chart."""
+    ctx = authenticated_context
+    spectrum, lens, nanometres = await _spectrum_in_nanometres(ctx)
+
+    shown = (await _ok(ctx, AUTO, {"lens": lens}))["autoVisualize"]
+
+    assert shown["__typename"] == "Chart"
+    assert shown["worldCoordinateSystem"]["id"] == nanometres
+    assert shown["name"] == "Spectrum"
+    assert [layer["__typename"] for layer in shown["layers"]] == ["TraceChartLayer"]
+
+    listed = (await _ok(ctx, DATASET_VISUALIZATIONS, id=str(spectrum.pk)))["arrayDataset"]
+    assert [(row["__typename"], row["id"]) for row in listed["visualizations"]] == [
+        ("Chart", shown["id"])
+    ], "the dataset lists the chart drawing it, so a page can open it instead of making another"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_the_options_say_what_each_space_would_show_and_which_one_is_taken(
+    authenticated_context: HttpContext,
+) -> None:
+    """Asked before anything is made: its own space refused with the reason, nanometres a chart, chosen."""
+    ctx = authenticated_context
+    spectrum, lens, nanometres = await _spectrum_in_nanometres(ctx)
+    before = await _compositions()
+
+    options = (await _ok(ctx, OPTIONS, lens=lens))["visualizationOptions"]
+
+    own, registered = options
+    assert own["own"] and own["world"]["id"] == str(spectrum.coordinate_system_id)
+    assert own["kind"] is None and "carries no unit" in own["reason"]
+    assert not own["chosen"]
+    assert registered == {
+        "world": {"id": nanometres},
+        "kind": "CHART",
+        "reason": None,
+        "own": False,
+        "chosen": True,
+    }
+    assert await _compositions() == before, "asking makes nothing"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_one_axis_space_gives_way_to_a_chart_in_reach(
+    authenticated_context: HttpContext,
+) -> None:
+    """A unitless time line, registered into seconds: a line is read as a chart wherever one is in reach."""
+    ctx = authenticated_context
+    trace = await seed.create_array_dataset(
+        ctx, "Trace", axes=[seed.axis("t", enums.AxisType.TIME)], shapes=[[100]]
+    )
+    seconds = await _space(ctx, "time", [{"name": "t", "type": "TIME", "unit": "second"}])
+    await _ok(
+        ctx,
+        REGISTER,
+        {
+            "input": str(trace.coordinate_system_id),
+            "output": seconds,
+            "transform": {
+                "kind": "BY_DIMENSION",
+                "parts": [
+                    {
+                        "kind": "AFFINE",
+                        "inputAxes": ["t"],
+                        "outputAxes": ["t"],
+                        "affine": [[0.01, 0.0]],
+                    }
+                ],
+            },
+        },
+    )
+    lens = await seed.whole_lens_id(models.ArrayDataset, trace.pk)
+
+    shown = (await _ok(ctx, AUTO, {"lens": lens}))["autoVisualize"]
+    assert shown["__typename"] == "Chart"
+    assert shown["worldCoordinateSystem"]["id"] == seconds
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_named_world_nothing_can_be_shown_in_is_refused_and_nothing_is_made(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    spectrum, lens, _nanometres = await _spectrum_in_nanometres(ctx)
+    before = await _compositions()
+
+    refused = await _run(
+        ctx, AUTO, {"lens": lens, "world": str(spectrum.coordinate_system_id)}
+    )
+
+    assert refused.errors and "carries no unit" in str(refused.errors[0]), refused.errors
+    assert await _compositions() == before
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_world_without_a_lens_is_refused(authenticated_context: HttpContext) -> None:
+    ctx = authenticated_context
+    image = await seed.create_array_dataset(ctx, "Cells")
+
+    refused = await _run(
+        ctx,
+        AUTO,
+        {
+            "coordinateSystem": str(image.coordinate_system_id),
+            "world": str(image.coordinate_system_id),
+        },
+    )
+
+    assert refused.errors and "`world` says where to show a `lens`" in str(
+        refused.errors[0]
+    ), refused.errors

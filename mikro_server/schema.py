@@ -57,6 +57,7 @@ from mikro_server.contract import ANNOTATOR, DELETE_OWN, EDITOR
 from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
 from visualization import mutations as visualization_mutations
+from visualization import queries as visualization_queries
 
 ID = Annotated[
     StrawberryID, strawberry.argument(description="The unique identifier of an object")
@@ -332,6 +333,11 @@ class Query:
     )
     transformation: types.Transformation = field(
         description="Get a single transformation by ID"
+    )
+
+    visualization_options = field(
+        resolver=visualization_queries.visualization_options,
+        description="Every space a lens could be shown in -- its own first, then the spaces it is registered into, nearest first -- with what it would be shown as in each (a chart, a grid, a scene) or why nothing can be, and which one `autoVisualize` takes when given the lens alone. Makes nothing",
     )
 
     coordinate_graph = field(
