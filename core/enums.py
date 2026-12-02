@@ -18,6 +18,13 @@ def _describe(enum_cls: EnumMeta, **descriptions: str) -> None:
         values[name].description = description
 
 
+def _deprecate(enum_cls: EnumMeta, **reasons: str) -> None:
+    """Deprecate members of an already-decorated strawberry enum, as :func:`_describe` describes them."""
+    values = {v.name: v for v in enum_cls.__strawberry_definition__.values}
+    for name, reason in reasons.items():
+        values[name].deprecation_reason = reason
+
+
 class PlacementValidityChoices(TextChoices):
     """How much a transformation edge's map is actually known: guessed, inferred from metadata, authored by someone, or validated against the data. A layer's validity is derived from it -- the weakest edge on its path to world."""
 
@@ -1433,6 +1440,8 @@ class AnnotationLensRelation(str, Enum):
     DRAWN_ON = "DRAWN_ON"
     REACHABLE = "REACHABLE"
     OVERLAPS = "OVERLAPS"
+    INSIDE = "INSIDE"
+    CROSSES_EDGE = "CROSSES_EDGE"
 
 
 _describe(
@@ -1441,6 +1450,13 @@ _describe(
     DRAWN_ON="The annotation's collection has an edge into a space of the data the lens looks at: drawn on that dataset, whichever of its lenses.",
     REACHABLE="Co-registered: the lens lives in a space the collection's drawing space composes into. Geometry is not compared.",
     OVERLAPS="Co-registered, and the shape's box meets the lens' extent in the nearest space both reach.",
+    INSIDE="OVERLAPS, and the shape's box lies within the lens' extent on every axis both bound: all of the shape is in the lens. Decided on the box, so a shape that is inside but whose box (under a rotation) is not, reads as CROSSES_EDGE.",
+    CROSSES_EDGE="OVERLAPS but not INSIDE: part of the shape is outside the lens, e.g. a path cut off at a tile's edge.",
+)
+_deprecate(
+    AnnotationLensRelation,
+    TRACED_ON="Not a relation of spaces but what the shape was drawn over: filter annotations by `tracedOn`, lenses by `traced`.",
+    DRAWN_ON="A scene's shapes are registered into its world, never into one dataset, so this missed every calibrated image. Use OVERLAPS (or INSIDE); lineage answers what a collection was computed from.",
 )
 
 

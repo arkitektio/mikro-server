@@ -2552,6 +2552,22 @@ def box_to_slices(
     return slices
 
 
+def box_within(
+    inner: dict[str, list[float]], outer: dict[str, list[float]], tol: float = 1e-6
+) -> bool:
+    """Whether `inner` lies within `outer` on every axis both bound, as :func:`boxes_overlap` reads them.
+
+    An infinite inner bound is an axis the shape says nothing about, so it is skipped too.
+    """
+    for axis, (low, high) in outer.items():
+        other = inner.get(axis)
+        if other is None or math.isinf(other[0]) or math.isinf(other[1]):
+            continue
+        if other[0] < low - tol or high + tol < other[1]:
+            return False
+    return True
+
+
 def boxes_overlap(
     a: dict[str, list[float]], b: dict[str, list[float]], *, closed: bool = True
 ) -> bool:

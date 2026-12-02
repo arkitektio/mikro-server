@@ -1120,6 +1120,12 @@ class AnnotationFilter(
         return Q(**{f"{prefix}collection__coordinate_system__id": value})
 
     @kante.filter_field(
+        description="Filter to the shapes traced on this lens: the channel or layer they were drawn over, as the drawing client recorded it. A stored fact, not geometry; `relatedTo` asks where shapes lie"
+    )
+    def traced_on(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}traced_on_id": value})
+
+    @kante.filter_field(
         description="Filter to the annotations related to a lens, or to a dataset's whole lens, by `relation`. The mirror of `LensFilter.relatedTo`"
     )
     def related_to(self, info: Info, value: AnnotationRelationInput, prefix: str) -> Q:
@@ -1484,6 +1490,12 @@ class LensFilter(
                 )
             }
         )
+
+    @kante.filter_field(
+        description="Filter to the lens this annotation was traced on, as the drawing client recorded it. A stored fact, not geometry; `relatedTo` asks where the shape lies"
+    )
+    def traced(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}traced_annotations__id": value})
 
     @kante.filter_field(
         description="Filter to the lenses related to an annotation by `relation`. The mirror of `AnnotationFilter.relatedTo`"

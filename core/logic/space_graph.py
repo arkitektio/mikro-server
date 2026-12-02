@@ -864,8 +864,11 @@ def _reachable_lens_ids(info: "Info", system: "models.CoordinateSystem") -> set[
 
 def _overlapping(
     info: "Info", annotation: "models.Annotation", only: int | None = None
-) -> set[int]:
-    """The lenses whose extent meets this annotation's; with `only`, just whether that one does.
+) -> dict[int, bool]:
+    """``{lens: inside}`` for the lenses whose extent meets this annotation's; with `only`, just that one.
+
+    ``inside`` is whether the shape's box lies within the lens' extent there (INSIDE, else
+    CROSSES_EDGE).
 
     **Each lens is decided once, in the nearest space it lives in.** An axis-aligned box only
     grows under a rotation, so a world two registrations away would call an overlap that the
@@ -877,7 +880,7 @@ def _overlapping(
     """
     system = annotation.collection.coordinate_system_or_none
     if system is None or not annotation.vectors:
-        return set()
+        return {}
 
     names = [axis.name for axis in system.axes.all()]
     pins = {
@@ -887,11 +890,18 @@ def _overlapping(
     # says nothing about left open.
     drawn = coords_logic.annotation_box(names, annotation.vectors, pins, padded=True)
     if drawn is None:
-        return set()
+        return {}
     mins = [drawn[name][0] if name in drawn else -math.inf for name in names]
     maxs = [drawn[name][1] if name in drawn else math.inf for name in names]
+    # INSIDE asks about the vertices themselves: the half-unit pad is a voxel's in a voxel
+    # drawing space, but a micrometer one would push a shape on the last slice past the edge.
+    bare = (
+        coords_logic.annotation_box(names, annotation.vectors, pins, padded=False) or {}
+    )
+    bare_mins = [bare[name][0] if name in bare else -math.inf for name in names]
+    bare_maxs = [bare[name][1] if name in bare else math.inf for name in names]
 
-    overlapping: set[int] = set()
+    overlapping: dict[int, bool] = {}
     decided: set[int] = set()
     for space, depth, graph in _populated_meeting_spaces(info, system):
         if only is not None and only not in graph.lens_ids():
@@ -899,6 +909,7 @@ def _overlapping(
         box = graph.extent_of(system, mins, maxs)
         if box is None:
             continue
+        vertices = graph.extent_of(system, bare_mins, bare_maxs) or box
 
         if depth <= 1:
             # A pin may name an axis the drawing space lacks -- "on channel 0" of the image
@@ -907,7 +918,7 @@ def _overlapping(
             space_axes = {axis.name for axis in space.axes.all()}
             for name, value in pins.items():
                 if name in space_axes and name not in names:
-                    box[name] = [value, value]
+                    box[name] = vertices[name] = [value, value]
 
         for lens_id, extent in graph.lens_extents().items():
             if lens_id in decided or (only is not None and lens_id != only):
@@ -921,7 +932,7 @@ def _overlapping(
                 and coords_logic.shares_a_bounded_axis(extent, box)
                 and coords_logic.boxes_overlap(extent, box, closed=False)
             ):
-                overlapping.add(lens_id)
+                overlapping[lens_id] = coords_logic.box_within(vertices, extent)
         if only is not None and only in decided:
             break
     return overlapping
@@ -960,7 +971,19 @@ def lenses_related_to(
         return graph_logic.container_q(keys, field="coordinate_system")
     if relation == enums.AnnotationLensRelation.REACHABLE:
         return Q(pk__in=_reachable_lens_ids(info, system))
-    return Q(pk__in=_overlapping(info, annotation))
+    found = _overlapping(info, annotation)
+    return Q(
+        pk__in=[lens for lens, inside in found.items() if _keeps(relation, inside)]
+    )
+
+
+def _keeps(relation: enums.AnnotationLensRelation, inside: bool) -> bool:
+    """Whether an overlap of this kind answers `relation` (OVERLAPS, INSIDE or CROSSES_EDGE)."""
+    if relation == enums.AnnotationLensRelation.INSIDE:
+        return inside
+    if relation == enums.AnnotationLensRelation.CROSSES_EDGE:
+        return not inside
+    return True
 
 
 def _connected_systems(
@@ -1025,13 +1048,12 @@ def annotations_related_to(
         .select_related("collection__coordinate_system")
         .prefetch_related("collection__coordinate_system__axes")
     )
-    return Q(
-        pk__in=[
-            annotation.pk
-            for annotation in candidates
-            if _overlapping(info, annotation, only=lens.pk)
-        ]
-    )
+    keep = []
+    for annotation in candidates:
+        inside = _overlapping(info, annotation, only=lens.pk).get(lens.pk)
+        if inside is not None and _keeps(relation, inside):
+            keep.append(annotation.pk)
+    return Q(pk__in=keep)
 
 
 @dataclass(frozen=True)

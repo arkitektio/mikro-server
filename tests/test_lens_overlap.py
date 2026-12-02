@@ -587,7 +587,7 @@ async def test_both_directions_agree_and_a_shape_is_placed_on_a_crop(
         ctx, SQUARE, collection=await _collection_over(ctx, dataset)
     )
 
-    for relation in ("DRAWN_ON", "REACHABLE", "OVERLAPS"):
+    for relation in ("DRAWN_ON", "REACHABLE", "OVERLAPS", "INSIDE", "CROSSES_EDGE"):
         forward = (
             await schema.execute(
                 REACHABLE,
@@ -645,3 +645,74 @@ async def test_both_directions_agree_and_a_shape_is_placed_on_a_crop(
         for axis, row in zip(affine["outputAxes"], affine["matrix"], strict=True)
     }
     assert landed == pytest.approx({"z": 2.0, "y": -30.0, "x": 10.0})
+
+
+TRACED = """
+query Traced($lens: ID!, $annotation: ID!) {
+  annotations(filters: { tracedOn: $lens }) { id }
+  lenses(filters: { traced: $annotation }) { id }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_shape_is_inside_one_crop_and_crosses_the_edge_of_another(
+    authenticated_context: HttpContext,
+) -> None:
+    """INSIDE and CROSSES_EDGE split OVERLAPS; `tracedOn` is the stored fact, not geometry."""
+    ctx = authenticated_context
+    dataset = await seed.create_array_dataset(ctx, "Image")
+    holds = await seed.create_lens(
+        ctx, dataset, slices=NEAR
+    )  # rows 0-32 hold rows 10-20
+    cuts = await seed.create_lens(
+        ctx, dataset, slices=[{"axis": "y", "start": 15, "stop": 64}]
+    )
+    far = await seed.create_lens(ctx, dataset, slices=FAR)
+    collection = await _collection_over(ctx, dataset)
+    annotation = await _draw(ctx, SQUARE, collection=collection)
+
+    def related(relation: str) -> set[str]:
+        return {str(holds.pk), str(cuts.pk), str(far.pk)} & found[relation]
+
+    found = {}
+    for relation in ("OVERLAPS", "INSIDE", "CROSSES_EDGE"):
+        result = await schema.execute(
+            REACHABLE,
+            context_value=_fresh_request(ctx),
+            variable_values={
+                "filters": {
+                    "relatedTo": {"annotation": annotation, "relation": relation}
+                }
+            },
+        )
+        assert not result.errors, result.errors
+        found[relation] = {lens["id"] for lens in result.data["lenses"]}
+    assert related("OVERLAPS") == {str(holds.pk), str(cuts.pk)}
+    assert related("INSIDE") == {str(holds.pk)}
+    assert related("CROSSES_EDGE") == {str(cuts.pk)}
+
+    result = await schema.execute(
+        CREATE,
+        context_value=ctx,
+        variable_values={
+            "input": {
+                "collection": collection,
+                "kind": "RECTANGLE",
+                "vectors": SQUARE,
+                "tracedOn": str(far.pk),
+            }
+        },
+    )
+    assert not result.errors, result.errors
+    traced = result.data["createAnnotation"]["id"]
+    result = await schema.execute(
+        TRACED,
+        context_value=_fresh_request(ctx),
+        variable_values={"lens": str(far.pk), "annotation": traced},
+    )
+    assert not result.errors, result.errors
+    # Stored, so it holds though the shape lies nowhere in that lens.
+    assert [a["id"] for a in result.data["annotations"]] == [traced]
+    assert [lens["id"] for lens in result.data["lenses"]] == [str(far.pk)]
