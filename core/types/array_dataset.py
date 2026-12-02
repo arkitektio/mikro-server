@@ -16,14 +16,13 @@ from core import base_models, enums, filters, models, order, scalars
 from core import descriptors as descriptors_logic
 from core.inputs import SliceInput, WindowInput
 from core.inputs.coords import CoordinateInput, at_map
-from core.logic import compositions
+from core.logic import compositions, scene_graph, space_graph
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import file_link as file_link_logic
 from core.logic import graph as graph_logic
 from core.logic import phasor as phasor_logic
 from core.logic import scene as scene_logic
-from core.logic import scene_graph, space_graph
 from core.logic.sizes import array_dataset_size_bytes
 from core.render import color_by as color_by_models
 from core.render import filter_by as filter_by_models
