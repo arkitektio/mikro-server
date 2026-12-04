@@ -206,6 +206,7 @@ class PreferredViewChoices(TextChoices):
     # TWO_D, not 2D: a python identifier cannot start with a digit.
     TWO_D = "two_d", "2D"
     THREE_D = "three_d", "3D"
+    QUAD = "quad", "Quad"
     AUTO = "auto", "Auto"
 
 
@@ -426,6 +427,7 @@ class PreferredView(str, Enum):
 
     TWO_D = "two_d"
     THREE_D = "three_d"
+    QUAD = "quad"
     AUTO = "auto"
 
 
@@ -433,6 +435,7 @@ _describe(
     PreferredView,
     TWO_D="Open flat: the cross-section view, one slice at a time.",
     THREE_D="Open volumetric: the projection view, looking at the data as a body.",
+    QUAD="Open in four linked panels: the three orthogonal cross-sections (XY, XZ, YZ) beside the projection view, one cursor through all of them.",
     AUTO="No preference stated -- the viewer decides, e.g. from whether the data has a z axis with depth. The default: a scene nobody has expressed a preference for should not claim one.",
 )
 

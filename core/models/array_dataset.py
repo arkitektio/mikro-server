@@ -1693,7 +1693,7 @@ class Scene(Described, Made):
     preferred_view = TextChoicesField(
         choices_enum=enums.PreferredViewChoices,
         default=enums.PreferredViewChoices.AUTO.value,
-        help_text="How a viewer should open this scene: flat, volumetric, or its own choice. Defaults to AUTO -- a scene nobody has expressed a preference for should not claim one",
+        help_text="How a viewer should open this scene: flat, volumetric, in four linked panels, or its own choice. Defaults to AUTO -- a scene nobody has expressed a preference for should not claim one",
     )
     background_color = models.JSONField(
         null=True,
