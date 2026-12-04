@@ -161,8 +161,7 @@ async def test_a_move_onto_a_taken_name_moves_nothing(
         other=str(target.pk),
     )
     assert refused is not None and "already in 'Target'" in refused
-    await free.arefresh_from_db()
-    assert free.parent_id is None
+    assert await Folder.objects.filter(pk=free.pk, parent__isnull=True).aexists()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -201,5 +200,4 @@ async def test_releasing_to_a_taken_top_level_name_is_refused(
         authenticated_context, RELEASE, selfs=[str(nested.pk)], other=str(holder.pk)
     )
     assert refused is not None and "already at the top level" in refused
-    await nested.arefresh_from_db()
-    assert nested.parent_id == holder.pk
+    assert await Folder.objects.filter(pk=nested.pk, parent=holder).aexists()

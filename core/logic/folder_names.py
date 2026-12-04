@@ -14,6 +14,8 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 
 from django.db import IntegrityError
+from django.db.models import QuerySet
+from kante.context import Organization
 
 from core import models
 
@@ -35,15 +37,15 @@ def taken_message(name: str, parent: "models.Folder | None") -> str:
 
 
 def siblings_named(
-    organization_id: int,
+    organization: Organization,
     parent: "models.Folder | None",
     name: str,
-) -> "models.QuerySet[models.Folder]":
+) -> "QuerySet[models.Folder]":
     """The folders the rule compares a folder called ``name`` under ``parent`` with."""
     if parent is not None:
         return models.Folder.objects.filter(parent=parent, name=name)
     return models.Folder.objects.filter(
-        organization_id=organization_id,
+        organization=organization,
         parent__isnull=True,
         is_default=False,
         name=name,
@@ -51,7 +53,7 @@ def siblings_named(
 
 
 def assert_name_free(
-    organization_id: int,
+    organization: Organization,
     parent: "models.Folder | None",
     name: str,
     *,
@@ -64,7 +66,7 @@ def assert_name_free(
     """
     if folder is not None and folder.is_default and parent is None:
         return
-    siblings = siblings_named(organization_id, parent, name)
+    siblings = siblings_named(organization, parent, name)
     if folder is not None:
         siblings = siblings.exclude(pk=folder.pk)
     if siblings.exists():

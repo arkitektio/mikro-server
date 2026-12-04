@@ -123,7 +123,7 @@ def create_folder(
     assert info.context.request.user, "User not authenticated"
     ctx = CreationContext.from_info(info)
     parent = _scoped_parent(info, parsed.parent)
-    folder_names.assert_name_free(ctx.organization.pk, parent, parsed.name)
+    folder_names.assert_name_free(ctx.organization, parent, parsed.name)
     with folder_names.refusing_taken_names(parsed.name, parent), transaction.atomic():
         view = models.Folder.objects.create(
             name=parsed.name,
@@ -151,7 +151,7 @@ def ensure_folder(
     ctx = CreationContext.from_info(info)
     parent = _scoped_parent(info, parsed.parent)
     existing = folder_names.siblings_named(
-        ctx.organization.pk, parent, parsed.name
+        ctx.organization, parent, parsed.name
     ).first()
     if existing is not None:
         return cast(types.Folder, existing)
@@ -168,9 +168,7 @@ def ensure_folder(
     except IntegrityError as error:
         if not folder_names.is_name_conflict(error):
             raise
-        view = folder_names.siblings_named(
-            ctx.organization.pk, parent, parsed.name
-        ).get()
+        view = folder_names.siblings_named(ctx.organization, parent, parsed.name).get()
     return cast(types.Folder, view)
 
 
@@ -193,7 +191,7 @@ def update_folder(
     if parsed.parent:
         view.parent = _scoped_parent(info, parsed.parent)
     folder_names.assert_name_free(
-        view.organization_id, view.parent, view.name, folder=view
+        info.context.request.organization, view.parent, view.name, folder=view
     )
     with (
         folder_names.refusing_taken_names(view.name, view.parent),
@@ -217,7 +215,10 @@ def revert_folder(
     instance = historic.instance
     # The old name may have been taken since: say so rather than fail on the constraint.
     folder_names.assert_name_free(
-        instance.organization_id, instance.parent, instance.name, folder=instance
+        info.context.request.organization,
+        instance.parent,
+        instance.name,
+        folder=instance,
     )
     with (
         folder_names.refusing_taken_names(instance.name, instance.parent),
@@ -244,7 +245,7 @@ def put_folders_in_folder(
     folder_names.assert_distinct_names(folders, parent)
     for folder in folders:
         folder_names.assert_name_free(
-            folder.organization_id, parent, folder.name, folder=folder
+            info.context.request.organization, parent, folder.name, folder=folder
         )
     with transaction.atomic():
         for folder in folders:
@@ -266,14 +267,14 @@ def release_folders_from_folder(
     folder_names.assert_distinct_names(movers, None)
     for folder in movers:
         folder_names.assert_name_free(
-            folder.organization_id, None, folder.name, folder=folder
+            info.context.request.organization, None, folder.name, folder=folder
         )
     with transaction.atomic():
         for folder in folders:
             with folder_names.refusing_taken_names(folder.name, None):
                 folder.parent = None
                 folder.save()
-    return folders[-1]
+    return cast(types.Folder, folders[-1])
 
 
 def _make_put_in_folder(model: type[Model]) -> Callable:
