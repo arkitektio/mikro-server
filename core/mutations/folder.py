@@ -3,6 +3,7 @@ from typing import cast
 
 import kante
 import strawberry
+from django.db import IntegrityError, transaction
 from django.db.models import Model
 from kante.types import Info
 from pydantic import BaseModel, Field
@@ -10,6 +11,7 @@ from pydantic import BaseModel, Field
 from core import inputs, models, types
 from core.creation import CreationContext
 from core.logic import folder as folder_logic
+from core.logic import folder_names
 from core.mutations._generic import make_delete, make_pin, self_owner
 from core.scoping import get_for_org
 
@@ -120,14 +122,17 @@ def create_folder(
     parsed = input.to_pydantic()
     assert info.context.request.user, "User not authenticated"
     ctx = CreationContext.from_info(info)
-    view = models.Folder.objects.create(
-        name=parsed.name,
-        parent=_scoped_parent(info, parsed.parent),
-        creator=ctx.user,
-        organization=ctx.organization,
-        membership=ctx.membership,
-        **ctx.provenance_kwargs(),
-    )
+    parent = _scoped_parent(info, parsed.parent)
+    folder_names.assert_name_free(ctx.organization.pk, parent, parsed.name)
+    with folder_names.refusing_taken_names(parsed.name, parent), transaction.atomic():
+        view = models.Folder.objects.create(
+            name=parsed.name,
+            parent=parent,
+            creator=ctx.user,
+            organization=ctx.organization,
+            membership=ctx.membership,
+            **ctx.provenance_kwargs(),
+        )
     return cast(types.Folder, view)
 
 
@@ -135,16 +140,37 @@ def ensure_folder(
     info: Info,
     input: CreateFolderInput,
 ) -> types.Folder:
+    """The folder called ``name`` under ``parent``, made if there is none.
+
+    Looked up by place and name alone, whoever made it: names are unique among siblings
+    (`core.logic.folder_names`), so a colleague's folder of that name IS the folder there,
+    and making a second one would only be refused. A concurrent ensure that wins the race
+    is read back, not reported.
+    """
     parsed = input.to_pydantic()
     ctx = CreationContext.from_info(info)
-    view, _ = models.Folder.objects.get_or_create(
-        name=parsed.name,
-        parent=_scoped_parent(info, parsed.parent),
-        creator=ctx.user,
-        organization=ctx.organization,
-        membership=ctx.membership,
-        defaults=ctx.provenance_kwargs(),
-    )
+    parent = _scoped_parent(info, parsed.parent)
+    existing = folder_names.siblings_named(
+        ctx.organization.pk, parent, parsed.name
+    ).first()
+    if existing is not None:
+        return cast(types.Folder, existing)
+    try:
+        with transaction.atomic():
+            view = models.Folder.objects.create(
+                name=parsed.name,
+                parent=parent,
+                creator=ctx.user,
+                organization=ctx.organization,
+                membership=ctx.membership,
+                **ctx.provenance_kwargs(),
+            )
+    except IntegrityError as error:
+        if not folder_names.is_name_conflict(error):
+            raise
+        view = folder_names.siblings_named(
+            ctx.organization.pk, parent, parsed.name
+        ).get()
     return cast(types.Folder, view)
 
 
@@ -166,7 +192,14 @@ def update_folder(
     # "unnest" would silently move every folder a client merely renames.
     if parsed.parent:
         view.parent = _scoped_parent(info, parsed.parent)
-    view.save()
+    folder_names.assert_name_free(
+        view.organization_id, view.parent, view.name, folder=view
+    )
+    with (
+        folder_names.refusing_taken_names(view.name, view.parent),
+        transaction.atomic(),
+    ):
+        view.save()
     return view
 
 
@@ -181,8 +214,17 @@ def revert_folder(
         id=parsed.id,
     )
     historic = folder.history.get(history_id=parsed.history_id)
-    historic.instance.save()
-    return historic.instance
+    instance = historic.instance
+    # The old name may have been taken since: say so rather than fail on the constraint.
+    folder_names.assert_name_free(
+        instance.organization_id, instance.parent, instance.name, folder=instance
+    )
+    with (
+        folder_names.refusing_taken_names(instance.name, instance.parent),
+        transaction.atomic(),
+    ):
+        instance.save()
+    return instance
 
 
 def put_folders_in_folder(
@@ -196,14 +238,19 @@ def put_folders_in_folder(
         id=parsed.other,
     )
 
-    for i in parsed.selfs:
-        folder = get_for_org(
-            models.Folder,
-            info,
-            id=i,
+    folders = [get_for_org(models.Folder, info, id=i) for i in parsed.selfs]
+    # Every name checked before anything moves: a refusal must not leave half the
+    # selection already moved.
+    folder_names.assert_distinct_names(folders, parent)
+    for folder in folders:
+        folder_names.assert_name_free(
+            folder.organization_id, parent, folder.name, folder=folder
         )
-        folder.parent = parent
-        folder.save()
+    with transaction.atomic():
+        for folder in folders:
+            with folder_names.refusing_taken_names(folder.name, parent):
+                folder.parent = parent
+                folder.save()
 
     return parent
 
@@ -213,15 +260,20 @@ def release_folders_from_folder(
     input: inputs.DesociateInput,
 ) -> types.Folder:
     parsed = input.to_pydantic()
-    for i in parsed.selfs:
-        folder = get_for_org(
-            models.Folder,
-            info,
-            id=i,
+    folders = [get_for_org(models.Folder, info, id=i) for i in parsed.selfs]
+    # To the top level, where names are unique per organization: checked before any moves.
+    movers = [folder for folder in folders if not folder.is_default]
+    folder_names.assert_distinct_names(movers, None)
+    for folder in movers:
+        folder_names.assert_name_free(
+            folder.organization_id, None, folder.name, folder=folder
         )
-        folder.parent = None
-        folder.save()
-    return folder
+    with transaction.atomic():
+        for folder in folders:
+            with folder_names.refusing_taken_names(folder.name, None):
+                folder.parent = None
+                folder.save()
+    return folders[-1]
 
 
 def _make_put_in_folder(model: type[Model]) -> Callable:

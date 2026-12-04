@@ -109,9 +109,19 @@ class Folder(EmbeddedDescriptionMixin, MadeWith):
                 name="unique_default_per_creator",
                 condition=models.Q(is_default=True),
             ),
+            # A name is unique among its siblings, as in a file system. NULL parents
+            # are distinct to Postgres, so the top level needs the second rule: unique
+            # per organization, the space the top-level folder list shows. Default
+            # folders are left out of it -- every member has one, all called "Default".
+            # Both are said in a sentence first (`core.logic.folder_names`).
             models.UniqueConstraint(
                 fields=["parent", "name"],
                 name="only_one_folder_per_parent_and_name",
+            ),
+            models.UniqueConstraint(
+                fields=["organization", "name"],
+                condition=models.Q(parent__isnull=True, is_default=False),
+                name="only_one_top_level_folder_per_organization_and_name",
             ),
         ]
 
