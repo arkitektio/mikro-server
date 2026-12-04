@@ -330,3 +330,20 @@ class Folder(OrgScoped):
         # Was `cast(models.Image, self)` before the split -- a copy-paste that happened to
         # work because the cast is a no-op at runtime.
         return cast(models.Folder, self).tags.slugs()
+
+    @kante.django_field(
+        description="The folders this one sits in, outermost first and its own parent last: the path a file browser shows above it. Empty for a root folder"
+    )
+    def ancestors(self) -> list["Folder"]:
+        # A walk up `parent`, one row per level: folders are filing, so a chain is a
+        # handful deep. The cap and the seen-set keep a corrupted cycle from hanging the
+        # request -- `parent` is a plain FK, nothing in the schema forbids one.
+        chain: list[models.Folder] = []
+        seen = {self.pk}
+        current = cast(models.Folder, self).parent
+        while current is not None and current.pk not in seen and len(chain) < 64:
+            seen.add(current.pk)
+            chain.append(current)
+            current = current.parent
+        chain.reverse()
+        return cast(list["Folder"], chain)

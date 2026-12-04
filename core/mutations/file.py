@@ -110,6 +110,34 @@ class DeleteFileInput:
     )
 
 
+class UpdateFileInputModel(BaseModel):
+    id: str = Field(description="The ID of the file to rename")
+    name: str = Field(description="The new name")
+
+
+@kante.pydantic_input(
+    UpdateFileInputModel,
+    description="Input for renaming a file. The name is the whole of what is editable: the bytes are the store's, and a different file is a new upload",
+)
+class UpdateFileInput:
+    """Input for renaming a file"""
+
+    id: strawberry.ID = strawberry.field(description="The ID of the file to rename")
+    name: str = strawberry.field(description="The new name")
+
+
+def update_file(info: Info, input: UpdateFileInput) -> types.File:
+    """Rename a file. Only its record changes: the stored object keeps its key."""
+    parsed = input.to_pydantic()
+    name = parsed.name.strip()
+    if not name:
+        raise ValueError("A file needs a name")
+    file = get_for_org(models.File, info, id=parsed.id)
+    file.name = name
+    file.save()
+    return strawberry.cast(types.File, file)
+
+
 delete_file = make_delete(
     models.File, DeleteFileInput, owner=self_owner, lineage_kind="file"
 )

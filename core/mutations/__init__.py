@@ -30,6 +30,7 @@ from .deletion import delete_derived
 from .file import (
     delete_file,
     from_file_like,
+    update_file,
 )
 from .file_link import link_file, unlink_file
 from .fixture import create_fixture, delete_fixture

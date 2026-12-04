@@ -1414,6 +1414,10 @@ class Mutation:
         resolver=mutations.delete_file,
         description="Delete an existing file",
     )
+    update_file = mutation(
+        resolver=mutations.update_file,
+        description="Rename a file. Only the record changes: the stored bytes keep their key",
+    )
 
     # Folder
     create_folder = mutation(
