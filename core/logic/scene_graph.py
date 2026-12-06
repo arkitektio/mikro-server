@@ -25,10 +25,12 @@ from kante.types import Info
 
 from core import enums, models
 from core.logic import graph as graph_logic
-from core.logic import graph_cache, placement
+from core.logic import graph_cache, layer_preview, placement
 
 #: Where a `SceneGraph` memo lives on the request context, keyed by scene pk.
 _LOADER_KEY = "scene_graphs"
+#: Where the graphs of previewed scenes live on it, keyed by the unsaved instance.
+_PREVIEW_LOADER_KEY = "preview_scene_graphs"
 
 
 class SceneGraph(placement.PlacementGraph):
@@ -57,9 +59,17 @@ class SceneGraph(placement.PlacementGraph):
         # The layers, with every relation the placement logic walks in Python. The
         # optimizer cannot infer these: it prefetches what the *selection set* names, and
         # a client asking only for `pathToWorld` never names `lens`.
-        self.layers = list(
-            scene.layers.select_related(*LAYER_PLACEMENT_RELATIONS).prefetch_related(
-                *LAYER_SOURCE_AXIS_PREFETCH
+        #
+        # A previewed scene (``previewScene``) has no rows: its layers are the unsaved ones
+        # it carries, and they are its layers in every sense a saved scene's are.
+        unsaved = layer_preview.preview_layers_of(scene)
+        self.layers = (
+            unsaved
+            if unsaved is not None
+            else list(
+                models.Layer.objects.filter(scene=scene)
+                .select_related(*LAYER_PLACEMENT_RELATIONS)
+                .prefetch_related(*LAYER_SOURCE_AXIS_PREFETCH)
             )
         )
 
@@ -246,6 +256,14 @@ def for_request(info: "Info", scene: "models.Scene") -> SceneGraph:
         return SceneGraph(scene)
 
     graphs = loaders.setdefault(_LOADER_KEY, {})
+    if layer_preview.preview_layers_of(scene) is not None:
+        # A previewed scene is this request's alone, and its key names no row: it is never
+        # kept across requests, and it is told from another preview in the same request by
+        # the instance its layers all hold, not by the key every preview shares.
+        previews = loaders.setdefault(_PREVIEW_LOADER_KEY, {})
+        if id(scene) not in previews:
+            previews[id(scene)] = SceneGraph(scene, loaders=loaders)
+        return previews[id(scene)]
     if scene.pk not in graphs:
         graphs[scene.pk] = graph_cache.shared(
             info,

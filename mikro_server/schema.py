@@ -221,6 +221,17 @@ class Query:
             "keep it by sending the same input to the create. What a viewer draws while it stages a layer it has not decided to keep"
         ),
     )
+    preview_scene: types.Scene = field(
+        resolver=queries.preview_scene,
+        description=(
+            "The scene `createSceneFromCoordinateSystem` would make, built and not saved: the layers its policy would materialize from what lives in or is registered into the "
+            "coordinate system, each resolving as it would on the saved scene -- its render columns, and its `asAffine` and `pathToWorld` into that coordinate system. Refused for "
+            "exactly the reasons the create would refuse it. The scene's and the layers' ids are negative and name no rows, so `layers` takes no filters, ordering or pagination "
+            "here; keep it by sending the same input to `createSceneFromCoordinateSystem`. No scene, layer or edge is written, and `defaultFor` nominates nothing. The lenses the "
+            "layers draw through are real: a lens is one row per selection, shared by every scene, so a channel's lens is found or made as the create would. What a viewer draws "
+            "of a space that is in no scene yet -- one side of a registration it has not decided to keep"
+        ),
+    )
 
     collaborations: list[collaboration_types.Collaboration] = field(
         resolver=collaboration_api.collaborations,

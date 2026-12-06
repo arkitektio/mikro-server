@@ -39,6 +39,7 @@ from core.logic import coords as coords_logic
 from core.logic import file_link as file_link_logic
 from core.logic import graph as graph_logic
 from core.logic import lens_names as lens_names_logic
+from core.logic.layer_preview import persist_layer, persist_scene
 from core.render.layer import label as label_models
 
 #: Distinguishable single-hue colormaps for "one source per channel", cycled. Green and
@@ -120,7 +121,7 @@ def create_scene(
             raise ValueError(
                 f"World '{world.name}' has no navigable (time/space) axes, so nothing could be placed in a scene over it."
             )
-        return models.Scene.objects.create(
+        return persist_scene(
             name=name,
             world=world,
             organization=ctx.organization,
@@ -287,7 +288,7 @@ def _bootstrap_image_layers(
         _assert_rgb_capacity(render, size)
         red, green, blue = rgb["rgb"]
         return [
-            models.Layer.objects.create(
+            persist_layer(
                 kind=enums.LayerKind.RGB,
                 lens=lens,
                 scene=scene,
@@ -316,7 +317,7 @@ def _bootstrap_image_layers(
 
     if resolved_kind == enums.BootstrapLayerKind.LABEL:
         return [
-            models.Layer.objects.create(
+            persist_layer(
                 kind=enums.LayerKind.LABEL,
                 lens=channel_lens(kept[0] if kept else None),
                 scene=scene,
@@ -333,7 +334,7 @@ def _bootstrap_image_layers(
                 f"(axes: {[f'{spec.name} ({spec.type})' for spec in dataset.axis_specs]})"
             )
         return [
-            models.Layer.objects.create(
+            persist_layer(
                 kind=enums.LayerKind.VECTOR,
                 lens=lens,
                 scene=scene,
@@ -356,7 +357,7 @@ def _bootstrap_image_layers(
             sorted(kept[local] for local in components.values()),
         )
         return [
-            models.Layer.objects.create(
+            persist_layer(
                 kind=enums.LayerKind.RGB,
                 lens=lens,
                 scene=scene,
@@ -387,7 +388,7 @@ def _bootstrap_image_layers(
             },
         )
         layers.append(
-            models.Layer.objects.create(
+            persist_layer(
                 kind=enums.LayerKind.INTENSITY,
                 lens=drawn,
                 scene=scene,
@@ -658,7 +659,7 @@ def _materialize_layers(
         if not _gate_placement(source, scene, policy):
             return []
         return [
-            models.Layer.objects.create(
+            persist_layer(
                 kind=enums.LayerKind.MESH,
                 scene=scene,
                 lens=lens or coordinate_system_logic.whole_lens(mesh),
@@ -678,7 +679,7 @@ def _materialize_layers(
         if not _gate_placement(source, scene, policy):
             return []
         return [
-            models.Layer.objects.create(
+            persist_layer(
                 kind=enums.LayerKind.NETWORK,
                 scene=scene,
                 lens=lens or coordinate_system_logic.whole_lens(network),
@@ -731,7 +732,7 @@ def _materialize_layers(
         if not _gate_placement(source, scene, policy):
             return []
         return [
-            models.Layer.objects.create(
+            persist_layer(
                 kind=enums.LayerKind.ANNOTATION,
                 scene=scene,
                 lens=lens or coordinate_system_logic.whole_lens(annotations),
@@ -768,7 +769,7 @@ def _materialize_table_layer(
         return None
 
     is_track = enums.TableDatasetSpec.TRACKED in spec
-    return models.Layer.objects.create(
+    return persist_layer(
         kind=enums.LayerKind.TRACK if is_track else enums.LayerKind.POINT,
         scene=scene,
         lens=lens or coordinate_system_logic.whole_lens(table_dataset),
@@ -1369,7 +1370,7 @@ def _create_inherited_layer(
             for name, value in plan.fields.items()
             if name not in ("clim_min", "clim_max", "white_balance")
         }
-        return models.Layer.objects.create(
+        return persist_layer(
             kind=enums.LayerKind.RGB,
             lens=channel_lens(None),
             scene=scene,
@@ -1398,7 +1399,7 @@ def _create_inherited_layer(
             "clim_max": look["clim_max"],
             "gamma": look["gamma"] if look["gamma"] is not None else 1.0,
         }
-    return models.Layer.objects.create(
+    return persist_layer(
         kind=plan.kind,
         lens=lens,
         scene=scene,
