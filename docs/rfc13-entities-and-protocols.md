@@ -145,7 +145,8 @@ its sources by ordinary derivation edges.
 ### `Protocol`
 
 - `name`, `description`, `roles` (list of `{key, direction: IN|OUT, kinds: [EntityKind key], categories, min, max}`;
-  `categories: [REAGENT]` admits any reagent),
+  `categories: [REAGENT]` admits any reagent; every protocol also takes an implicit optional `reagent`
+  role, `roles` lists it as `implicit`, so the reagents used are always recordable),
   `parameters` and `participant_parameters` (lists of `{key, type, unit}`, units as kanne quantities).
 - `document` (optional): the written steps, a rich-text document (Plate nodes); its text is stored as
   `description`, so search and plain clients read that.
@@ -193,6 +194,26 @@ Events (`protocolEvents(filters: {project})`) cover its entities, their parts, a
 are part of; mentions and `Project.scalars` cover its entities and their parts. Deleting a project
 keeps its entities.
 
+## Channel labelling
+
+"c1 shows MAP2" is computed, never stored. Each fact has one home:
+
+- **Reagent kind** (`EntityKind`): `targets`, `host`, `fluorophore` (kind FKs) and `excitation_peak`/`emission_peak`. A kind with an emission peak is a fluorophore; a dye with peaks and `targets` (DAPI → DNA) is its own fluorophore.
+- **Staining event**: which reagents touched the sample.
+- **MEASURES**: which entity the data is about.
+- **Channel**: what it detected, as `OptikitState.channel` (excitation, emission, detection band) on its `{c: i}` anchor, or `ChannelLabel`.
+
+`channelLabelling(dataset:)` reads them per `c` index:
+
+1. Candidates: current events (no retractions) on the measured entities and their ancestors, started before acquisition. Unknown time counts every event, and says so. The sample's own kinds count too (a reporter line).
+2. A secondary (`targets` = a primary's `host`) passes on that primary's target. A secondary with no primary yields nothing.
+3. Channel → fluorophore: an asserted `DETECTS`; else the name (sample's fluorophores, then any in the org); else the spectrum, 25 nm tolerance, kept only if the pairing is one-to-one. Otherwise the candidates are listed for a `DETECTS`.
+4. Shows = the targets of the pairs carrying that fluorophore.
+
+`LABELS` is the fallback where nothing derives. When the records derive something else, a conflict is reported, never resolved. `DETECTS` takes only a kind with an emission peak, so a conjugate cannot be "detected".
+
+Bleed-through and unmixing are analysis apps writing derived datasets; no photophysics here. Not yet: lineage reach (a derived dataset reads nothing), MetaMorph/OME spectra.
+
 ## Queries
 
 `part_of` is walked with recursive CTEs, capped at depth 16. The trees are shallow: animal → region → slice → cell.
@@ -227,16 +248,19 @@ New documents and a regen. The new structures are `@mikro/entity`, `@mikro/entit
 ```python
 mouse = Entity.get_or_create(kind="Animal", reference="mgi:animal/4411", name="Mouse 7")
 inject.record(at=t, subject=mouse, reagent=(lot, {"volume": "1 µl"}))
-slices = slicing.record(at=t2, subject=mouse, outputs=[("Slice", f"S{i}") for i in range(4)])
+slices = slicing.record(
+    at=t2, subject=mouse, outputs=[("Slice", f"S{i}") for i in range(4)]
+)
 
-dataset.measures(slices[2])                    # {} anchor
-dataset.labels({"c": 1}, "MAP2")               # a channel shows a kind
+dataset.measures(slices[2])  # {} anchor
+dataset.labels({"c": 1}, "MAP2")  # a channel shows a kind
 seg.mention(instances={37: cell12, 38: cell13})
 semantic.mention(classes={1: "Soma", 2: "Nucleus"})
-roi.marks(cell12); roi.classifies("Dendrite")
+roi.marks(cell12)
+roi.classifies("Dendrite")
 
 create_scalar("ais_suite/ais_length", 31.2, "µm", derived_from=roi)
-create_scalar("lab/weight", 24.1, "g", about=mouse)   # the scalar MEASURES mouse
+create_scalar("lab/weight", 24.1, "g", about=mouse)  # the scalar MEASURES mouse
 cells = Entity.list(kind="Cell", underwent=inject, part_of=mouse)
 ```
 
@@ -262,3 +286,20 @@ record scalars derived from the drawn path. Not built yet: the helpers above, an
 3. **Reagents and lots:** entities of a kind (built), or a separate model with stock and expiry?
 4. **`is_a` between kinds** (PyramidalCell is_a Neuron): flat for now; a nullable `EntityKind.parent`
    can come later without breaking anything.
+
+## Project design: layout, groups, blinding
+
+- **Layout** (`Project.layout`): slots `{key, label, kinds, categories, min, max, include?}`. An entity goes in the
+  one slot admitting it (slots never overlap); `addToProject` refuses one no slot takes, or a full slot. `include`
+  is an event rule: whom it picks joins without being added, worked out on every read (`projectEntityIds`).
+- **Event rule**: `{protocol, role?, where?: [{parameter, equals}], with?: {kind|entity}, after?, before?}` over
+  current events; `where` matches the event's or the participant's values, `with` another participant (a lot).
+- **Groups** (`Project.groups`): `{key, label, rule, slot?}`. A slot's members fall in a group when a matching event
+  involved them or what they are part of; `allocation` flags UNASSIGNED and CONFLICT. Nothing is stored.
+- **Blinding** (`ProjectBlinding`, by lok sub, owner only, every lifting recorded). A blind user sees members and
+  their parts by code (`S-07`, `S-07.1`; shuffled once, `Project.codes`) unless `codeNames` is off, and no groups.
+  `blindTo` names what else they miss, per protocol: USED (default) shows its events without parameters and
+  without reagent participants (or other listed `roles`); ALL hides its events. Data and measurements stay visible.
+- `designProject` makes or changes all of it in one transaction; `previewProjectDesign` runs it and rolls back.
+  Only the owner changes layout and groups; a design names existing kinds only; a blind user can neither
+  redesign the project nor write a rule on a protocol its groups are decided by. Not blinded: ordering by name.

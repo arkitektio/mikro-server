@@ -3,6 +3,7 @@ from typing import cast
 
 import kante
 import strawberry
+from django.db.models import QuerySet
 from kante.types import Info
 from strawberry import auto
 from strawberry.scalars import JSON
@@ -11,7 +12,9 @@ from core import types as core_types
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Client, Task, User
 from core.types.lineage import MeasuredNode
-from entity import enums, filters, logic, models, order
+from entity import blinding, design, enums, filters, labelling, logic, models, order
+from kanne_server import scalars as kanne_scalars
+from optikit.types import ChannelSpectrum
 
 
 @kante.django_type(
@@ -33,6 +36,21 @@ class EntityKind(OrgScoped):
         only=["stored_descriptors"],
         description=DESCRIPTORS_DESCRIPTION,
     )
+    targets: "EntityKind | None" = kante.django_field(
+        description="What it binds: MAP2 for a primary, the host species for a secondary"
+    )
+    host: "EntityKind | None" = kante.django_field(
+        description="The species an antibody was raised in"
+    )
+    fluorophore: "EntityKind | None" = kante.django_field(
+        description="The fluorophore it carries"
+    )
+    excitation_peak: kanne_scalars.Length | None = kante.django_field(
+        description="Its excitation peak"
+    )
+    emission_peak: kanne_scalars.Length | None = kante.django_field(
+        description="Its emission peak: set, the kind is a fluorophore"
+    )
 
     @kante.django_field(
         description="Its class mentions: channels showing it, shapes and mask labels classified as one"
@@ -53,9 +71,34 @@ class EntityKind(OrgScoped):
 )
 class Entity(OrgScoped):
     id: auto
-    name: str
-    description: str | None
-    reference: str | None
+
+    @kante.django_field(
+        only=["name"],
+        description="Its name; its code (S-07) for a user blind to a project it is in",
+    )
+    def name(self, info: Info) -> str:
+        entity = cast(models.Entity, self)
+        code = blinding.view_of(info).codes.get(entity.pk)
+        return code if code is not None else entity.name
+
+    @kante.django_field(only=["description"], description="Withheld while blind")
+    def description(self, info: Info) -> str | None:
+        entity = cast(models.Entity, self)
+        coded = entity.pk in blinding.view_of(info).codes
+        return None if coded else entity.description
+
+    @kante.django_field(only=["reference"], description="Withheld while blind")
+    def reference(self, info: Info) -> str | None:
+        entity = cast(models.Entity, self)
+        coded = entity.pk in blinding.view_of(info).codes
+        return None if coded else entity.reference
+
+    @kante.django_field(
+        description="Whether you see it by code: you are blind to a project it is in"
+    )
+    def blinded(self, info: Info) -> bool:
+        return cast(models.Entity, self).pk in blinding.view_of(info).codes
+
     created_at: datetime.datetime
     kind: EntityKind
     part_of: "Entity | None" = kante.django_field(
@@ -94,7 +137,15 @@ class Entity(OrgScoped):
     )
     def history(self, info: Info, inherited: bool = True) -> list["Participant"]:
         entity = cast(models.Entity, self)
-        return cast("list[Participant]", logic.history(entity, inherited=inherited))
+        view = blinding.view_of(info)
+        return cast(
+            "list[Participant]",
+            [
+                p
+                for p in logic.history(entity, inherited=inherited)
+                if view.shows(p.event_id, p.role)  # pyright: ignore[reportAttributeAccessIssue]
+            ],
+        )
 
     @kante.django_field(
         description="Its measurements in time order, current records only; `inherited` adds those of what it is part of, `parts` those of what it is made of"
@@ -242,6 +293,10 @@ class ProtocolRole:
     categories: list[enums.KindCategory]
     min: int
     max: int | None
+    implicit: bool = strawberry.field(
+        default=False,
+        description="Every protocol has it without declaring it: `reagent`, the reagents used",
+    )
 
 
 @strawberry.type(description="A parameter a protocol's events (or participants) carry")
@@ -261,6 +316,7 @@ def _parameters(specs: list[dict]) -> list[ProtocolParameter]:
 
 
 def _roles(specs: list[dict]) -> list[ProtocolRole]:
+    """The declared roles, then the implicit `reagent` unless one is declared."""
     return [
         ProtocolRole(
             key=r["key"],
@@ -269,8 +325,9 @@ def _roles(specs: list[dict]) -> list[ProtocolRole]:
             categories=[enums.KindCategory(c) for c in r.get("categories") or []],
             min=r.get("min") or 0,
             max=r.get("max"),
+            implicit=r is logic.REAGENT_ROLE,
         )
-        for r in specs
+        for r in logic.roles_of(specs).values()
     ]
 
 
@@ -396,6 +453,12 @@ class ProtocolEvent(OrgScoped):
     id: auto
     protocol: Protocol
 
+    @classmethod
+    def get_queryset(cls, queryset: QuerySet, info: Info, **kwargs: object) -> QuerySet:
+        # Blind users never read the events that sorted the groups.
+        scoped = super().get_queryset(queryset, info, **kwargs)
+        return scoped.exclude(pk__in=blinding.view_of(info).hidden_events)
+
     @kante.django_field(
         description="The version of its protocol it followed, pinned when it was recorded"
     )
@@ -410,7 +473,22 @@ class ProtocolEvent(OrgScoped):
     created_at: datetime.datetime
     supersedes: "ProtocolEvent | None"
     superseded_by: list["ProtocolEvent"]
-    participants: list["Participant"]
+
+    @kante.django_field(
+        description="Who took part, in which role; reagents withheld from a user blind to what was used"
+    )
+    def participants(self, info: Info) -> list["Participant"]:
+        event = cast(models.ProtocolEvent, self)
+        view = blinding.view_of(info)
+        return cast(
+            "list[Participant]",
+            [
+                p
+                for p in event.participants.all()  # pyright: ignore[reportAttributeAccessIssue]
+                if view.shows(event.pk, p.role)
+            ],
+        )
+
     creator: User | None
     created_through: Task | None
     descriptors: JSON = kante.django_field(
@@ -420,10 +498,18 @@ class ProtocolEvent(OrgScoped):
     )
 
     @kante.django_field(
-        description="Its parameter values, keyed as the protocol declares them"
+        description="Its parameter values, keyed as the protocol declares them; empty for a user blind to what was used"
     )
     def parameters(self, info: Info) -> JSON:
-        return self.parameters
+        event = cast(models.ProtocolEvent, self)
+        withheld = event.pk in blinding.view_of(info).withheld
+        return cast(JSON, {} if withheld else event.parameters)
+
+    @kante.django_field(
+        description="Whether you see it without what was used: you are blind to its protocol in a project"
+    )
+    def withheld(self, info: Info) -> bool:
+        return cast(models.ProtocolEvent, self).pk in blinding.view_of(info).withheld
 
 
 @kante.django_type(models.Participant, description="An entity in a role of an event")
@@ -433,9 +519,143 @@ class Participant(OrgScoped):
     entity: Entity
     role: str
 
-    @kante.django_field(description="Its own parameter values (a reagent's volume)")
+    @classmethod
+    def get_queryset(cls, queryset: QuerySet, info: Info, **kwargs: object) -> QuerySet:
+        view = blinding.view_of(info)
+        scoped = super().get_queryset(queryset, info, **kwargs)
+        return scoped.exclude(event_id__in=view.hidden_events).exclude(
+            blinding.withheld_q(view)
+        )
+
+    @kante.django_field(
+        description="Its own parameter values (a reagent's volume); empty for a user blind to what was used"
+    )
     def parameters(self, info: Info) -> JSON:
-        return self.parameters
+        participant = cast(models.Participant, self)
+        withheld = participant.event_id in blinding.view_of(info).withheld  # pyright: ignore[reportAttributeAccessIssue]
+        return cast(JSON, {} if withheld else participant.parameters)
+
+
+@strawberry.type(
+    description="A parameter an event rule needs: this value, on the event or the participant"
+)
+class RuleCondition:
+    parameter: str
+    equals: JSON
+
+
+@strawberry.type(
+    description="Which events a rule picks: of a protocol, in a role, with a value, alongside a kind or an entity, in a time window"
+)
+class EventRule:
+    protocol: strawberry.ID
+    role: str | None
+    where: list[RuleCondition]
+    with_kind: str | None = strawberry.field(
+        description="Another participant of that event is of this kind (a reagent's)"
+    )
+    with_entity: strawberry.ID | None = strawberry.field(
+        description="Another participant of that event is this entity (a lot)"
+    )
+    after: datetime.datetime | None
+    before: datetime.datetime | None
+
+    @classmethod
+    def of(cls, rule: dict) -> "EventRule":
+        with_ = rule.get("with") or {}
+        return cls(
+            protocol=strawberry.ID(str(rule["protocol"])),
+            role=rule.get("role"),
+            where=[
+                RuleCondition(parameter=c["parameter"], equals=c["equals"])
+                for c in rule.get("where") or []
+            ],
+            with_kind=with_.get("kind"),
+            with_entity=strawberry.ID(str(with_["entity"]))
+            if with_.get("entity")
+            else None,
+            after=design._when(rule.get("after")),
+            before=design._when(rule.get("before")),
+        )
+
+
+@strawberry.type(
+    description="A slot of a project's layout: which kinds go in, how many, and whom a rule brings in"
+)
+class ProjectSlot:
+    key: str
+    label: str | None
+    kinds: list[str]
+    categories: list[enums.KindCategory]
+    min: int
+    max: int | None
+    include: EventRule | None = strawberry.field(
+        description="Who joins by rule, without being added"
+    )
+    members: list["Entity"] = strawberry.field(
+        description="Its members: added, then joined by rule"
+    )
+    included: list[strawberry.ID] = strawberry.field(
+        description="Which of them joined by rule"
+    )
+
+
+@strawberry.type(
+    description="An experimental group: the subjects a recorded event sorted into it"
+)
+class ProjectGroup:
+    key: str
+    label: str | None
+    slot: str | None = strawberry.field(
+        description="The slot whose members it sorts; the first if unset"
+    )
+    rule: EventRule
+    members: list["Entity"]
+
+
+@strawberry.type(description="One subject of the groups and the groups it fell in")
+class GroupAllocation:
+    entity: "Entity"
+    groups: list[str]
+    status: enums.AllocationStatus
+
+
+@strawberry.type(
+    description="A protocol blinded users are kept from: USED hides its values and reagents (and `roles`), ALL its events"
+)
+class BlindTo:
+    protocol: Protocol
+    hide: enums.BlindHide
+    roles: list[str]
+
+
+@strawberry.type(
+    description="One user kept blind to a project: since when, until when, by whom"
+)
+class ProjectBlinding:
+    id: strawberry.ID
+    sub: strawberry.ID = strawberry.field(description="The blinded user's lok sub")
+    blinded_at: datetime.datetime
+    blinded_by: User | None
+    unblinded_at: datetime.datetime | None
+    unblinded_by: User | None
+
+
+def _slot_type(slot: "design.Slot", entities: dict[int, models.Entity]) -> ProjectSlot:
+    spec = slot.spec
+    return ProjectSlot(
+        key=spec["key"],
+        label=spec.get("label"),
+        kinds=spec.get("kinds") or [],
+        categories=[enums.KindCategory(c) for c in spec.get("categories") or []],
+        min=spec.get("min") or 0,
+        max=spec.get("max"),
+        include=EventRule.of(spec["include"]) if spec.get("include") else None,
+        members=cast(
+            "list[Entity]", [entities[pk] for pk in slot.members if pk in entities]
+        ),
+        included=[strawberry.ID(str(pk)) for pk in sorted(slot.included)],
+    )
 
 
 @kante.django_type(
@@ -468,6 +688,122 @@ class Project(OrgScoped):
         only=["stored_descriptors"],
         description=DESCRIPTORS_DESCRIPTION,
     )
+
+    @kante.django_field(
+        description="Its layout: the slots that decide what may be in it, with their members"
+    )
+    def layout(self, info: Info) -> list[ProjectSlot]:
+        project = cast(models.Project, self)
+        found = design.slots(project)
+        ids = {pk for slot in found for pk in slot.members}
+        entities = {e.pk: e for e in models.Entity.objects.filter(pk__in=ids)}
+        return [_slot_type(slot, entities) for slot in found]
+
+    @kante.django_field(
+        description="Its experimental groups, decided by recorded events; empty for a user blind to it"
+    )
+    def groups(self, info: Info) -> list[ProjectGroup]:
+        project = cast(models.Project, self)
+        if project.pk in blinding.view_of(info).projects:
+            return []
+        members = design.group_members(project)
+        ids = {pk for found in members.values() for pk in found}
+        entities = {e.pk: e for e in models.Entity.objects.filter(pk__in=ids)}
+        return [
+            ProjectGroup(
+                key=group["key"],
+                label=group.get("label"),
+                slot=group.get("slot"),
+                rule=EventRule.of(group["rule"]),
+                members=cast(
+                    "list[Entity]",
+                    [
+                        entities[pk]
+                        for pk in sorted(members[group["key"]])
+                        if pk in entities
+                    ],
+                ),
+            )
+            for group in project.groups or []
+        ]
+
+    @kante.django_field(
+        description="Every subject of the groups: ASSIGNED to one, UNASSIGNED, or in CONFLICT between several; empty for a user blind to it"
+    )
+    def allocation(self, info: Info) -> list[GroupAllocation]:
+        project = cast(models.Project, self)
+        if project.pk in blinding.view_of(info).projects or not project.groups:
+            return []
+        found = design.allocation(project)
+        entities = {
+            e.pk: e
+            for e in models.Entity.objects.filter(pk__in=[a.entity for a in found])
+        }
+        return [
+            GroupAllocation(
+                entity=cast("Entity", entities[a.entity]),
+                groups=a.groups,
+                status=enums.AllocationStatus.ASSIGNED
+                if len(a.groups) == 1
+                else enums.AllocationStatus.UNASSIGNED
+                if not a.groups
+                else enums.AllocationStatus.CONFLICT,
+            )
+            for a in found
+            if a.entity in entities
+        ]
+
+    @kante.django_field(
+        description="Whether you are blind to it: you see its members by code, and not its groups"
+    )
+    def blinded(self, info: Info) -> bool:
+        return cast(models.Project, self).pk in blinding.view_of(info).projects
+
+    @kante.django_field(description="What its blinded users are kept from")
+    def blind_to(self, info: Info) -> list[BlindTo]:
+        specs = cast(models.Project, self).blind_to or []
+        protocols = models.Protocol.objects.in_bulk([int(s["protocol"]) for s in specs])
+        return [
+            BlindTo(
+                protocol=cast(Protocol, protocols[int(s["protocol"])]),
+                hide=enums.BlindHide(s.get("hide", "USED")),
+                roles=s.get("roles") or [],
+            )
+            for s in specs
+            if int(s["protocol"]) in protocols
+        ]
+
+    code_names: bool = kante.django_field(
+        description="Whether its blinded users see its members by code"
+    )
+
+    @kante.django_field(
+        description="Whether you own it: only its owner blinds and unblinds"
+    )
+    def owned(self, info: Info) -> bool:
+        return blinding.is_owner(info, cast(models.Project, self))
+
+    @kante.django_field(
+        description="Who was kept blind to it, and when that was lifted; for its owner, else only your own"
+    )
+    def blindings(self, info: Info) -> list[ProjectBlinding]:
+        project = cast(models.Project, self)
+        rows = models.ProjectBlinding.objects.filter(project=project).select_related(
+            "blinded_by", "unblinded_by"
+        )
+        if not blinding.is_owner(info, project):
+            rows = rows.filter(sub=getattr(info.context.request.user, "sub", None))
+        return [
+            ProjectBlinding(
+                id=strawberry.ID(str(row.pk)),
+                sub=strawberry.ID(row.sub),
+                blinded_at=row.blinded_at,
+                blinded_by=cast("User | None", row.blinded_by),
+                unblinded_at=row.unblinded_at,
+                unblinded_by=cast("User | None", row.unblinded_by),
+            )
+            for row in rows
+        ]
 
     @kante.django_field(
         description="How many entities it covers: its members, and (`inherited`) their parts"
@@ -561,3 +897,65 @@ class MeasurementEvent(OrgScoped):
         chain = logic.measurement_chain(cast(models.MeasurementEvent, self))
         mentions = models.InstanceMention.objects.filter(event_id__in=chain)
         return cast(list[InstanceMention], list(mentions))
+
+
+# --- channel labelling (computed, never stored) ---------------------------------------------
+
+
+@strawberry.type(description="A fluorophore a channel detects, and how that is known")
+class DetectedFluorophore:
+    kind: EntityKind
+    source: enums.ChannelEvidence
+
+
+@strawberry.type(description="A kind a channel shows, and how that is known")
+class ShownKind:
+    kind: EntityKind
+    source: enums.ChannelEvidence
+    via: EntityKind | None = strawberry.field(
+        description="The fluorophore it shows through"
+    )
+    events: list[ProtocolEvent] = strawberry.field(
+        description="The events that put it there, oldest first"
+    )
+    asserted: bool = strawberry.field(
+        description="A stored LABELS says so too (redundant when DERIVED)"
+    )
+
+
+@strawberry.type(description="One channel: what it detects and what it shows")
+class ChannelReading:
+    index: int | None = strawberry.field(
+        description="Its index on the `c` axis; null for a dataset without one"
+    )
+    anchor: core_types.CoordinateAnchor | None = strawberry.field(
+        description="Its anchor, once anything was said about it"
+    )
+    name: str | None = strawberry.field(description="Its recorded label")
+    spectrum: ChannelSpectrum | None = strawberry.field(
+        description="What it excited and detected, as recorded"
+    )
+    fluorophores: list[DetectedFluorophore]
+    candidates: list[EntityKind] = strawberry.field(
+        description="Undecided: the fluorophores that could be it. Settle with a DETECTS mention"
+    )
+    shows: list[ShownKind]
+    conflict: str | None = strawberry.field(
+        description="A stored LABELS the records contradict"
+    )
+
+
+@strawberry.type(
+    description="What each channel of a dataset shows, computed from the records"
+)
+class ChannelLabelling:
+    channels: list[ChannelReading]
+    entities: list[Entity] = strawberry.field(description="What the dataset measures")
+    acquired_at: datetime.datetime | None = strawberry.field(
+        description="When it was acquired; null means unknown, so every event counted"
+    )
+
+
+def channel_labelling(info: Info, dataset: strawberry.ID) -> ChannelLabelling:
+    """What each channel of a dataset shows: its fluorophore, and the kinds the reagents carrying it bind."""
+    return cast(ChannelLabelling, labelling.channel_labelling(info, dataset))

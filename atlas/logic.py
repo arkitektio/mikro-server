@@ -16,6 +16,8 @@ from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import graph as graph_logic
 from core.mutations._generic import assert_can_delete, creator_owner
 from core.scoping import get_for_org
+from entity import logic as entity_logic
+from entity import models as entity_models
 
 #: Allen's tree is 13 deep.
 MAX_TREE_DEPTH = 32
@@ -83,11 +85,13 @@ def create_atlas(
     description: str | None = None,
     source: str | None = None,
     reference: str | None = None,
+    species: str | None = None,
 ) -> models.Atlas:
     """A new atlas with its structures, or the one already holding ``reference``."""
     ctx = CreationContext.from_info(info)
     space = get_for_org(core_models.CoordinateSystem, info, pk=frame)
     table = get_for_org(core_models.TableDataset, info, pk=structure_table)
+    kind = get_for_org(entity_models.EntityKind, info, pk=species) if species else None
 
     app = None
     if reference is not None:
@@ -114,6 +118,7 @@ def create_atlas(
                 structure_table=table,
                 reference=reference,
                 reference_app=app,
+                species=kind,
                 creator=ctx.user,
             )
             _write_structures(atlas, structures)
@@ -329,3 +334,48 @@ def claimed_dataset_ids(
             coordinate_system_id__in=systems
         ).values_list("pk", flat=True)
     )
+
+
+def atlases_for_entities(
+    organization_id: int, entity_ids: Iterable[int]
+) -> list[models.Atlas]:
+    """Atlases of the species of these entities or what they are part of; the most used by
+    the same subjects' data first (claims and edges into the frame), then by name."""
+    above = entity_logic.ancestor_ids(entity_ids)
+    if not above:
+        return []
+    found = entity_models.Entity.objects.filter(pk__in=above)
+    candidates = list(
+        models.Atlas.objects.filter(
+            organization_id=organization_id,
+            species_id__in=found.values_list("kind_id", flat=True),
+        ).select_related("structure_table")
+    )
+    if len(candidates) < 2:
+        return candidates
+    roots = found.filter(part_of__isnull=True).values_list("pk", flat=True)
+    family = entity_logic.descendant_ids(roots)
+    systems = set(
+        entity_models.InstanceMention.objects.filter(
+            verb="MEASURES", entity_id__in=family, anchor__dataset__isnull=False
+        ).values_list("anchor__dataset__coordinate_system_id", flat=True)
+    )
+    targets = {
+        a.pk: {a.frame_id, a.structure_table.coordinate_system_id} for a in candidates
+    }
+    outputs = list(
+        core_models.Transformation.objects.filter(
+            input_id__in=systems,
+            output_id__in=set().union(*targets.values()),
+        ).values_list("output_id", flat=True)
+    )
+    used = {pk: sum(o in ids for o in outputs) for pk, ids in targets.items()}
+    return sorted(candidates, key=lambda a: (-used[a.pk], a.name, a.version or ""))
+
+
+def atlases_for_dataset(dataset: core_models.ArrayDataset) -> list[models.Atlas]:
+    """Atlases for what the dataset measures (see :func:`atlases_for_entities`)."""
+    measured = entity_models.InstanceMention.objects.filter(
+        verb="MEASURES", anchor__dataset=dataset
+    ).values_list("entity_id", flat=True)
+    return atlases_for_entities(dataset.organization_id, measured)

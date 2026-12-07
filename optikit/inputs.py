@@ -163,6 +163,22 @@ class ScanStateInput:
 
 
 @pydantic.input(
+    models.ChannelSpectrumModel,
+    description="What one channel excited and detected, written on its `{c: i}` anchor",
+)
+class ChannelSpectrumInput:
+    excitation: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="The excitation line or centre, e.g. '488 nm'"
+    )
+    emission: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="The detected emission centre, e.g. '525 nm'"
+    )
+    detection: SpectrumInput | None = strawberry.field(
+        default=None, description="The detected band"
+    )
+
+
+@pydantic.input(
     OptikitStateInputModel,
     description="The recorded microscope state: which instrument (by ref, or inline to be stored by its content), how its elements were set, and the facts every microscope has",
 )
@@ -196,6 +212,9 @@ class OptikitStateInput:
     co2: float | None = strawberry.field(default=None, description="CO2 fraction, 0-1")
     scan: ScanStateInput | None = strawberry.field(
         default=None, description="How a point scanner swept"
+    )
+    channel: ChannelSpectrumInput | None = strawberry.field(
+        default=None, description="What this channel excited and detected"
     )
     devices: list[DeviceStateInput] = strawberry.field(
         default_factory=list, description="Other devices' named settings"

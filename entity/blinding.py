@@ -1,0 +1,189 @@
+"""Blinding: a user kept from a project's groups, and from what its `blind_to` protocols used.
+
+Worked out once per request (:func:`view_of`) and applied where entities and events are read:
+names become codes (`code_names`); a USED protocol's events show without parameters or reagents,
+an ALL protocol's not at all. Data and measurements stay visible: they are what is scored.
+"""
+
+import dataclasses
+import random
+
+from django.db.models import Q
+from django.utils import timezone
+from kante.types import Info
+
+from entity import models
+
+_CACHE = "_mikro_blinding_view"
+
+
+@dataclasses.dataclass(frozen=True)
+class View:
+    #: What the user sees each coded entity as (members and their parts, where the project codes names).
+    codes: dict[int, str]
+    #: Events kept from the user entirely (`hide: ALL`).
+    hidden_events: frozenset[int]
+    #: Events shown without what was used (`hide: USED`): event id → the roles withheld.
+    withheld: dict[int, frozenset[str]]
+    #: The projects the user is blind to.
+    projects: frozenset[int]
+    #: Protocols no rule of this user may name: those groups are decided by, and those blinded.
+    protocols: frozenset[str] = frozenset()
+
+    def shows(self, event: int, role: str) -> bool:
+        """Whether a participation is visible: its event is, and its role is not withheld."""
+        return event not in self.hidden_events and role not in self.withheld.get(
+            event, ()
+        )
+
+
+def withheld_q(view: View) -> Q:
+    """The participations a USED blinding withholds, as a filter to exclude."""
+    by_roles: dict[frozenset[str], list[int]] = {}
+    for event, roles in view.withheld.items():
+        by_roles.setdefault(roles, []).append(event)
+    q = Q(pk__in=[])
+    for roles, events in by_roles.items():
+        q |= Q(event_id__in=events, role__in=roles)
+    return q
+
+
+EMPTY = View(codes={}, hidden_events=frozenset(), withheld={}, projects=frozenset())
+
+#: Withheld under USED whatever the project says: the reagents used.
+USED_ROLES = frozenset({"reagent"})
+
+
+def assign_codes(project: models.Project, members: list[int]) -> dict[int, str]:
+    """Codes for the members, shuffled once; a later member gets the next number."""
+    codes: dict[str, str] = dict(project.codes or {})
+    missing = [pk for pk in members if str(pk) not in codes]
+    if missing:
+        random.SystemRandom().shuffle(missing)
+        start = len(codes) + 1
+        for offset, pk in enumerate(missing):
+            codes[str(pk)] = f"S-{start + offset:02d}"
+        models.Project.objects.filter(pk=project.pk).update(codes=codes)
+        project.codes = codes
+    return {pk: codes[str(pk)] for pk in members}
+
+
+def _with_parts(top: dict[int, str]) -> dict[int, str]:
+    """The members' codes, and their parts' as `S-07.2`, numbered in the order they were made."""
+    codes = dict(top)
+    frontier = list(top)
+    while frontier:
+        rows = models.Entity.objects.filter(part_of_id__in=frontier).order_by("pk")
+        frontier = []
+        counter: dict[int, int] = {}
+        for pk, parent in rows.values_list("pk", "part_of_id"):
+            if pk in codes:
+                continue
+            counter[parent] = counter.get(parent, 0) + 1
+            codes[pk] = f"{codes[parent]}.{counter[parent]}"
+            frontier.append(pk)
+    return codes
+
+
+def _compute(info: Info) -> View:
+    from entity import design
+
+    request = info.context.request
+    sub = getattr(request.user, "sub", None)
+    if not sub:
+        return EMPTY
+    blindings = models.ProjectBlinding.objects.filter(
+        organization_id=request.organization.id, sub=sub, unblinded_at__isnull=True
+    ).select_related("project")
+    codes: dict[int, str] = {}
+    protocols: set[str] = set()
+    projects: set[int] = set()
+    hidden: set[int] = set()
+    withheld: dict[int, frozenset[str]] = {}
+    for blinding in blindings:
+        project = blinding.project
+        projects.add(project.pk)
+        top = [pk for slot in design.slots(project) for pk in slot.members] or list(
+            project.entities.values_list("pk", flat=True)
+        )
+        subjects = _with_parts(assign_codes(project, top))
+        if project.code_names:
+            codes |= subjects
+        protocols |= {str(group["rule"]["protocol"]) for group in project.groups or []}
+        for spec in project.blind_to or []:
+            protocols.add(str(spec["protocol"]))
+            events = models.ProtocolEvent.objects.filter(
+                protocol_id=spec["protocol"], participants__entity_id__in=list(subjects)
+            ).values_list("pk", flat=True)
+            if spec.get("hide") == "ALL":
+                hidden.update(events)
+                continue
+            roles = USED_ROLES | set(spec.get("roles") or [])
+            for pk in events:
+                withheld[pk] = withheld.get(pk, frozenset()) | roles
+    if not projects:
+        return EMPTY
+    return View(
+        codes=codes,
+        hidden_events=frozenset(hidden),
+        withheld={pk: roles for pk, roles in withheld.items() if pk not in hidden},
+        projects=frozenset(projects),
+        protocols=frozenset(protocols),
+    )
+
+
+def view_of(info: Info) -> View:
+    """What the requesting user is blind to, worked out once per request."""
+    request = info.context.request
+    view = getattr(request, _CACHE, None)
+    if view is None:
+        view = _compute(info)
+        try:
+            setattr(request, _CACHE, view)
+        except AttributeError:
+            pass
+    return view
+
+
+def is_owner(info: Info, project: models.Project) -> bool:
+    return project.creator_id == info.context.request.user.id  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def blind(info: Info, project: models.Project, subs: list[str]) -> None:
+    """Keep these users from the project's groups; its owner sees everything, so cannot be blinded."""
+    from entity import design
+
+    if not is_owner(info, project):
+        raise ValueError("Only the project's owner blinds people to it")
+    own = getattr(info.context.request.user, "sub", None)
+    if own in subs:
+        raise ValueError("The owner designs the groups and cannot be blind to them")
+    open_ = set(
+        models.ProjectBlinding.objects.filter(
+            project=project, unblinded_at__isnull=True
+        ).values_list("sub", flat=True)
+    )
+    top = [pk for slot in design.slots(project) for pk in slot.members] or list(
+        project.entities.values_list("pk", flat=True)
+    )
+    assign_codes(project, top)
+    for sub in dict.fromkeys(subs):
+        if sub not in open_:
+            models.ProjectBlinding.objects.create(
+                organization=project.organization,
+                project=project,
+                sub=sub,
+                blinded_by=info.context.request.user,
+            )
+
+
+def unblind(info: Info, project: models.Project, subs: list[str] | None) -> None:
+    """Lift the blinding for these users, or (none named) for everyone; each lifting is recorded."""
+    if not is_owner(info, project):
+        raise ValueError("Only the project's owner unblinds people")
+    open_ = models.ProjectBlinding.objects.filter(
+        project=project, unblinded_at__isnull=True
+    )
+    if subs is not None:
+        open_ = open_.filter(sub__in=subs)
+    open_.update(unblinded_at=timezone.now(), unblinded_by=info.context.request.user)

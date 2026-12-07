@@ -51,6 +51,48 @@ def _categorized(kind: models.EntityKind, category: str | None) -> models.Entity
     return kind
 
 
+#: Peaks outside this window (pm) are a typo or the wrong unit, not a fluorophore.
+PEAK_WINDOW = (200_000, 1_500_000)
+REAGENT_LINKS = ("targets", "host", "fluorophore")
+
+
+def set_reagent_facts(
+    info: Info, kind: models.EntityKind, facts: dict, *, fill_only: bool
+) -> models.EntityKind:
+    """Set what a reagent binds, its host, its fluorophore and its peaks. ``facts`` holds only what was given; ``None`` clears.
+
+    ``fill_only`` (ensuring a kind): set what is unset, refuse a different value.
+    """
+    changed = []
+    for name, value in facts.items():
+        if name in REAGENT_LINKS and value is not None:
+            value = get_for_org(models.EntityKind, info, pk=value)
+            if value.pk == kind.pk:
+                raise ValueError(f"{kind.key} cannot be its own {name}")
+            if name == "fluorophore" and value.emission_peak is None:
+                raise ValueError(
+                    f"{value.key} has no emission peak, so it is no fluorophore"
+                )
+        if name.endswith("_peak") and value is not None:
+            if not PEAK_WINDOW[0] <= value <= PEAK_WINDOW[1]:
+                raise ValueError(
+                    f"A {name.replace('_', ' ')} lies between 200 and 1500 nm"
+                )
+        current = getattr(kind, f"{name}_id" if name in REAGENT_LINKS else name)
+        wanted = value.pk if isinstance(value, models.EntityKind) else value
+        if current == wanted:
+            continue
+        if fill_only and current is not None:
+            raise ValueError(
+                f"The kind {kind.key} already has another {name}; change it with `updateEntityKind`"
+            )
+        setattr(kind, name, value)
+        changed.append(name)
+    if changed:
+        kind.save(update_fields=changed)
+    return kind
+
+
 def ensure_kind(
     info: Info,
     key: str,
@@ -426,7 +468,7 @@ def record_event(
     else:
         _check_values(parameters, pinned.parameters, f"Protocol '{proto.name}'")
 
-    roles = {role["key"]: role for role in pinned.roles}
+    roles = roles_of(pinned.roles)
     counts: dict[str, int] = {key: 0 for key in roles}
     for spec in participants:
         role = roles.get(spec.role)
@@ -486,12 +528,13 @@ def record_event(
                     part_of=spec.part_of,
                     reference=spec.reference,
                 )
-            kinds = role.get("kinds") or []
-            categories = role.get("categories") or []
-            if (kinds or categories) and not (
-                entity.kind.key in kinds or entity.kind.category in categories
-            ):
-                takes = " or ".join([*kinds, *(c.lower() for c in categories)])
+            if not admits(role, entity.kind):
+                takes = " or ".join(
+                    [
+                        *(role.get("kinds") or []),
+                        *(c.lower() for c in role.get("categories") or []),
+                    ]
+                )
                 raise ValueError(
                     f"Role `{spec.role}` takes {takes}, not the {entity.kind.key} '{entity.name}'"
                 )
@@ -503,6 +546,43 @@ def record_event(
                 parameters=spec.parameters,
             )
     return event
+
+
+#: Every protocol takes reagents, as many as were used: in this role, unless it declares its own `reagent`.
+REAGENT_ROLE = {
+    "key": "reagent",
+    "direction": "IN",
+    "kinds": [],
+    "categories": ["REAGENT"],
+    "min": 0,
+    "max": None,
+}
+
+
+def roles_of(declared: list[dict]) -> dict[str, dict]:
+    """A protocol's roles by key: the declared ones, and the implicit `reagent`."""
+    roles = {role["key"]: role for role in declared}
+    roles.setdefault(REAGENT_ROLE["key"], REAGENT_ROLE)
+    return roles
+
+
+def admits(role: dict, kind: models.EntityKind) -> bool:
+    """Whether an entity of ``kind`` can fill ``role``: a role naming no kinds and no categories takes anything."""
+    kinds, categories = role.get("kinds") or [], role.get("categories") or []
+    return not (kinds or categories) or kind.key in kinds or kind.category in categories
+
+
+def playable_protocol_ids(info: Info, entity: str) -> list[int]:
+    """The protocols with a role, implicit `reagent` included, this entity can take part in (IN)."""
+    kind = get_for_org(models.Entity, info, pk=entity).kind
+    return [
+        protocol.pk
+        for protocol in for_org(models.Protocol, info).only("id", "roles")
+        if any(
+            role.get("direction") == "IN" and admits(role, kind)
+            for role in roles_of(protocol.roles).values()
+        )
+    ]
 
 
 def underwent_entity_ids(
@@ -719,6 +799,10 @@ def create_class_mention(
         raise ValueError(
             "That anchor records no segmentation: give it a Segmentation spoke first"
         )
+    if verb == "DETECTS" and kind.emission_peak is None:
+        raise ValueError(
+            f"{kind.key} has no emission peak: a channel detects a fluorophore (AF488, DAPI), not the reagent carrying it"
+        )
     if verb == "CLASSIFIES":
         marked = (
             models.InstanceMention.objects.filter(_same_place(fields))
@@ -831,8 +915,12 @@ def mentioned_data(entity_ids: Iterable[int]) -> list[tuple[str, int]]:
 
 
 def project_entity_ids(project: models.Project, inherited: bool = True) -> set[int]:
-    """A project's members, and (``inherited``) everything they are made of."""
-    ids = set(project.entities.values_list("pk", flat=True))
+    """A project's members (added, and joined by its slots' rules), and (``inherited``) everything they are made of."""
+    from entity import design
+
+    ids = set(project.entities.values_list("pk", flat=True)) | design.included_ids(
+        project
+    )
     return descendant_ids(ids) if inherited else ids
 
 
@@ -848,11 +936,16 @@ def change_members(
 ) -> models.Project:
     """Add entities to a project, or take them out (their parts follow either way)."""
     found = get_for_org(models.Project, info, pk=project)
-    members = list(for_org(models.Entity, info).filter(pk__in=entities))
+    members = list(
+        for_org(models.Entity, info).filter(pk__in=entities).select_related("kind")
+    )
     missing = sorted(set(map(str, entities)) - {str(e.pk) for e in members})
     if missing:
         raise ValueError(f"No entity {', '.join(missing)} in this organization")
     if add:
+        from entity import blinding, design
+
+        design.check_additions(found, members, blinding.view_of(info).codes)
         found.entities.add(*members)
     else:
         found.entities.remove(*members)

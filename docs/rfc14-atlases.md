@@ -128,6 +128,23 @@ constant key on a region-only path. It writes a table keyed by `Annotation.index
 `structure`, `tier` and `edge_version`, derived from the collection. Where both routes exist, it
 flags annotations whose pixel structure is not the claimed one or below it.
 
+## Species
+
+`Atlas.species` names the subject kind the atlas maps (Mouse). It is a fact about the atlas, so nothing is stored on a kind or an entity. An entity's atlases are found up its `part_of` chain: Slice 3 → Mouse 7 → kind Mouse.
+
+`suggestedAtlases(dataset:|entity:)` returns them, the one already used first. "Used" counts the claims and frame edges of data measuring the same root subject's tree. "Register in atlas" preselects the first.
+
+The importers set it: brainglobe's Latin species maps to a kind (`--species KEY` overrides), and Harvard-Oxford is Human. Rerunning an importer backfills an atlas without one.
+
+Limit: kinds have no is-a. A subject of kind "Thy1-YFP mouse" doesn't find a Mouse atlas.
+
+**An entity in its atlas.** `previewEntityAtlas(entity:, atlas:)` builds an unsaved scene over the atlas frame (`atlas/scene.py`). Its sources are picked, never everything registered into the frame, since atlases of one family share a frame:
+- the atlas's finest annotation as a LABEL layer;
+- the template at the same resolution as INTENSITY;
+- datasets of the entity's tree with an edge straight into the frame.
+
+The regions that tree's data claims are the label layer's `selected`, expanded down the tree because voxels hold leaves. `data` lists each dataset with its claims and whether it is placed. `createEntityAtlasScene` saves the same view.
+
 ## Queries
 
 - `atlases`, `atlas { structures(roots, search) volumes structureTable }`, `atlasStructures(filters: {atlas, below, roots, search})`

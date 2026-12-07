@@ -13,8 +13,26 @@ from core.input_unions import prose_errors
 from core.mutations._generic import assert_app_may_delete
 from core.scoping import get_for_org
 from entity import enums, logic, models, types
+from kanne_server import scalars as kanne_scalars
 
 # --- kinds and entities ---------------------------------------------------------------------
+
+
+_TARGETS = "What it binds: MAP2 for a primary, the host species for a secondary"
+_HOST = "The species an antibody was raised in"
+_FLUOROPHORE = "The fluorophore it carries (a kind with an emission peak); a dye with peaks of its own leaves this empty"
+_EMISSION = "Its emission peak, e.g. '519 nm': set, the kind is a fluorophore a channel can detect"
+
+_REAGENT_FIELDS = ("targets", "host", "fluorophore", "excitation_peak", "emission_peak")
+
+
+def _given(input: object) -> dict:
+    """The reagent facts the input names; an explicit null is kept (it clears)."""
+    return {
+        name: getattr(input, name)
+        for name in _REAGENT_FIELDS
+        if getattr(input, name) is not strawberry.UNSET
+    }
 
 
 @strawberry.input(description="A kind, made on first ask")
@@ -28,18 +46,34 @@ class EnsureEntityKindInput:
         default=None,
         description="What its entities are; an existing kind without one takes it",
     )
+    targets: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET, description=_TARGETS
+    )
+    host: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET, description=_HOST
+    )
+    fluorophore: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET, description=_FLUOROPHORE
+    )
+    excitation_peak: kanne_scalars.Length | None = strawberry.field(
+        default=strawberry.UNSET, description="Its excitation peak, e.g. '495 nm'"
+    )
+    emission_peak: kanne_scalars.Length | None = strawberry.field(
+        default=strawberry.UNSET, description=_EMISSION
+    )
 
 
 def ensure_entity_kind(info: Info, input: EnsureEntityKindInput) -> types.EntityKind:
+    kind = logic.ensure_kind(
+        info,
+        input.key,
+        input.label,
+        input.description,
+        input.category.value if input.category else None,
+    )
     return cast(
         types.EntityKind,
-        logic.ensure_kind(
-            info,
-            input.key,
-            input.label,
-            input.description,
-            input.category.value if input.category else None,
-        ),
+        logic.set_reagent_facts(info, kind, _given(input), fill_only=True),
     )
 
 
@@ -51,6 +85,21 @@ class UpdateEntityKindInput:
     label: str | None = None
     description: str | None = None
     category: enums.KindCategory | None = None
+    targets: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET, description=f"{_TARGETS}; null clears"
+    )
+    host: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET, description=f"{_HOST}; null clears"
+    )
+    fluorophore: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET, description=f"{_FLUOROPHORE}; null clears"
+    )
+    excitation_peak: kanne_scalars.Length | None = strawberry.field(
+        default=strawberry.UNSET, description="Its excitation peak; null clears"
+    )
+    emission_peak: kanne_scalars.Length | None = strawberry.field(
+        default=strawberry.UNSET, description=f"{_EMISSION}; null clears"
+    )
 
 
 def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.EntityKind:
@@ -74,7 +123,18 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
             category=input.category.value
         )
         kind.refresh_from_db(fields=["category"])
-    return cast(types.EntityKind, kind)
+    if input.emission_peak is None and kind.emission_peak is not None:
+        if (
+            models.ClassMention.objects.filter(kind=kind, verb="DETECTS").exists()
+            or models.EntityKind.objects.filter(fluorophore=kind).exists()
+        ):
+            raise ValueError(
+                f"Channels or reagents rely on {kind.key} as a fluorophore; it keeps its emission peak"
+            )
+    return cast(
+        types.EntityKind,
+        logic.set_reagent_facts(info, kind, _given(input), fill_only=False),
+    )
 
 
 @strawberry.input(
@@ -195,7 +255,7 @@ def delete_entity_kind(info: Info, input: DeleteEntityKindInput) -> strawberry.I
         kind.delete()
     except ProtectedError as error:
         raise ValueError(
-            f"Entities or mentions still name the kind {kind.key}"
+            f"Entities, mentions, atlases (as species) or other kinds (as target, host or fluorophore) still name the kind {kind.key}"
         ) from error
     return input.id
 

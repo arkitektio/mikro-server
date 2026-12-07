@@ -43,6 +43,14 @@ class Atlas(Described, Made):
         help_text="Get-or-create identity: a URI is global per organization, a plain key the calling app's",
     )
     reference_app = models.CharField(max_length=2000, null=True, blank=True)
+    species = models.ForeignKey(
+        "entity.EntityKind",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="atlases",
+        help_text="The kind of subject it maps (Mouse): an entity's atlas is found up its part_of chain",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta(Described.Meta, Made.Meta):

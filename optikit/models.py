@@ -26,6 +26,7 @@ from lightpath.objects.models import (
 )
 
 __all__ = [
+    "ChannelSpectrumModel",
     "DeviceStateModel",
     "EdgeBeamModel",
     "ElementStateModel",
@@ -121,6 +122,14 @@ class ScanStateModel(BaseModel):
     bidirectional: bool | None = None
 
 
+class ChannelSpectrumModel(BaseModel):
+    """What one channel excited and detected: the facts a fluorophore is matched against."""
+
+    excitation: quantities.Length | None = None
+    emission: quantities.Length | None = None
+    detection: SpectrumModel | None = None
+
+
 class OptikitStateModel(BaseModel):
     """The recorded microscope state pinned to a coordinate anchor."""
 
@@ -133,6 +142,7 @@ class OptikitStateModel(BaseModel):
     humidity: float | None = None  # relative, 0-1
     co2: float | None = None  # fraction, 0-1
     scan: ScanStateModel | None = None
+    channel: ChannelSpectrumModel | None = None
     devices: list[DeviceStateModel] = Field(default_factory=list)
 
     @model_validator(mode="after")

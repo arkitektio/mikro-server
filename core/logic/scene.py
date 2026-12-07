@@ -603,6 +603,18 @@ def bootstrap_scene_from_system(
     return scene
 
 
+def materialize_source(
+    source: "models.CoordinateSystem",
+    scene: "models.Scene",
+    ctx: CreationContext,
+    policy: "ScenePolicyInputModel",
+    *,
+    order: int = 0,
+) -> "list[models.Layer]":
+    """One source's layers in a scene, as the bootstrap draws them, for a builder that picks its own sources."""
+    return _materialize_layers(source, scene, ctx, policy, order=order)
+
+
 def _gate_placement(
     source: "models.CoordinateSystem",
     scene: "models.Scene",

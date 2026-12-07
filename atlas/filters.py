@@ -42,6 +42,10 @@ class AtlasFilter(CreatedWithAppFilterMixin, IdsFilterMixin):
     def frame(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}frame_id": value})
 
+    @kante.filter_field(description="Only atlases of this species (an entity kind)")
+    def species(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}species_id": value})
+
 
 @kante.filter_type(models.AtlasStructure)
 class AtlasStructureFilter(IdsFilterMixin):

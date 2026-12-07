@@ -1,6 +1,7 @@
 import datetime
 
 import kante
+import strawberry
 from kante.types import Info
 from strawberry import auto
 from strawberry.scalars import JSON
@@ -10,6 +11,7 @@ from core import models as core_models
 from core import types as core_types
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Client, Task, User
+from entity.types import EntityKind
 
 
 @kante.django_type(
@@ -83,6 +85,9 @@ class Atlas(OrgScoped):
         description="One row per structure; its INDEX axis is the structure space"
     )
     volumes: list[AtlasVolume]
+    species: EntityKind | None = kante.django_field(
+        description="The kind of subject it maps (Mouse)"
+    )
     creator: User | None
     creator_client: Client | None
     created_through: Task | None
@@ -104,3 +109,25 @@ class Atlas(OrgScoped):
                 name__icontains=search
             )
         return list(queryset)
+
+
+@strawberry.type(description="A dataset of an entity's tree, as an atlas sees it")
+class EntityAtlasData:
+    dataset: core_types.ArrayDataset
+    structures: list[AtlasStructure] = strawberry.field(
+        description="The regions it claims in this atlas (lit in the scene, with everything below them)"
+    )
+    placed: bool = strawberry.field(
+        description="It has an edge into the atlas frame, so it is drawn in place; else only its regions are lit"
+    )
+
+
+@strawberry.type(
+    description="An entity in its atlas: the scene, and what each of its datasets says there"
+)
+class EntityAtlasView:
+    atlas: Atlas
+    scene: core_types.Scene = strawberry.field(
+        description="Unsaved: the template, the annotation with claimed regions lit, and placed data"
+    )
+    data: list[EntityAtlasData]

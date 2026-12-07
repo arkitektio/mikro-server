@@ -47,6 +47,7 @@ from core.types.coords import transformation_types
 from core.types.layers import layer_types
 from core.types.lenses import lens_types
 from embeddings.strawberry import scalar_map as embedding_scalars
+from entity import design_mutations as entity_design
 from entity import mutations as entity_mutations
 from entity import types as entity_types
 from grid import filters as grid_filters
@@ -317,10 +318,26 @@ class Query:
         description="List projects: pieces of work and the entities they cover"
     )
     project: entity_types.Project = field(description="Get a project by ID")
+    preview_project_design = field(
+        resolver=entity_design.preview_project_design,
+        description="What a project design would do: how full each slot, how big each group, how many subjects unassigned or in conflict, or why it would be refused. Worked out and rolled back; nothing is saved",
+    )
+    channel_labelling = field(
+        resolver=entity_types.channel_labelling,
+        description="What each channel of a dataset shows, computed from its stains: its fluorophore (asserted, named or matched by spectrum) and the kinds the reagents carrying it bind. Nothing is stored; a contradicting LABELS is reported",
+    )
     atlases: list[atlas_types.Atlas] = field(
         description="List atlases: shared frames with their volumes and structure trees"
     )
     atlas: atlas_types.Atlas = field(description="Get an atlas by ID")
+    preview_entity_atlas = field(
+        resolver=atlas_mutations.preview_entity_atlas,
+        description="An entity in its atlas, built and not saved: the atlas's template and annotation, the regions its tree's data claims lit, and that data drawn where it is placed in the frame",
+    )
+    suggested_atlases = field(
+        resolver=atlas_mutations.suggested_atlases,
+        description="Atlases of the species of what a dataset measures, or of an entity, found up its part_of chain; the one its subject's other data is registered in comes first",
+    )
     atlas_structures: list[atlas_types.AtlasStructure] = field(
         description="List atlas structures"
     )
@@ -1357,6 +1374,18 @@ class Mutation:
         resolver=entity_mutations.pin_project,
         description="Pin a project to your home, or unpin it",
     )
+    design_project = mutation(
+        resolver=entity_design.design_project,
+        description="Make a project or change its design in one go: name, layout (slots that decide what may be in it, and whom a rule brings in), groups (sorted by recorded events), members to add, users to keep blind",
+    )
+    blind_project = mutation(
+        resolver=entity_design.blind_project,
+        description="Keep users blind to a project's groups: they see its members by code, not the events that sorted them. Its owner only",
+    )
+    unblind_project = mutation(
+        resolver=entity_design.unblind_project,
+        description="Lift the blinding for some users, or for everyone; each lifting is recorded. Its owner only",
+    )
     delete_project = mutation(
         scope=DELETE_OWN,
         resolver=entity_mutations.delete_project,
@@ -1365,6 +1394,10 @@ class Mutation:
     create_atlas = mutation(
         resolver=atlas_mutations.create_atlas,
         description="Create an atlas with its structures; with a `reference`, return the one holding it",
+    )
+    create_entity_atlas_scene = mutation(
+        resolver=atlas_mutations.create_entity_atlas_scene,
+        description="Save an entity's atlas view (`previewEntityAtlas`) as a scene",
     )
     update_atlas = mutation(
         resolver=atlas_mutations.update_atlas,

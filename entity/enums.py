@@ -17,6 +17,10 @@ class ClassVerbChoices(models.TextChoices):
         "CLASSIFIES",
         "Here is one of the kind (a shape, a semantic-mask label)",
     )
+    DETECTS = (
+        "DETECTS",
+        "This channel detects the fluorophore (said only where the records do not decide)",
+    )
 
 
 class KindCategoryChoices(models.TextChoices):
@@ -59,6 +63,17 @@ class InstanceVerb(str, Enum):
 class ClassVerb(str, Enum):
     LABELS = "LABELS"
     CLASSIFIES = "CLASSIFIES"
+    DETECTS = "DETECTS"
+
+
+@strawberry.enum(
+    description="Where a channel fact comes from: ASSERTED (a stored mention), NAME (its label), SPECTRUM (its wavelengths against the sample's fluorophores), DERIVED (the reagents that carried its fluorophore)"
+)
+class ChannelEvidence(str, Enum):
+    ASSERTED = "ASSERTED"
+    NAME = "NAME"
+    SPECTRUM = "SPECTRUM"
+    DERIVED = "DERIVED"
 
 
 @strawberry.enum(description="Whether a role takes entities in, or brings them out")
@@ -82,5 +97,19 @@ INSTANCE_SOURCES = {
 }
 CLASS_SOURCES = {
     "LABELS": {"anchor"},
+    "DETECTS": {"anchor"},
     "CLASSIFIES": {"annotation", "segmentation"},
 }
+
+
+@strawberry.enum(description="Where a subject stands in a project's groups")
+class AllocationStatus(str, Enum):
+    ASSIGNED = "ASSIGNED"
+    UNASSIGNED = "UNASSIGNED"
+    CONFLICT = "CONFLICT"
+
+
+@strawberry.enum(description="How much of a protocol's events a blinded user sees")
+class BlindHide(str, Enum):
+    USED = "USED"
+    ALL = "ALL"

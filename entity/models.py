@@ -14,6 +14,7 @@ from koherent.fields import ProvenanceField
 
 from core.made import Made
 from entity import enums
+from kanne_server.fields import QuantityField
 
 
 def _desc_gin(name: str) -> GinIndex:
@@ -35,6 +36,40 @@ class EntityKind(Described, Made):
         choices_enum=enums.KindCategoryChoices,  # pyright: ignore[reportCallIssue]
         default=enums.KindCategoryChoices.OTHER,
         help_text="What its entities are: subjects, specimens, structures, regions",
+    )
+    # What a reagent does (RFC-13 labelling): what it binds, its host, what it carries.
+    targets = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="targeted_by",
+        help_text="What it binds: MAP2 for a primary, the host species for a secondary",
+    )
+    host = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="hosted",
+        help_text="The species an antibody was raised in",
+    )
+    fluorophore = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="carried_by",
+        help_text="The fluorophore it carries; a dye or protein with peaks is its own",
+    )
+    excitation_peak = QuantityField(
+        base_unit="picometer", null=True, blank=True, help_text="Its excitation peak"
+    )
+    emission_peak = QuantityField(
+        base_unit="picometer",
+        null=True,
+        blank=True,
+        help_text="Its emission peak: set, the kind is a fluorophore",
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -200,6 +235,29 @@ class Project(Described, Made):
         blank=True,
         help_text="The users who pinned it to their home",
     )
+    layout = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Its slots: `{key, label, kinds, categories, min, max, include?}`; what may be in it, and what joins by rule",
+    )
+    groups = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Its experimental groups: `{key, label, rule, slot?}`, decided by recorded events at query time",
+    )
+    codes = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="What a blinded user calls each member: `{entity id: code}`, shuffled at first blinding",
+    )
+    blind_to = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="What blinded users do not see: `{protocol, hide: USED|ALL, roles}`; USED hides values and reagents, ALL the events",
+    )
+    code_names = models.BooleanField(
+        default=True, help_text="Whether blinded users see its members by code"
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta(Described.Meta, Made.Meta):
@@ -208,6 +266,41 @@ class Project(Described, Made):
 
     def __str__(self) -> str:
         return self.name
+
+
+class ProjectBlinding(models.Model):
+    """One user kept blind to a project's groups, from when until when: the audit of who knew what."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="blindings"
+    )
+    sub = models.CharField(max_length=1000, help_text="The blinded user's lok sub")
+    blinded_by = models.ForeignKey(
+        get_user_model(),
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="+",
+    )
+    blinded_at = models.DateTimeField(auto_now_add=True)
+    unblinded_by = models.ForeignKey(
+        get_user_model(),
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    unblinded_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-blinded_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "sub"],
+                condition=models.Q(unblinded_at__isnull=True),
+                name="one_open_blinding_per_user",
+            )
+        ]
 
 
 class MeasurementEvent(Described, Made):
@@ -334,7 +427,7 @@ class InstanceMention(Mention):
 
 
 class ClassMention(Mention):
-    """Data showing a kind (LABELS), or one of a kind (CLASSIFIES)."""
+    """Data showing a kind (LABELS), one of a kind (CLASSIFIES), or a channel's fluorophore (DETECTS)."""
 
     verb = TextChoicesField(choices_enum=enums.ClassVerbChoices)  # pyright: ignore[reportCallIssue]
     kind = models.ForeignKey(

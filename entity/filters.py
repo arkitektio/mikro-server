@@ -38,6 +38,12 @@ class PartOfInput:
     depth: int = logic.MAX_TREE_DEPTH
 
 
+@strawberry.input(description="The subjects one group of a project sorted in")
+class InGroupInput:
+    project: strawberry.ID
+    group: str
+
+
 @strawberry.input(description="The entities of a project")
 class InProjectInput:
     project: strawberry.ID
@@ -72,6 +78,12 @@ class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin):
     def category(self, info: Info, value: list[enums.KindCategory], prefix: str) -> Q:
         return Q(**{f"{prefix}category__in": [c.value for c in value]})
 
+    @kante.filter_field(
+        description="Only kinds that glow (have an emission peak): what a channel can detect"
+    )
+    def fluorophore(self, info: Info, value: bool, prefix: str) -> Q:
+        return Q(**{f"{prefix}emission_peak__isnull": not value})
+
 
 @kante.filter_type(models.Entity)
 class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
@@ -91,7 +103,29 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
 
     @kante.filter_field(description="Search by name (case-insensitive substring)")
     def search(self, info: Info, value: str, prefix: str) -> Q:
-        return Q(**{f"{prefix}name__icontains": value})
+        from entity import blinding
+
+        # A coded entity is found by its code, never by the name it hides.
+        codes = blinding.view_of(info).codes
+        if not codes:
+            return Q(**{f"{prefix}name__icontains": value})
+        hits = [pk for pk, code in codes.items() if value.lower() in code.lower()]
+        return (
+            Q(**{f"{prefix}name__icontains": value})
+            & ~Q(**{f"{prefix}pk__in": list(codes)})
+        ) | Q(**{f"{prefix}pk__in": hits})
+
+    @kante.filter_field(description="Only the subjects a project's group sorted in")
+    def in_group(self, info: Info, value: InGroupInput, prefix: str) -> Q:
+        from entity import blinding, design
+
+        project = get_for_org(models.Project, info, pk=value.project)
+        if project.pk in blinding.view_of(info).projects:
+            raise ValueError("You are blind to this project's groups")
+        members = design.group_members(project)
+        if value.group not in members:
+            raise ValueError(f"'{project.name}' has no group `{value.group}`")
+        return Q(**{f"{prefix}pk__in": members[value.group]})
 
     @kante.filter_field(description="Only entities of this kind (its id)")
     def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
@@ -315,6 +349,12 @@ class ProtocolFilter(IdsFilterMixin, OwnedFilterMixin):
     )
     def uses(self, info: Info, value: enums.KindCategory, prefix: str) -> Q:
         return Q(**{f"{prefix}roles__contains": [{"categories": [value.value]}]})
+
+    @kante.filter_field(
+        description="Only protocols this entity can take part in: a role (IN) admits its kind, the implicit `reagent` role included"
+    )
+    def playable_by(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}id__in": logic.playable_protocol_ids(info, str(value))})
 
 
 @kante.filter_type(models.ProtocolEvent)

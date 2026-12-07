@@ -5,10 +5,15 @@ from django.db import transaction
 from django.db.models import ProtectedError
 from kante.types import Info
 
-from atlas import enums, logic, models, types
+from atlas import enums, logic, models, scene, types
+from core import descriptors
+from core import models as core_models
 from core import types as core_types
+from core.creation import CreationContext
+from core.logic.layer_preview import attach_layers, previewing
 from core.mutations._generic import assert_app_may_delete
 from core.scoping import get_for_org
+from entity.models import Entity, EntityKind
 
 
 @strawberry.input(
@@ -40,6 +45,10 @@ class CreateAtlasInput:
     description: str | None = None
     source: str | None = None
     reference: str | None = None
+    species: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The kind of subject it maps (Mouse); an entity finds its atlas up its part_of chain",
+    )
 
 
 def create_atlas(info: Info, input: CreateAtlasInput) -> types.Atlas:
@@ -64,17 +73,24 @@ def create_atlas(info: Info, input: CreateAtlasInput) -> types.Atlas:
             description=input.description,
             source=input.source,
             reference=input.reference,
+            species=input.species,
         ),
     )
 
 
-@strawberry.input(description="Rename or redescribe an atlas")
+@strawberry.input(
+    description="Rename or redescribe an atlas, or say which species it maps"
+)
 class UpdateAtlasInput:
     id: strawberry.ID
     name: str | None = None
     version: str | None = None
     description: str | None = None
     source: str | None = None
+    species: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="The kind of subject it maps; null clears it",
+    )
 
 
 def update_atlas(info: Info, input: UpdateAtlasInput) -> types.Atlas:
@@ -83,6 +99,10 @@ def update_atlas(info: Info, input: UpdateAtlasInput) -> types.Atlas:
         value = getattr(input, name)
         if value is not None:
             setattr(atlas, name, value)
+    if input.species is not strawberry.UNSET:
+        atlas.species = (
+            get_for_org(EntityKind, info, pk=input.species) if input.species else None
+        )
     atlas.save()
     return cast(types.Atlas, atlas)
 
@@ -158,3 +178,51 @@ def claim_atlas_structure(
         core_types.Transformation,
         logic.claim_structure(info, dataset=input.dataset, structure=input.structure),
     )
+
+
+def suggested_atlases(
+    info: Info,
+    dataset: strawberry.ID | None = None,
+    entity: strawberry.ID | None = None,
+) -> list[types.Atlas]:
+    """Atlases of the species of what a dataset measures (or of an entity), up the part_of chain; the one its subject's other data is registered in first."""
+    if dataset is not None:
+        found = logic.atlases_for_dataset(
+            get_for_org(core_models.ArrayDataset, info, pk=dataset)
+        )
+    elif entity is not None:
+        kept = get_for_org(Entity, info, pk=entity)
+        found = logic.atlases_for_entities(kept.organization_id, [kept.pk])
+    else:
+        raise ValueError("Give a dataset or an entity")
+    return cast(list[types.Atlas], found)
+
+
+def preview_entity_atlas(
+    info: Info, entity: strawberry.ID, atlas: strawberry.ID | None = None
+) -> types.EntityAtlasView:
+    """An entity in its atlas, unsaved: the atlas (given, else its species' first), the scene, and what its datasets claim."""
+    kept = get_for_org(Entity, info, pk=entity)
+    chosen = scene.resolve_atlas(kept, atlas)
+    with previewing() as preview:
+        view = scene.entity_atlas_view(kept, chosen, CreationContext.from_info(info))
+    attach_layers(view.scene, preview.layers)
+    descriptors.stamp([view.scene])
+    return cast(types.EntityAtlasView, view)
+
+
+@strawberry.input(description="Save an entity's atlas view as a scene")
+class CreateEntityAtlasSceneInput:
+    entity: strawberry.ID
+    atlas: strawberry.ID | None = strawberry.field(
+        default=None, description="Default: the first atlas of its species"
+    )
+
+
+def create_entity_atlas_scene(
+    info: Info, input: CreateEntityAtlasSceneInput
+) -> core_types.Scene:
+    kept = get_for_org(Entity, info, pk=input.entity)
+    chosen = scene.resolve_atlas(kept, input.atlas)
+    view = scene.entity_atlas_view(kept, chosen, CreationContext.from_info(info))
+    return cast(core_types.Scene, view.scene)
