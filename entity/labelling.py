@@ -1,9 +1,11 @@
 """What each channel of a dataset shows, computed from the records (RFC-13 labelling).
 
 Nothing here is stored. A channel's fluorophore comes from an asserted DETECTS, else its
-name, else its spectrum against the fluorophores the sample's events put there; the kinds
-it shows follow from the reagents that carried that fluorophore. A stored LABELS answers
-only where nothing derives one, and a disagreement is reported, never resolved.
+name, else its spectrum against the fluorophores the sample's events put there. What it shows
+is where the bonds lead: from the fluorophore to the reagents bearing it, along what each
+binds, on to the next applied reagent bearing that, until a kind no applied reagent bears.
+A stored LABELS answers only where nothing derives one, and a disagreement is reported,
+never resolved.
 """
 
 import dataclasses
@@ -41,6 +43,7 @@ class Shown:
     kind: models.EntityKind
     source: enums.ChannelEvidence
     via: models.EntityKind | None = None
+    path: list[models.EntityKind] = dataclasses.field(default_factory=list)
     events: list[models.ProtocolEvent] = dataclasses.field(default_factory=list)
     asserted: bool = False
 
@@ -65,41 +68,69 @@ class Labelling:
 
 
 @dataclasses.dataclass(frozen=True)
-class _Pair:
-    fluorophore: int
+class _Reach:
     target: int
+    path: tuple[int, ...]
     events: frozenset[int]
 
 
-def fluorophore_of(kind: models.EntityKind) -> models.EntityKind | None:
-    """What a kind makes glow: its fluorophore, or itself when it has an emission peak (DAPI)."""
-    if kind.fluorophore_id is not None:
-        return kind.fluorophore
-    return kind if kind.emission_peak is not None else None
+@dataclasses.dataclass
+class Bonds:
+    """An organization's kind bonds, both ways."""
 
+    binds: dict[int, set[int]] = dataclasses.field(
+        default_factory=lambda: defaultdict(set)
+    )
+    bears: dict[int, set[int]] = dataclasses.field(
+        default_factory=lambda: defaultdict(set)
+    )
+    borne_by: dict[int, set[int]] = dataclasses.field(
+        default_factory=lambda: defaultdict(set)
+    )
 
-def _pairs(kinds: dict[int, tuple[models.EntityKind, set[int]]]) -> set[_Pair]:
-    """Fluorophore -> target pairs. A secondary (targets a primary's host) passes on that primary's target."""
-    hosts: dict[int, list[tuple[models.EntityKind, set[int]]]] = defaultdict(list)
-    for kind, events in kinds.values():
-        if kind.host_id is not None and kind.targets_id is not None:
-            hosts[kind.host_id].append((kind, events))
-    pairs = set()
-    for kind, events in kinds.values():
-        glow = fluorophore_of(kind)
-        if glow is None or kind.targets_id is None:
-            continue
-        primaries = hosts.get(kind.targets_id)
-        if primaries:
-            for primary, primary_events in primaries:
-                pairs.add(
-                    _Pair(
-                        glow.pk, primary.targets_id, frozenset(events | primary_events)
-                    )
-                )
+    def add(self, subject: int, object_: int, verb: str) -> None:
+        if verb == "BINDS":
+            self.binds[subject].add(object_)
         else:
-            pairs.add(_Pair(glow.pk, kind.targets_id, frozenset(events)))
-    return pairs
+            self.bears[subject].add(object_)
+            self.borne_by[object_].add(subject)
+
+    @classmethod
+    def of(cls, organization_id: int) -> "Bonds":
+        bonds = cls()
+        for row in models.KindBond.objects.filter(
+            subject__organization_id=organization_id
+        ).values_list("subject_id", "object_id", "verb"):
+            bonds.add(*row)
+        return bonds
+
+
+def reaches(
+    glow: int, applied: dict[int, set[int]], sample: set[int], bonds: Bonds
+) -> list[_Reach]:
+    """Where a fluorophore ends up. Directed: bearer -> what it binds -> the applied reagent bearing that -> ...
+
+    A binding step lands on a kind; an applied reagent bearing it carries the walk on (a primary bears
+    the IgG its secondary binds), otherwise that kind is shown. A sample kind bearing the fluorophore
+    (a Thy1-YFP mouse) shows itself; a dye binds without an event (DAPI -> DNA).
+    """
+    found = [_Reach(s, (glow,), frozenset()) for s in bonds.borne_by[glow] & sample]
+
+    def walk(reagent: int, path: tuple[int, ...], events: frozenset[int]) -> None:
+        for epitope in bonds.binds[reagent]:
+            holders = [
+                r for r in bonds.borne_by[epitope] if r in applied and r not in path
+            ]
+            for holder in holders:
+                walk(holder, (*path, holder), events | applied[holder])
+            if not holders:
+                found.append(_Reach(epitope, path, events))
+
+    walk(glow, (glow,), frozenset(applied.get(glow, ())))
+    for bearer in bonds.borne_by[glow]:
+        if bearer in applied:
+            walk(bearer, (glow, bearer), frozenset(applied[bearer]))
+    return found
 
 
 def _fits(kind: models.EntityKind, spectrum: ChannelSpectrumModel | None) -> bool:
@@ -208,37 +239,26 @@ def channel_labelling(info: Info, dataset_id: str) -> Labelling:
     if acquired is not None:
         events = events.filter(start__lte=acquired)
     event_by_id = {e.pk: e for e in events}
-    kinds: dict[int, tuple[models.EntityKind, set[int]]] = {}
-    for participant in models.Participant.objects.filter(
-        event_id__in=event_by_id
-    ).select_related(
-        "entity__kind__fluorophore", "entity__kind__targets", "entity__kind__host"
+    # What was put onto the sample: its events' participants, the sample itself (subjects) not.
+    applied: dict[int, set[int]] = defaultdict(set)
+    for kind_id, event_id in (
+        models.Participant.objects.filter(event_id__in=event_by_id)
+        .exclude(entity_id__in=context)
+        .values_list("entity__kind_id", "event_id")
     ):
-        kind = participant.entity.kind
-        kinds.setdefault(kind.pk, (kind, set()))[1].add(participant.event_id)
-    # A reporter line glows by itself (Thy1-YFP mouse): it shows its own kind.
-    reporters = {
-        e.kind.pk: e.kind
-        for e in models.Entity.objects.filter(
-            pk__in=context, kind__fluorophore__isnull=False
-        ).select_related("kind__fluorophore")
-    }
+        applied[kind_id].add(event_id)
+    sample = set(
+        models.Entity.objects.filter(pk__in=context).values_list("kind_id", flat=True)
+    )
+    bonds = Bonds.of(dataset.organization_id)
 
     asserted = models.ClassMention.objects.filter(
         anchor__in=[c.anchor for c in channels if c.anchor is not None],
         verb__in=["DETECTS", "LABELS"],
-    ).select_related("kind__targets", "kind__fluorophore")
+    ).select_related("kind")
     said: dict[int, list[models.ClassMention]] = defaultdict(list)
     for mention in asserted:
         said[mention.anchor_id].append(mention)
-
-    pairs = _pairs(kinds)
-    pairs |= {_Pair(k.fluorophore_id, k.pk, frozenset()) for k in reporters.values()}
-    kind_by_id = {k.pk: k for k, _ in kinds.values()} | reporters
-    for pair in pairs:
-        for pk in (pair.fluorophore, pair.target):
-            if pk not in kind_by_id:
-                kind_by_id[pk] = models.EntityKind.objects.get(pk=pk)
 
     for channel in channels:
         for mention in said.get(channel.anchor.pk if channel.anchor else -1, []):
@@ -247,32 +267,36 @@ def channel_labelling(info: Info, dataset_id: str) -> Labelling:
     known = list(
         models.EntityKind.objects.filter(
             organization_id=dataset.organization_id, emission_peak__isnull=False
-        ).select_related("targets")
+        )
     )
-    _assign(channels, {p.fluorophore: kind_by_id[p.fluorophore] for p in pairs}, known)
-    # A dye that binds something itself (DAPI -> DNA) needs no event.
-    for channel in channels:
-        for detected in channel.fluorophores:
-            glow = detected.kind
-            if glow.targets_id is not None:
-                pairs.add(_Pair(glow.pk, glow.targets_id, frozenset()))
-                kind_by_id.setdefault(glow.pk, glow)
-                kind_by_id.setdefault(glow.targets_id, glow.targets)
+    # The sample's fluorophores: the glowing kinds applied or in it, and what those bear.
+    present = set(applied) | sample
+    present |= {b for k in present for b in bonds.bears[k]}
+    _assign(channels, {k.pk: k for k in known if k.pk in present}, known)
+
+    walks = {
+        d.kind.pk: reaches(d.kind.pk, applied, sample, bonds)
+        for c in channels
+        for d in c.fluorophores
+    }
+    wanted = {pk for rs in walks.values() for r in rs for pk in (r.target, *r.path)}
+    kind_by_id = models.EntityKind.objects.in_bulk(wanted)
 
     for channel in channels:
         derived: dict[int, Shown] = {}
         for detected in channel.fluorophores:
-            for pair in pairs:
-                if pair.fluorophore != detected.kind.pk:
-                    continue
+            for reach in walks[detected.kind.pk]:
                 shown = derived.setdefault(
-                    pair.target, Shown(kind_by_id[pair.target], DERIVED, detected.kind)
+                    reach.target,
+                    Shown(
+                        kind_by_id[reach.target],
+                        DERIVED,
+                        detected.kind,
+                        [kind_by_id[pk] for pk in reach.path],
+                    ),
                 )
                 shown.events = sorted(
-                    {
-                        *shown.events,
-                        *(event_by_id[e] for e in pair.events if e in event_by_id),
-                    },
+                    {*shown.events, *(event_by_id[e] for e in reach.events)},
                     key=lambda e: e.start,
                 )
         labels = [

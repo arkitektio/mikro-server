@@ -198,7 +198,7 @@ keeps its entities.
 
 "c1 shows MAP2" is computed, never stored. Each fact has one home:
 
-- **Reagent kind** (`EntityKind`): `targets`, `host`, `fluorophore` (kind FKs) and `excitation_peak`/`emission_peak`. A kind with an emission peak is a fluorophore; a dye with peaks and `targets` (DAPI → DNA) is its own fluorophore.
+- **Bonds** between kinds (`KindBond`): a kind BINDS another by affinity (anti-MAP2 → MAP2, goat anti-mouse → MouseIgG, DAPI → DNA, streptavidin → biotin) or BEARS it covalently (a conjugate its dye, an antibody the IgG of the species it was raised in, a reporter line its fluorescent protein). Peaks: `excitation_peak`/`emission_peak`; a kind with an emission peak is a fluorophore.
 - **Staining event**: which reagents touched the sample.
 - **MEASURES**: which entity the data is about.
 - **Channel**: what it detected, as `OptikitState.channel` (excitation, emission, detection band) on its `{c: i}` anchor, or `ChannelLabel`.
@@ -206,9 +206,9 @@ keeps its entities.
 `channelLabelling(dataset:)` reads them per `c` index:
 
 1. Candidates: current events (no retractions) on the measured entities and their ancestors, started before acquisition. Unknown time counts every event, and says so. The sample's own kinds count too (a reporter line).
-2. A secondary (`targets` = a primary's `host`) passes on that primary's target. A secondary with no primary yields nothing.
+2. The walk is directed: fluorophore → each applied reagent bearing it → what that reagent binds → the next applied reagent bearing *that* → … until a kind no applied reagent bears, which is shown. Two secondaries both bearing GoatIgG never pass through it, since nothing binds it. A dye's own binds count without an event (DAPI → DNA); a sample kind bearing the fluorophore shows itself (a Thy1-YFP mouse). `path` lists the chain.
 3. Channel → fluorophore: an asserted `DETECTS`; else the name (sample's fluorophores, then any in the org); else the spectrum, 25 nm tolerance, kept only if the pairing is one-to-one. Otherwise the candidates are listed for a `DETECTS`.
-4. Shows = the targets of the pairs carrying that fluorophore.
+4. Shows = where the walks from that fluorophore end.
 
 `LABELS` is the fallback where nothing derives. When the records derive something else, a conflict is reported, never resolved. `DETECTS` takes only a kind with an emission peak, so a conjugate cannot be "detected".
 

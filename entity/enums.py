@@ -23,6 +23,17 @@ class ClassVerbChoices(models.TextChoices):
     )
 
 
+class BondVerbChoices(models.TextChoices):
+    BINDS = (
+        "BINDS",
+        "Binds it by affinity: an antibody its antigen, DAPI DNA, streptavidin biotin",
+    )
+    BEARS = (
+        "BEARS",
+        "Bears it covalently: a conjugate its dye, an antibody its species' IgG",
+    )
+
+
 class KindCategoryChoices(models.TextChoices):
     SUBJECT = "SUBJECT", "A whole thing studied: an animal, a patient, a cell line"
     SPECIMEN = (
@@ -51,6 +62,14 @@ class KindCategory(str, Enum):
     REGION = "REGION"
     REAGENT = "REAGENT"
     OTHER = "OTHER"
+
+
+@strawberry.enum(
+    description="How one kind holds another: BINDS (affinity: antibody to antigen) or BEARS (covalent: conjugate to dye, antibody to its IgG)"
+)
+class BondVerb(str, Enum):
+    BINDS = "BINDS"
+    BEARS = "BEARS"
 
 
 @strawberry.enum(description="What an instance mention says about its entity")

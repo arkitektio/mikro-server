@@ -18,12 +18,11 @@ from kanne_server import scalars as kanne_scalars
 # --- kinds and entities ---------------------------------------------------------------------
 
 
-_TARGETS = "What it binds: MAP2 for a primary, the host species for a secondary"
-_HOST = "The species an antibody was raised in"
-_FLUOROPHORE = "The fluorophore it carries (a kind with an emission peak); a dye with peaks of its own leaves this empty"
+_BINDS = "What it binds by affinity: MAP2 for a primary, MouseIgG for an anti-mouse secondary, DNA for DAPI"
+_BEARS = "What it bears covalently: the dye of a conjugate, the IgG of the species an antibody was raised in"
 _EMISSION = "Its emission peak, e.g. '519 nm': set, the kind is a fluorophore a channel can detect"
 
-_REAGENT_FIELDS = ("targets", "host", "fluorophore", "excitation_peak", "emission_peak")
+_REAGENT_FIELDS = ("binds", "bears", "excitation_peak", "emission_peak")
 
 
 def _given(input: object) -> dict:
@@ -46,14 +45,11 @@ class EnsureEntityKindInput:
         default=None,
         description="What its entities are; an existing kind without one takes it",
     )
-    targets: strawberry.ID | None = strawberry.field(
-        default=strawberry.UNSET, description=_TARGETS
+    binds: list[strawberry.ID] | None = strawberry.field(
+        default=strawberry.UNSET, description=f"{_BINDS}; added to what it has"
     )
-    host: strawberry.ID | None = strawberry.field(
-        default=strawberry.UNSET, description=_HOST
-    )
-    fluorophore: strawberry.ID | None = strawberry.field(
-        default=strawberry.UNSET, description=_FLUOROPHORE
+    bears: list[strawberry.ID] | None = strawberry.field(
+        default=strawberry.UNSET, description=f"{_BEARS}; added to what it has"
     )
     excitation_peak: kanne_scalars.Length | None = strawberry.field(
         default=strawberry.UNSET, description="Its excitation peak, e.g. '495 nm'"
@@ -85,14 +81,13 @@ class UpdateEntityKindInput:
     label: str | None = None
     description: str | None = None
     category: enums.KindCategory | None = None
-    targets: strawberry.ID | None = strawberry.field(
-        default=strawberry.UNSET, description=f"{_TARGETS}; null clears"
+    binds: list[strawberry.ID] | None = strawberry.field(
+        default=strawberry.UNSET,
+        description=f"{_BINDS}; replaces the list, null clears",
     )
-    host: strawberry.ID | None = strawberry.field(
-        default=strawberry.UNSET, description=f"{_HOST}; null clears"
-    )
-    fluorophore: strawberry.ID | None = strawberry.field(
-        default=strawberry.UNSET, description=f"{_FLUOROPHORE}; null clears"
+    bears: list[strawberry.ID] | None = strawberry.field(
+        default=strawberry.UNSET,
+        description=f"{_BEARS}; replaces the list, null clears",
     )
     excitation_peak: kanne_scalars.Length | None = strawberry.field(
         default=strawberry.UNSET, description="Its excitation peak; null clears"
@@ -126,7 +121,7 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
     if input.emission_peak is None and kind.emission_peak is not None:
         if (
             models.ClassMention.objects.filter(kind=kind, verb="DETECTS").exists()
-            or models.EntityKind.objects.filter(fluorophore=kind).exists()
+            or models.KindBond.objects.filter(object=kind, verb="BEARS").exists()
         ):
             raise ValueError(
                 f"Channels or reagents rely on {kind.key} as a fluorophore; it keeps its emission peak"
@@ -255,7 +250,7 @@ def delete_entity_kind(info: Info, input: DeleteEntityKindInput) -> strawberry.I
         kind.delete()
     except ProtectedError as error:
         raise ValueError(
-            f"Entities, mentions, atlases (as species) or other kinds (as target, host or fluorophore) still name the kind {kind.key}"
+            f"Entities, mentions, atlases (as species) or other kinds (binding or bearing it) still name the kind {kind.key}"
         ) from error
     return input.id
 

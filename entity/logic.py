@@ -53,44 +53,52 @@ def _categorized(kind: models.EntityKind, category: str | None) -> models.Entity
 
 #: Peaks outside this window (pm) are a typo or the wrong unit, not a fluorophore.
 PEAK_WINDOW = (200_000, 1_500_000)
-REAGENT_LINKS = ("targets", "host", "fluorophore")
+BOND_VERBS = {"binds": "BINDS", "bears": "BEARS"}
 
 
 def set_reagent_facts(
     info: Info, kind: models.EntityKind, facts: dict, *, fill_only: bool
 ) -> models.EntityKind:
-    """Set what a reagent binds, its host, its fluorophore and its peaks. ``facts`` holds only what was given; ``None`` clears.
+    """Set what a kind binds, what it bears and its peaks. ``facts`` holds only what was given; ``None`` clears.
 
-    ``fill_only`` (ensuring a kind): set what is unset, refuse a different value.
+    ``fill_only`` (ensuring a kind): bonds are added, an unset peak is set, a different one refused.
+    Otherwise a given bond list replaces the old one.
     """
     changed = []
     for name, value in facts.items():
-        if name in REAGENT_LINKS and value is not None:
-            value = get_for_org(models.EntityKind, info, pk=value)
-            if value.pk == kind.pk:
-                raise ValueError(f"{kind.key} cannot be its own {name}")
-            if name == "fluorophore" and value.emission_peak is None:
-                raise ValueError(
-                    f"{value.key} has no emission peak, so it is no fluorophore"
-                )
-        if name.endswith("_peak") and value is not None:
-            if not PEAK_WINDOW[0] <= value <= PEAK_WINDOW[1]:
-                raise ValueError(
-                    f"A {name.replace('_', ' ')} lies between 200 and 1500 nm"
-                )
-        current = getattr(kind, f"{name}_id" if name in REAGENT_LINKS else name)
-        wanted = value.pk if isinstance(value, models.EntityKind) else value
-        if current == wanted:
+        if name in BOND_VERBS:
+            _set_bonds(info, kind, BOND_VERBS[name], value or [], add=fill_only)
+            continue
+        if value is not None and not PEAK_WINDOW[0] <= value <= PEAK_WINDOW[1]:
+            raise ValueError(f"A {name.replace('_', ' ')} lies between 200 and 1500 nm")
+        current = getattr(kind, name)
+        if current == value:
             continue
         if fill_only and current is not None:
             raise ValueError(
-                f"The kind {kind.key} already has another {name}; change it with `updateEntityKind`"
+                f"The kind {kind.key} already has another {name.replace('_', ' ')}; change it with `updateEntityKind`"
             )
         setattr(kind, name, value)
         changed.append(name)
     if changed:
         kind.save(update_fields=changed)
     return kind
+
+
+def _set_bonds(
+    info: Info, kind: models.EntityKind, verb: str, ids: list, *, add: bool
+) -> None:
+    others = [get_for_org(models.EntityKind, info, pk=pk) for pk in ids]
+    if any(other.pk == kind.pk for other in others):
+        raise ValueError(f"{kind.key} cannot {verb.lower().rstrip('s')} itself")
+    if not add:
+        models.KindBond.objects.filter(subject=kind, verb=verb).exclude(
+            object__in=others
+        ).delete()
+    models.KindBond.objects.bulk_create(
+        [models.KindBond(subject=kind, object=other, verb=verb) for other in others],
+        ignore_conflicts=True,
+    )
 
 
 def ensure_kind(

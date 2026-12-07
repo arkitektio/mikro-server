@@ -37,31 +37,6 @@ class EntityKind(Described, Made):
         default=enums.KindCategoryChoices.OTHER,
         help_text="What its entities are: subjects, specimens, structures, regions",
     )
-    # What a reagent does (RFC-13 labelling): what it binds, its host, what it carries.
-    targets = models.ForeignKey(
-        "self",
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="targeted_by",
-        help_text="What it binds: MAP2 for a primary, the host species for a secondary",
-    )
-    host = models.ForeignKey(
-        "self",
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="hosted",
-        help_text="The species an antibody was raised in",
-    )
-    fluorophore = models.ForeignKey(
-        "self",
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="carried_by",
-        help_text="The fluorophore it carries; a dye or protein with peaks is its own",
-    )
     excitation_peak = QuantityField(
         base_unit="picometer", null=True, blank=True, help_text="Its excitation peak"
     )
@@ -84,6 +59,28 @@ class EntityKind(Described, Made):
 
     def __str__(self) -> str:
         return self.key
+
+
+class KindBond(models.Model):
+    """One kind binds another (affinity) or bears it (covalently, as part of itself). Labelling walks these."""
+
+    subject = models.ForeignKey(
+        EntityKind, on_delete=models.CASCADE, related_name="bonds"
+    )
+    object = models.ForeignKey(
+        EntityKind, on_delete=models.PROTECT, related_name="bonded_by"
+    )
+    verb = TextChoicesField(choices_enum=enums.BondVerbChoices)  # pyright: ignore[reportCallIssue]
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["subject", "object", "verb"], name="one_bond_per_verb"
+            ),
+            models.CheckConstraint(
+                condition=~Q(subject=models.F("object")), name="bond_not_to_itself"
+            ),
+        ]
 
 
 class Entity(Described, Made):

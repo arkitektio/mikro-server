@@ -17,6 +17,11 @@ from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
 
 
+def _bonded(kind: object, verb: str) -> list:
+    bonds = models.KindBond.objects.filter(subject=kind, verb=verb)
+    return [b.object for b in bonds.select_related("object").order_by("object__key")]
+
+
 @kante.django_type(
     models.EntityKind,
     filters=filters.EntityKindFilter,
@@ -36,15 +41,19 @@ class EntityKind(OrgScoped):
         only=["stored_descriptors"],
         description=DESCRIPTORS_DESCRIPTION,
     )
-    targets: "EntityKind | None" = kante.django_field(
-        description="What it binds: MAP2 for a primary, the host species for a secondary"
+
+    @kante.django_field(
+        description="What it binds by affinity: an antigen, a species' IgG, DNA"
     )
-    host: "EntityKind | None" = kante.django_field(
-        description="The species an antibody was raised in"
+    def binds(self, info: Info) -> list["EntityKind"]:
+        return _bonded(self, "BINDS")
+
+    @kante.django_field(
+        description="What it bears covalently: a conjugate's dye, an antibody's IgG"
     )
-    fluorophore: "EntityKind | None" = kante.django_field(
-        description="The fluorophore it carries"
-    )
+    def bears(self, info: Info) -> list["EntityKind"]:
+        return _bonded(self, "BEARS")
+
     excitation_peak: kanne_scalars.Length | None = kante.django_field(
         description="Its excitation peak"
     )
@@ -915,6 +924,9 @@ class ShownKind:
     via: EntityKind | None = strawberry.field(
         description="The fluorophore it shows through"
     )
+    path: list[EntityKind] = strawberry.field(
+        description="From the fluorophore to the kind: the fluorophore, then each reagent in the chain"
+    )
     events: list[ProtocolEvent] = strawberry.field(
         description="The events that put it there, oldest first"
     )
@@ -957,5 +969,5 @@ class ChannelLabelling:
 
 
 def channel_labelling(info: Info, dataset: strawberry.ID) -> ChannelLabelling:
-    """What each channel of a dataset shows: its fluorophore, and the kinds the reagents carrying it bind."""
+    """What each channel of a dataset shows: its fluorophore, and where its bonds lead."""
     return cast(ChannelLabelling, labelling.channel_labelling(info, dataset))

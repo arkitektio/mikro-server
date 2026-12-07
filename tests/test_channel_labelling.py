@@ -4,6 +4,7 @@ import pytest
 from kante.context import HttpContext
 
 from core import models as core_models
+from entity.labelling import Bonds, reaches
 from mikro_server.schema import schema
 from tests import seed
 
@@ -23,7 +24,7 @@ query R($d: ID!) {
     channels {
       index
       fluorophores { kind { key } source }
-      shows { kind { key } source via { key } asserted }
+      shows { kind { key } source via { key } path { key } asserted }
       conflict
     }
   }
@@ -46,16 +47,16 @@ async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, di
     """Slice 3, stained chicken anti-MAP2 then goat anti-chicken AF488, imaged in c0 (488/520) and c1 ('DAPI')."""
     af488 = await kind(ctx, "AF488", excitationPeak="495 nm", emissionPeak="519 nm")
     dna = await kind(ctx, "DNA")
-    await kind(ctx, "DAPI", excitationPeak="358 nm", emissionPeak="461 nm", targets=dna)
-    chicken = await kind(ctx, "Chicken")
+    await kind(ctx, "DAPI", excitationPeak="358 nm", emissionPeak="461 nm", binds=[dna])
+    chicken_igg = await kind(ctx, "ChickenIgG")
     map2 = await kind(ctx, "MAP2")
-    await kind(ctx, "AntiMAP2", category="REAGENT", targets=map2, host=chicken)
+    await kind(ctx, "AntiMAP2", category="REAGENT", binds=[map2], bears=[chicken_igg])
     await kind(
         ctx,
         "GoatAntiChicken488",
         category="REAGENT",
-        targets=chicken,
-        fluorophore=af488,
+        binds=[chicken_igg],
+        bears=[af488],
     )
 
     async def entity(kind_key: str, name: str) -> str:
@@ -148,9 +149,14 @@ async def test_a_channel_shows_what_its_stain_binds(
             "kind": {"key": "MAP2"},
             "source": "DERIVED",
             "via": {"key": "AF488"},
+            "path": [
+                {"key": "AF488"},
+                {"key": "GoatAntiChicken488"},
+                {"key": "AntiMAP2"},
+            ],
             "asserted": False,
         }
-    ], "the secondary passes on the primary whose host it binds"
+    ], "the secondary binds the IgG the primary bears"
     assert channels[1]["fluorophores"] == [{"kind": {"key": "DAPI"}, "source": "NAME"}]
     assert [s["kind"]["key"] for s in channels[1]["shows"]] == ["DNA"], (
         "a dye binds without an event"
@@ -183,3 +189,27 @@ async def test_a_stored_label_the_stain_contradicts_is_reported(
         },
     )
     assert refused.errors and "no emission peak" in refused.errors[0].message
+
+
+async def test_a_shared_bond_does_not_leak_between_stains() -> None:
+    """Goat anti-mouse 488 and goat anti-rabbit 568 both bear GoatIgG; 488 must not reach rabbit's target."""
+    af488, af568, mouse, rabbit, goat, a, b, gam, gar, anti_a, anti_b = range(1, 12)
+    bonds = Bonds()
+    for subject, object_, verb in [
+        (anti_a, a, "BINDS"),
+        (anti_a, mouse, "BEARS"),
+        (anti_b, b, "BINDS"),
+        (anti_b, rabbit, "BEARS"),
+        (gam, mouse, "BINDS"),
+        (gam, goat, "BEARS"),
+        (gam, af488, "BEARS"),
+        (gar, rabbit, "BINDS"),
+        (gar, goat, "BEARS"),
+        (gar, af568, "BEARS"),
+    ]:
+        bonds.add(subject, object_, verb)
+    applied = {k: {1} for k in (anti_a, anti_b, gam, gar)}
+
+    found = reaches(af488, applied, set(), bonds)
+
+    assert [(r.target, r.path) for r in found] == [(a, (af488, gam, anti_a))]
