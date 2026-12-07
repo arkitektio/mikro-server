@@ -73,6 +73,7 @@ if TYPE_CHECKING:
     from core.types.column_options import ColorByOption
     from core.types.file_link import FileLink
     from core.types.folder import Folder
+    from core.types.scalar_dataset import ScalarDataset
     from core.types.sparse_dataset import SparseDataset
     from core.types.table_dataset import TableDataset
     from core.types.visualization import Visualization
@@ -129,7 +130,8 @@ Resident = Annotated[
     | Annotated["Fixture", strawberry.lazy("core.types.coords")]
     | Annotated["TableDataset", strawberry.lazy("core.types.table_dataset")]
     | Annotated["AnnotationCollection", strawberry.lazy("core.types.array_dataset")]
-    | Annotated["SparseDataset", strawberry.lazy("core.types.sparse_dataset")],
+    | Annotated["SparseDataset", strawberry.lazy("core.types.sparse_dataset")]
+    | Annotated["ScalarDataset", strawberry.lazy("core.types.scalar_dataset")],
     strawberry.union(
         "Resident",
         description="A piece of data living in a coordinate system. Data belongs to a space; the space belongs to nobody",
@@ -922,6 +924,10 @@ class TransformationPart:
     field: FieldPart | None = strawberry.field(
         description="(FIELD) The array whose values are the map; null on any other kind"
     )
+    constant: list[int] = strawberry.field(
+        default_factory=list,
+        description="(CONSTANT) The id per output axis every input point keys; empty on any other kind",
+    )
 
     @classmethod
     def from_edge(
@@ -972,6 +978,7 @@ class TransformationPart:
                     translation=params.get("translation") or [],
                     affine=params.get("affine") or [],
                     field=field,
+                    constant=params.get("constant") or [],
                 )
             )
         return parts

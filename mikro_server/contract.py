@@ -33,13 +33,15 @@ from mikro_server.vocabulary import (
     CHART_DESCRIPTORS,
     COORDINATE_ANCHOR_DESCRIPTORS,
     COORDINATE_SYSTEM_DESCRIPTORS,
+    ENTITY_DESCRIPTORS,
     FILE_DESCRIPTORS,
     FILE_LINK_DESCRIPTORS,
     FIXTURE_DESCRIPTORS,
     GRID_DESCRIPTORS,
     MESH_DESCRIPTORS,
-    METRIC_DESCRIPTORS,
     NETWORK_DESCRIPTORS,
+    PROTOCOL_EVENT_DESCRIPTORS,
+    SCALAR_DESCRIPTORS,
     SCENE_DESCRIPTORS,
     SPARSE_DESCRIPTORS,
     TABLE_DESCRIPTORS,
@@ -59,7 +61,7 @@ SCOPES = [
     ),
     Scope(
         key="mikro_write",
-        description="Upload and change images, datasets, scenes, lenses, charts, layers, folders, transformations and metrics.",
+        description="Upload and change images, datasets, scenes, lenses, charts, layers, folders, transformations and scalars.",
     ),
     Scope(
         key="mikro_annotate",
@@ -235,10 +237,53 @@ HOSTS = Hosts(
             descriptors=ANNOTATION_SHAPE_DESCRIPTORS,
         ),
         Structure(
-            identifier="@mikro/metric",
-            label="Metric",
-            description="One measurement recorded about an annotation or a dataset, by an app or a person: a quantity with a unit (an area, a count, an intensity), or a code a process emitted. Immutable; a correction supersedes it.",
-            descriptors=METRIC_DESCRIPTORS,
+            identifier="@mikro/scalardataset",
+            label="Scalar",
+            description="One value about one thing (an area, a count, a weight, a code a process emitted), derived from the data it was computed from. Immutable; a correction supersedes it.",
+            descriptors=SCALAR_DESCRIPTORS,
+        ),
+        Structure(
+            identifier="@mikro/entitykind",
+            label="Entity Kind",
+            description="A kind of thing data can be about: Animal, Slice, Cell, Nucleus, a marker such as MAP2.",
+        ),
+        Structure(
+            identifier="@mikro/entity",
+            label="Entity",
+            description="One thing in the world (an animal, a slice, a cell, a reagent lot): data measures or marks it, protocols happen to it.",
+            descriptors=ENTITY_DESCRIPTORS,
+        ),
+        Structure(
+            identifier="@mikro/atlas",
+            label="Atlas",
+            description="An atlas (Allen CCF, MNI152): a shared frame, its template and annotation volumes, and its structure tree.",
+        ),
+        Structure(
+            identifier="@mikro/atlasstructure",
+            label="Atlas Structure",
+            description="One structure of an atlas (CA1, the hippocampal formation): an index of its annotation volumes.",
+        ),
+        Structure(
+            identifier="@mikro/protocol",
+            label="Protocol",
+            description="A procedure: the roles its events fill and the parameters they carry, such as an injection, a fixation or a slicing.",
+        ),
+        Structure(
+            identifier="@mikro/measurementevent",
+            label="Measurement Event",
+            description="One time data was acquired (a Head CT, a confocal session): when, following which protocol, of which entities and regions.",
+            descriptors=PROTOCOL_EVENT_DESCRIPTORS,
+        ),
+        Structure(
+            identifier="@mikro/project",
+            label="Project",
+            description="One piece of work, such as a study: the entities added to it, and everything they are made of.",
+        ),
+        Structure(
+            identifier="@mikro/protocolevent",
+            label="Protocol Event",
+            description="One time a protocol was done, to which entities, with which parameters.",
+            descriptors=PROTOCOL_EVENT_DESCRIPTORS,
         ),
         Structure(
             identifier="@mikro/animation",
@@ -446,10 +491,22 @@ HOSTS = Hosts(
             description="An annotation (a hand-drawn region of interest) was drawn, changed or deleted, with the shape it is drawn as and the axes of its space.",
         ),
         Signal(
-            identifier="@mikro/metric",
+            identifier="@mikro/scalardataset",
             kinds=["CREATED", "DELETED"],
-            descriptors=_keys(METRIC_DESCRIPTORS),
-            description="A metric (one measurement) was recorded or deleted. Sent for a metric recorded on its own (createMetric), not for each of a batch (createMetrics): the change feed is where every metric is found.",
+            descriptors=_keys(SCALAR_DESCRIPTORS),
+            description="A scalar (one value) was recorded or deleted.",
+        ),
+        Signal(
+            identifier="@mikro/entity",
+            kinds=["CREATED", "UPDATED", "DELETED"],
+            descriptors=_keys(ENTITY_DESCRIPTORS),
+            description="An entity (an animal, a cell, a lot) was created, changed or deleted.",
+        ),
+        Signal(
+            identifier="@mikro/protocolevent",
+            kinds=["CREATED", "DELETED"],
+            descriptors=_keys(PROTOCOL_EVENT_DESCRIPTORS),
+            description="A protocol event was recorded or deleted.",
         ),
         Signal(
             identifier="@mikro/animation",
@@ -570,10 +627,7 @@ contract = Contract(
         ),
         # No `rekuest_hook`: the hook agent (`mikro_server.hook_agent`) has no action in this
         # release, and an agent with nothing to do is not offered to a hub.
-        # `feed`: the change feed of metrics, read by kraph with its instance key (internal network only).
-        offers=Offers(
-            endpoints={"rekuest_service": "_rekuest/service", "feed": "_feed"}
-        ),
+        offers=Offers(endpoints={"rekuest_service": "_rekuest/service"}),
         requires={"rekuest": ">=6"},
         hosts=HOSTS,
     ),

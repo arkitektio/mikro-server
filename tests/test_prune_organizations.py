@@ -2,14 +2,13 @@
 
 The command knows no mikro model (it is arkitekt-service's); these tests hold it to mikro's
 PROTECT/RESTRICT web -- datasets in their systems, a dataset derived from a lens, a refined
-shape, a correction superseding a metric, a scene's registration -- seeded through the writers.
+shape, a correction superseding a scalar, a scene's registration -- seeded through the writers.
 """
 
 from io import StringIO
 
 import arkitekt_datalayer.datalayer as datalayer_module
 import pytest
-from arkitekt_service.feed.models import FeedEntry
 from arkitekt_service.server import prune
 from asgiref.sync import sync_to_async
 from authentikate.models import Organization
@@ -21,7 +20,7 @@ from tests import seed
 from tests.test_annotation_lineage import CORNERS, _draw_from, _drawn_on
 from tests.test_cross_container_derivation import _derived
 from tests.test_lens_geometry import _draw
-from tests.test_metrics import CREATE, quantity, run
+from tests.test_scalars import CREATE, quantity, run
 from tests.test_store_purging import keys_in, put
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
@@ -42,14 +41,14 @@ def _owned(identifier: str) -> dict[str, int]:
 async def _everything(
     ctx: HttpContext, layer: datalayer_module.Datalayer, key: str
 ) -> None:
-    """An organization's lab: derived data, a refined shape, corrected metrics, a scene, a file and its bytes."""
+    """An organization's lab: derived data, a refined shape, corrected scalars, a scene, a file and its bytes."""
     raw = await seed.create_array_dataset(
         ctx, f"Raw-{key}", axes=seed.YX_AXES, shapes=[[64, 64]]
     )
     lens = await seed.create_lens(ctx, raw, [{"axis": "y", "start": 0, "stop": 32}])
     await _derived(ctx, f"Mask-{key}", lens=lens)
 
-    first = (await run(ctx, CREATE, {"input": quantity(raw)}))["createMetric"]
+    first = (await run(ctx, CREATE, {"input": quantity(raw)}))["createScalarDataset"]
     await run(
         ctx, CREATE, {"input": quantity(raw, magnitude=30.9, supersedes=first["id"])}
     )
@@ -75,7 +74,7 @@ async def test_an_organization_is_pruned_through_every_link_and_its_bytes_go(
     other_org_context: HttpContext,
     buckets: datalayer_module.Datalayer,
 ) -> None:
-    """Derived data, refined shapes, corrected metrics and a registered scene all go; kraph hears of the metrics."""
+    """Derived data, refined shapes, corrected scalars and a registered scene all go."""
     ctx = authenticated_context
     await _everything(ctx, buckets, "ours")
     _, collection = await _drawn_on(ctx)
@@ -122,13 +121,6 @@ async def test_an_organization_is_pruned_through_every_link_and_its_bytes_go(
 
     assert await sync_to_async(keys_in)(buckets, "bigfile") == {"theirs"}, (
         "the bytes went with their store"
-    )
-
-    deleted = [
-        e async for e in FeedEntry.objects.filter(feed="@mikro/metric", kind="DELETED")
-    ]
-    assert len(deleted) == 2 and {e.organization for e in deleted} == {OURS}, (
-        "kraph hears of every metric that went"
     )
 
     assert "Nothing to prune" in await sync_to_async(_prune)("--only", OURS, "--yes")

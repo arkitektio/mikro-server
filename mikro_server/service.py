@@ -20,6 +20,7 @@ from arkitekt_service.collaborations import items as collaboration_items
 from arkitekt_service.service import Service, organization_of
 from django.db.models.signals import post_save
 
+from atlas import models as atlas_models
 from chart import models as chart_models
 from chart.logic import chart as chart_logic
 from core import models
@@ -35,15 +36,20 @@ from core.descriptors import (
     lens_descriptors,
     mesh_descriptors,
     network_descriptors,
+    scalar_descriptors,
     scene_descriptors,
     sparse_descriptors,
     table_descriptors,
     transformation_descriptors,
 )
+from entity import models as entity_models
+from entity.descriptors import (
+    entity_descriptors,
+    measurement_event_descriptors,
+    protocol_event_descriptors,
+)
 from grid import models as grid_models
 from grid.logic import grid as grid_logic
-from metric import logic as metric_logic
-from metric import models as metric_models
 from mikro_server.contract import contract
 
 service = Service(
@@ -225,8 +231,28 @@ sparsedataset = service.structure(
     describe=sparse_descriptors,
     depends=_stored_needs,
 )
-metric = service.structure(
-    metric_models.Metric, "@mikro/metric", describe=metric_logic.describe
+scalardataset = service.structure(
+    models.ScalarDataset, "@mikro/scalardataset", describe=scalar_descriptors
+)
+entitykind = service.structure(entity_models.EntityKind, "@mikro/entitykind")
+atlas = service.structure(atlas_models.Atlas, "@mikro/atlas")
+atlasstructure = service.structure(
+    atlas_models.AtlasStructure, "@mikro/atlasstructure"
+)
+entity = service.structure(
+    entity_models.Entity, "@mikro/entity", describe=entity_descriptors
+)
+protocol = service.structure(entity_models.Protocol, "@mikro/protocol")
+project = service.structure(entity_models.Project, "@mikro/project")
+measurementevent = service.structure(
+    entity_models.MeasurementEvent,
+    "@mikro/measurementevent",
+    describe=measurement_event_descriptors,
+)
+protocolevent = service.structure(
+    entity_models.ProtocolEvent,
+    "@mikro/protocolevent",
+    describe=protocol_event_descriptors,
 )
 # The coordinate graph, the links and schemas beside the data, and the stores under it. Per
 # concrete store kind, for the reason a lens is: `post_save` never fires for the polymorphic base.
@@ -291,9 +317,9 @@ service.model_signal(
 )
 service.model_signal(animation, organization=org)
 service.model_signal(sparsedataset, organization=org)
-# A metric recorded on its own; a batch (`createMetrics`) is a bulk insert and sends none -- the
-# change feed (`metric.feed`) is where a reader finds every metric.
-service.model_signal(metric, organization=org)
+service.model_signal(scalardataset, organization=org)
+service.model_signal(entity, organization=org)
+service.model_signal(protocolevent, organization=org)
 service.model_signal(coordinatesystem, organization=org)
 service.model_signal(transformation, organization=org)
 service.model_signal(coordinateanchor, organization=org)

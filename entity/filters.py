@@ -1,0 +1,456 @@
+import datetime
+
+import kante
+import strawberry
+from django.db.models import Q, QuerySet
+from kante.types import Info
+from strawberry import auto
+from strawberry_django.filters import FilterLookup
+
+from core.filters import (
+    REQUIRES_DESCRIPTION,
+    CreatedWithAppFilterMixin,
+    IdsFilterMixin,
+    OwnedFilterMixin,
+    PinnedFilterMixin,
+)
+from core.logic import descriptor_filter
+from core.logic.descriptor_filter import DescriptorConstraintInput
+from core.scoping import get_for_org
+from entity import enums, logic, models
+
+
+@strawberry.input(description="Entities that underwent a protocol (any version of it)")
+class UnderwentInput:
+    protocol: strawberry.ID
+    role: str | None = None
+    after: datetime.datetime | None = None
+    before: datetime.datetime | None = None
+    inherited: bool = strawberry.field(
+        default=True,
+        description="Count what an entity is part of: a cell was injected because its mouse was",
+    )
+
+
+@strawberry.input(description="An entity and how deep below it")
+class PartOfInput:
+    entity: strawberry.ID
+    depth: int = logic.MAX_TREE_DEPTH
+
+
+@strawberry.input(description="The entities of a project")
+class InProjectInput:
+    project: strawberry.ID
+    inherited: bool = strawberry.field(
+        default=True,
+        description="Count what its members are made of: a mouse's slices and cells",
+    )
+
+
+@kante.filter_type(models.EntityKind)
+class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin):
+    @kante.filter_field(description=REQUIRES_DESCRIPTION)
+    def requires(
+        self,
+        info: Info,
+        queryset: QuerySet,
+        value: list[DescriptorConstraintInput],
+        prefix: str,
+    ) -> tuple[QuerySet, Q]:
+        return descriptor_filter.requires(models.EntityKind, queryset, value, prefix)
+
+    id: auto
+    key: FilterLookup[str] | None
+
+    @kante.filter_field(description="Search key and label (case-insensitive substring)")
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}key__icontains": value}) | Q(
+            **{f"{prefix}label__icontains": value}
+        )
+
+    @kante.filter_field(description="Only kinds of these categories")
+    def category(self, info: Info, value: list[enums.KindCategory], prefix: str) -> Q:
+        return Q(**{f"{prefix}category__in": [c.value for c in value]})
+
+
+@kante.filter_type(models.Entity)
+class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
+    @kante.filter_field(description=REQUIRES_DESCRIPTION)
+    def requires(
+        self,
+        info: Info,
+        queryset: QuerySet,
+        value: list[DescriptorConstraintInput],
+        prefix: str,
+    ) -> tuple[QuerySet, Q]:
+        return descriptor_filter.requires(models.Entity, queryset, value, prefix)
+
+    id: auto
+    name: FilterLookup[str] | None
+    reference: FilterLookup[str] | None
+
+    @kante.filter_field(description="Search by name (case-insensitive substring)")
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}name__icontains": value})
+
+    @kante.filter_field(description="Only entities of this kind (its id)")
+    def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}kind_id": value})
+
+    @kante.filter_field(description="Only entities of this kind (its key)")
+    def kind_key(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}kind__key": value})
+
+    @kante.filter_field(
+        description="Only entities whose kind is of these categories: SUBJECT, SPECIMEN, ..."
+    )
+    def category(self, info: Info, value: list[enums.KindCategory], prefix: str) -> Q:
+        return Q(**{f"{prefix}kind__category__in": [c.value for c in value]})
+
+    @kante.filter_field(
+        description="Only the parts of this entity, transitively (not the entity itself)"
+    )
+    def part_of(self, info: Info, value: PartOfInput, prefix: str) -> Q:
+        ids = logic.descendant_ids([int(value.entity)], value.depth) - {
+            int(value.entity)
+        }
+        return Q(**{f"{prefix}id__in": ids})
+
+    @kante.filter_field(description="Only the entities of a project")
+    def project(self, info: Info, value: InProjectInput, prefix: str) -> Q:
+        project = get_for_org(models.Project, info, pk=value.project)
+        ids = logic.project_entity_ids(project, value.inherited)
+        return Q(**{f"{prefix}id__in": ids})
+
+    @kante.filter_field(description="Only entities that underwent a protocol")
+    def underwent(self, info: Info, value: UnderwentInput, prefix: str) -> Q:
+        ids = logic.underwent_entity_ids(
+            info,
+            protocol=str(value.protocol),
+            role=value.role,
+            after=value.after,
+            before=value.before,
+            inherited=value.inherited,
+        )
+        return Q(**{f"{prefix}id__in": ids})
+
+    @kante.filter_field(
+        description="Only entities measured by data of this array dataset (any of its anchors)"
+    )
+    def measured_in(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        mentions = models.InstanceMention.objects.filter(
+            verb=enums.InstanceVerbChoices.MEASURES, anchor__dataset_id=value
+        )
+        return Q(**{f"{prefix}id__in": mentions.values("entity_id")})
+
+    @kante.filter_field(
+        description="Only entities marked by a shape of this annotation collection"
+    )
+    def marked_in(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        mentions = models.InstanceMention.objects.filter(
+            annotation__collection_id=value
+        )
+        return Q(**{f"{prefix}id__in": mentions.values("entity_id")})
+
+
+@kante.filter_type(models.InstanceMention)
+class InstanceMentionFilter(IdsFilterMixin):
+    id: auto
+
+    @kante.filter_field(description="Only mentions saying this")
+    def verb(self, info: Info, value: enums.InstanceVerb, prefix: str) -> Q:
+        return Q(**{f"{prefix}verb": value.value})
+
+    @kante.filter_field(description="Only mentions of this entity")
+    def entity(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}entity_id": value})
+
+    @kante.filter_field(
+        description="Only mentions of this entity or anything it is made of: all data of Mouse 7, its slices and cells"
+    )
+    def within(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}entity_id__in": logic.descendant_ids([int(value)])})
+
+    @kante.filter_field(
+        description="Only data taken in this region (a REGION kind's id)"
+    )
+    def region(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}region_id": value})
+
+    @kante.filter_field(
+        description="Only data acquired by this measurement (any record of it)"
+    )
+    def measurement(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        event = get_for_org(models.MeasurementEvent, info, pk=value)
+        return Q(**{f"{prefix}event_id__in": logic.measurement_chain(event)})
+
+    @kante.filter_field(description="Only mentions of entities of this kind (its key)")
+    def kind_key(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}entity__kind__key": value})
+
+    @kante.filter_field(
+        description="Only mentions from this array dataset: its anchors and its mask labels"
+    )
+    def dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}anchor__dataset_id": value}) | Q(
+            **{f"{prefix}segmentation__dataset_id": value}
+        )
+
+    @kante.filter_field(
+        description="Only mentions from shapes of this annotation collection"
+    )
+    def annotation_collection(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}annotation__collection_id": value})
+
+    @kante.filter_field(description="Only mentions from this shape")
+    def annotation(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}annotation_id": value})
+
+    @kante.filter_field(description="Only mentions from this anchor")
+    def anchor(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}anchor_id": value})
+
+    @kante.filter_field(description="Only mentions from anchors of this table dataset")
+    def table_dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}anchor__table_id": value})
+
+    @kante.filter_field(description="Only mentions from anchors of this sparse dataset")
+    def sparse_dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}anchor__sparse_id": value})
+
+    @kante.filter_field(description="Only mentions from this scalar")
+    def scalar(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}scalar_id": value})
+
+    @kante.filter_field(
+        description="Only mentions of a project's entities and their parts"
+    )
+    def project(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        project = get_for_org(models.Project, info, pk=value)
+        return Q(**{f"{prefix}entity_id__in": logic.project_entity_ids(project)})
+
+    @kante.filter_field(
+        description="Only mentions of entities that underwent a protocol"
+    )
+    def underwent(self, info: Info, value: UnderwentInput, prefix: str) -> Q:
+        ids = logic.underwent_entity_ids(
+            info,
+            protocol=str(value.protocol),
+            role=value.role,
+            after=value.after,
+            before=value.before,
+            inherited=value.inherited,
+        )
+        return Q(**{f"{prefix}entity_id__in": ids})
+
+
+@kante.filter_type(models.ClassMention)
+class ClassMentionFilter(IdsFilterMixin):
+    id: auto
+
+    @kante.filter_field(description="Only mentions saying this")
+    def verb(self, info: Info, value: enums.ClassVerb, prefix: str) -> Q:
+        return Q(**{f"{prefix}verb": value.value})
+
+    @kante.filter_field(description="Only mentions of this kind (its id)")
+    def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}kind_id": value})
+
+    @kante.filter_field(description="Only mentions of this kind (its key)")
+    def kind_key(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}kind__key": value})
+
+    @kante.filter_field(
+        description="Only mentions from this array dataset: its anchors and its mask labels"
+    )
+    def dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}anchor__dataset_id": value}) | Q(
+            **{f"{prefix}segmentation__dataset_id": value}
+        )
+
+    @kante.filter_field(
+        description="Only mentions from shapes of this annotation collection"
+    )
+    def annotation_collection(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}annotation__collection_id": value})
+
+    @kante.filter_field(description="Only mentions from this shape")
+    def annotation(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}annotation_id": value})
+
+    @kante.filter_field(description="Only mentions from this anchor")
+    def anchor(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}anchor_id": value})
+
+    @kante.filter_field(description="Only mentions from anchors of this table dataset")
+    def table_dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}anchor__table_id": value})
+
+    @kante.filter_field(description="Only mentions from anchors of this sparse dataset")
+    def sparse_dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}anchor__sparse_id": value})
+
+
+@kante.filter_type(models.Protocol)
+class ProtocolFilter(IdsFilterMixin, OwnedFilterMixin):
+    @kante.filter_field(description=REQUIRES_DESCRIPTION)
+    def requires(
+        self,
+        info: Info,
+        queryset: QuerySet,
+        value: list[DescriptorConstraintInput],
+        prefix: str,
+    ) -> tuple[QuerySet, Q]:
+        return descriptor_filter.requires(models.Protocol, queryset, value, prefix)
+
+    id: auto
+    name: FilterLookup[str] | None
+
+    @kante.filter_field(description="Search by name (case-insensitive substring)")
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}name__icontains": value})
+
+    @kante.filter_field(
+        description="Only protocols with a role admitting kinds of this category (REAGENT: those using reagents)"
+    )
+    def uses(self, info: Info, value: enums.KindCategory, prefix: str) -> Q:
+        return Q(**{f"{prefix}roles__contains": [{"categories": [value.value]}]})
+
+
+@kante.filter_type(models.ProtocolEvent)
+class ProtocolEventFilter(IdsFilterMixin, OwnedFilterMixin):
+    @kante.filter_field(description=REQUIRES_DESCRIPTION)
+    def requires(
+        self,
+        info: Info,
+        queryset: QuerySet,
+        value: list[DescriptorConstraintInput],
+        prefix: str,
+    ) -> tuple[QuerySet, Q]:
+        return descriptor_filter.requires(models.ProtocolEvent, queryset, value, prefix)
+
+    id: auto
+
+    @kante.filter_field(description="Only events that started at or after this")
+    def after(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
+        return Q(**{f"{prefix}start__gte": value})
+
+    @kante.filter_field(description="Only events that started at or before this")
+    def before(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
+        return Q(**{f"{prefix}start__lte": value})
+
+    @kante.filter_field(
+        description="Only events of this protocol, whichever version they followed"
+    )
+    def protocol(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}protocol_id": value})
+
+    @kante.filter_field(
+        description="Only events that followed this version (a `ProtocolVersion` id)"
+    )
+    def protocol_version(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}protocol_version_id": value})
+
+    @kante.filter_field(description="Only events this entity took part in")
+    def entity(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}participants__entity_id": value})
+
+    @kante.filter_field(
+        description="Only events of a project's entities, their parts, and what its members are part of"
+    )
+    def project(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        project = get_for_org(models.Project, info, pk=value)
+        return Q(**{f"{prefix}id__in": logic.project_event_ids(project)})
+
+    @kante.filter_field(
+        description="Only the heads of correction chains, retractions dropped"
+    )
+    def current(self, info: Info, value: bool, prefix: str) -> Q:
+        head = Q(**{f"{prefix}superseded_by__isnull": True, f"{prefix}retracts": False})
+        return head if value else ~head
+
+
+@kante.filter_type(models.Project)
+class ProjectFilter(IdsFilterMixin, OwnedFilterMixin, PinnedFilterMixin):
+    @kante.filter_field(description=REQUIRES_DESCRIPTION)
+    def requires(
+        self,
+        info: Info,
+        queryset: QuerySet,
+        value: list[DescriptorConstraintInput],
+        prefix: str,
+    ) -> tuple[QuerySet, Q]:
+        return descriptor_filter.requires(models.Project, queryset, value, prefix)
+
+    id: auto
+    name: FilterLookup[str] | None
+
+    @kante.filter_field(description="Search by name (case-insensitive substring)")
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}name__icontains": value})
+
+    @kante.filter_field(
+        description="Only projects holding this entity: as a member, or through what it is part of"
+    )
+    def entity(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        holding = models.Project.objects.filter(
+            entities__in=logic.ancestor_ids([int(value)])
+        )
+        return Q(**{f"{prefix}id__in": holding.values("id")})
+
+
+@kante.filter_type(models.MeasurementEvent)
+class MeasurementEventFilter(IdsFilterMixin, OwnedFilterMixin):
+    @kante.filter_field(description=REQUIRES_DESCRIPTION)
+    def requires(
+        self,
+        info: Info,
+        queryset: QuerySet,
+        value: list[DescriptorConstraintInput],
+        prefix: str,
+    ) -> tuple[QuerySet, Q]:
+        return descriptor_filter.requires(
+            models.MeasurementEvent, queryset, value, prefix
+        )
+
+    id: auto
+
+    @kante.filter_field(description="Search by name (case-insensitive substring)")
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}name__icontains": value})
+
+    @kante.filter_field(description="Only measurements that started at or after this")
+    def after(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
+        return Q(**{f"{prefix}start__gte": value})
+
+    @kante.filter_field(description="Only measurements that started at or before this")
+    def before(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
+        return Q(**{f"{prefix}start__lte": value})
+
+    @kante.filter_field(
+        description="Only measurements following this protocol, whichever version"
+    )
+    def protocol(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}protocol_id": value})
+
+    @kante.filter_field(
+        description="Only current measurements of this entity or anything it is made of"
+    )
+    def entity(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        ids = logic.measurement_ids_of(logic.descendant_ids([int(value)]))
+        return Q(**{f"{prefix}id__in": ids})
+
+    @kante.filter_field(
+        description="Only current measurements of a project's entities and their parts"
+    )
+    def project(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        project = get_for_org(models.Project, info, pk=value)
+        ids = logic.measurement_ids_of(logic.project_entity_ids(project))
+        return Q(**{f"{prefix}id__in": ids})
+
+    @kante.filter_field(
+        description="Only the heads of correction chains, retractions dropped"
+    )
+    def current(self, info: Info, value: bool, prefix: str) -> Q:
+        head = Q(**{f"{prefix}superseded_by__isnull": True, f"{prefix}retracts": False})
+        return head if value else ~head

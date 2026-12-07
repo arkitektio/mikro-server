@@ -326,6 +326,7 @@ def _step(n: str, *, down: bool) -> str:
         # A key (`graph.is_dereference`) is never lineage: it says which object a pixel is.
         # Containment, as `graph.dereference_q`: false, never NULL, on an edge with no such part.
         f"""WHERE NOT (t.{t["parts"]} @> '[{{"kind": "FIELD", "params": {{"dereference": true}}}}]'::jsonb) """
+        f"""AND NOT (t.{t["parts"]} @> '[{{"kind": "CONSTANT"}}]'::jsonb) """
         f"AND t.{t['organization']} = %(org)s OFFSET 0"
     )
     if down:

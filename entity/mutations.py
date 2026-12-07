@@ -1,0 +1,730 @@
+import datetime
+from typing import cast
+
+import kante
+import strawberry
+from django.db import transaction
+from django.db.models import ProtectedError
+from kante.types import Info
+from pydantic import BaseModel, Field
+
+from core.creation import CreationContext
+from core.input_unions import prose_errors
+from core.mutations._generic import assert_app_may_delete
+from core.scoping import get_for_org
+from entity import enums, logic, models, types
+
+# --- kinds and entities ---------------------------------------------------------------------
+
+
+@strawberry.input(description="A kind, made on first ask")
+class EnsureEntityKindInput:
+    key: str = strawberry.field(
+        description="One word, unique per organization: `Cell`, `PyramidalCell`, `MAP2`"
+    )
+    label: str | None = None
+    description: str | None = None
+    category: enums.KindCategory | None = strawberry.field(
+        default=None,
+        description="What its entities are; an existing kind without one takes it",
+    )
+
+
+def ensure_entity_kind(info: Info, input: EnsureEntityKindInput) -> types.EntityKind:
+    return cast(
+        types.EntityKind,
+        logic.ensure_kind(
+            info,
+            input.key,
+            input.label,
+            input.description,
+            input.category.value if input.category else None,
+        ),
+    )
+
+
+@strawberry.input(
+    description="Relabel, redescribe or recategorize a kind. Its key is fixed"
+)
+class UpdateEntityKindInput:
+    id: strawberry.ID
+    label: str | None = None
+    description: str | None = None
+    category: enums.KindCategory | None = None
+
+
+def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.EntityKind:
+    kind = get_for_org(models.EntityKind, info, pk=input.id)
+    if input.label is not None:
+        kind.label = input.label
+    if input.description is not None:
+        kind.description = input.description
+    kind.save(update_fields=["label", "description"])
+    if input.category is not None:
+        region = enums.KindCategoryChoices.REGION.value
+        if (
+            kind.category == region
+            and input.category.value != region
+            and models.InstanceMention.objects.filter(region=kind).exists()
+        ):
+            raise ValueError(
+                f"Measurements name {kind.key} as their region; it stays a REGION"
+            )
+        models.EntityKind.objects.filter(pk=kind.pk).update(
+            category=input.category.value
+        )
+        kind.refresh_from_db(fields=["category"])
+    return cast(types.EntityKind, kind)
+
+
+@strawberry.input(
+    description="An entity; with a `reference`, the one already holding it is returned"
+)
+class CreateEntityInput:
+    name: str
+    kind: strawberry.ID | None = strawberry.field(
+        default=None, description="Its kind, by id"
+    )
+    kind_key: str | None = strawberry.field(
+        default=None, description="Its kind, by key (made on first ask)"
+    )
+    part_of: strawberry.ID | None = strawberry.field(
+        default=None, description="The one thing it is part of"
+    )
+    frame: strawberry.ID | None = strawberry.field(
+        default=None, description="Its own coordinate system, if it has one"
+    )
+    reference: str | None = strawberry.field(
+        default=None,
+        description="Get-or-create identity: a URI (`mgi:animal/4411`) is global per organization, a plain key your app's",
+    )
+    description: str | None = None
+
+
+def create_entity(info: Info, input: CreateEntityInput) -> types.Entity:
+    return cast(
+        types.Entity,
+        logic.create_entity(
+            info,
+            kind=logic.resolve_kind(info, id=input.kind, key=input.kind_key),
+            name=input.name,
+            part_of=input.part_of,
+            frame=input.frame,
+            reference=input.reference,
+            description=input.description,
+        ),
+    )
+
+
+@strawberry.input(
+    description="Rename or redescribe an entity, or set its frame. What it is part of is fixed"
+)
+class UpdateEntityInput:
+    id: strawberry.ID
+    name: str | None = None
+    description: str | None = None
+    frame: strawberry.ID | None = None
+
+
+def update_entity(info: Info, input: UpdateEntityInput) -> types.Entity:
+    from core import models as core_models
+
+    entity = get_for_org(models.Entity, info, pk=input.id)
+    if input.name is not None:
+        entity.name = input.name
+    if input.description is not None:
+        entity.description = input.description
+    if input.frame is not None:
+        entity.frame = get_for_org(core_models.CoordinateSystem, info, pk=input.frame)
+    entity.save()
+    return cast(types.Entity, entity)
+
+
+@strawberry.input(
+    description="Delete by id; `cascade` also takes its parts, mentions and participations"
+)
+class DeleteEntityInput:
+    id: strawberry.ID
+    cascade: bool = False
+
+
+def delete_entity(info: Info, input: DeleteEntityInput) -> strawberry.ID:
+    entity = get_for_org(models.Entity, info, pk=input.id)
+    assert_app_may_delete(info, entity)
+    with transaction.atomic():
+        if input.cascade:
+            ids = logic.descendant_ids([entity.pk])
+            models.InstanceMention.objects.filter(entity_id__in=ids).delete()
+            models.Participant.objects.filter(entity_id__in=ids).delete()
+            # Leaves first: `part_of` is PROTECT.
+            for depth_ids in reversed(_levels(entity.pk)):
+                models.Entity.objects.filter(pk__in=depth_ids).delete()
+            return input.id
+        try:
+            entity.delete()
+        except ProtectedError as error:
+            names = sorted({type(o).__name__ for o in error.protected_objects})
+            raise ValueError(
+                f"'{entity.name}' still has {', '.join(names)}; delete those first or pass `cascade: true`"
+            ) from error
+    return input.id
+
+
+def _levels(root: int) -> list[set[int]]:
+    levels, frontier = [{root}], {root}
+    while frontier:
+        frontier = set(
+            models.Entity.objects.filter(part_of_id__in=frontier).values_list(
+                "pk", flat=True
+            )
+        )
+        if frontier:
+            levels.append(frontier)
+    return levels
+
+
+@strawberry.input(description="Delete a kind nothing is of and nothing mentions")
+class DeleteEntityKindInput:
+    id: strawberry.ID
+
+
+def delete_entity_kind(info: Info, input: DeleteEntityKindInput) -> strawberry.ID:
+    kind = get_for_org(models.EntityKind, info, pk=input.id)
+    assert_app_may_delete(info, kind)
+    try:
+        kind.delete()
+    except ProtectedError as error:
+        raise ValueError(
+            f"Entities or mentions still name the kind {kind.key}"
+        ) from error
+    return input.id
+
+
+# --- mentions -------------------------------------------------------------------------------
+
+
+@strawberry.input(
+    description="What a mention points from: exactly one (`label` goes with `segmentation`)"
+)
+class MentionSourceInput:
+    anchor: strawberry.ID | None = strawberry.field(
+        default=None, description="A coordinate anchor: a dataset, or a position in it"
+    )
+    annotation: strawberry.ID | None = strawberry.field(
+        default=None, description="A shape"
+    )
+    segmentation: strawberry.ID | None = strawberry.field(
+        default=None, description="The anchor carrying a mask's Segmentation spoke"
+    )
+    label: int | None = strawberry.field(
+        default=None, description="The mask value (positive)"
+    )
+    scalar: strawberry.ID | None = strawberry.field(
+        default=None, description="A scalar dataset"
+    )
+
+    def spec(self) -> logic.SourceSpec:
+        return logic.SourceSpec(
+            anchor=self.anchor,
+            annotation=self.annotation,
+            segmentation=self.segmentation,
+            label=self.label,
+            scalar=self.scalar,
+        )
+
+
+@strawberry.input(
+    description="Data about one thing (MEASURES: an anchor or a scalar), or where it is (MARKS: a shape or an instance-mask label)"
+)
+class CreateInstanceMentionInput:
+    verb: enums.InstanceVerb
+    entity: strawberry.ID
+    source: MentionSourceInput
+    measurement: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="(MEASURES from an anchor) The measurement that acquired the data",
+    )
+    region: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="(MEASURES from an anchor) Where in the entity: a REGION kind's id",
+    )
+    region_key: str | None = strawberry.field(
+        default=None, description="As `region`, by key (made as a REGION on first ask)"
+    )
+
+
+def create_instance_mention(
+    info: Info, input: CreateInstanceMentionInput
+) -> types.InstanceMention:
+    event = (
+        get_for_org(models.MeasurementEvent, info, pk=input.measurement)
+        if input.measurement
+        else None
+    )
+    mention = logic.create_instance_mention(
+        info,
+        verb=input.verb.value,
+        entity=input.entity,
+        source=input.source.spec(),
+        event=event,
+        region=logic.resolve_region(info, id=input.region, key=input.region_key),
+    )
+    return cast(types.InstanceMention, mention)
+
+
+@strawberry.input(
+    description="Data showing a kind (LABELS: an anchor) or one of it (CLASSIFIES: a shape or a semantic-mask label)"
+)
+class CreateClassMentionInput:
+    verb: enums.ClassVerb
+    source: MentionSourceInput
+    kind: strawberry.ID | None = None
+    kind_key: str | None = None
+
+
+def create_class_mention(
+    info: Info, input: CreateClassMentionInput
+) -> types.ClassMention:
+    mention = logic.create_class_mention(
+        info,
+        verb=input.verb.value,
+        kind=logic.resolve_kind(info, id=input.kind, key=input.kind_key),
+        source=input.source.spec(),
+    )
+    return cast(types.ClassMention, mention)
+
+
+@strawberry.input(description="One mask value and the entity it marks")
+class LabelInstanceInput:
+    label: int
+    entity: strawberry.ID
+
+
+@strawberry.input(description="One mask value and the kind it classifies")
+class LabelClassInput:
+    label: int
+    kind_key: str
+
+
+@strawberry.input(description="A whole mask's labels in one call")
+class MentionLabelsInput:
+    segmentation: strawberry.ID = strawberry.field(
+        description="The anchor carrying the mask's Segmentation spoke"
+    )
+    instances: list[LabelInstanceInput] | None = None
+    classes: list[LabelClassInput] | None = None
+
+
+@strawberry.type(description="The mentions a mask's labels made")
+class LabelMentions:
+    instances: list[types.InstanceMention]
+    classes: list[types.ClassMention]
+
+
+def mention_labels(info: Info, input: MentionLabelsInput) -> LabelMentions:
+    marked, classified = logic.mention_labels(
+        info,
+        segmentation=input.segmentation,
+        instances=[(i.label, i.entity) for i in input.instances or []],
+        classes=[
+            (c.label, logic.ensure_kind(info, c.kind_key)) for c in input.classes or []
+        ],
+    )
+    return LabelMentions(instances=marked, classes=classified)  # type: ignore[arg-type]
+
+
+@strawberry.input(description="Delete a mention by id")
+class DeleteMentionInput:
+    id: strawberry.ID
+
+
+def delete_instance_mention(info: Info, input: DeleteMentionInput) -> strawberry.ID:
+    mention = get_for_org(models.InstanceMention, info, pk=input.id)
+    assert_app_may_delete(info, mention)
+    mention.delete()
+    return input.id
+
+
+def delete_class_mention(info: Info, input: DeleteMentionInput) -> strawberry.ID:
+    mention = get_for_org(models.ClassMention, info, pk=input.id)
+    assert_app_may_delete(info, mention)
+    mention.delete()
+    return input.id
+
+
+# --- protocols ------------------------------------------------------------------------------
+
+
+class RoleModel(BaseModel):
+    key: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    direction: enums.RoleDirection = enums.RoleDirection.IN
+    kinds: list[str] | None = None
+    categories: list[enums.KindCategory] | None = None
+    min: int = Field(default=0, ge=0)
+    max: int | None = Field(default=None, ge=0)
+
+
+class ParameterModel(BaseModel):
+    key: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    type: enums.ParameterType
+    unit: str | None = None
+
+
+class CreateProtocolInputModel(BaseModel):
+    name: str
+    description: str | None = None
+    document: list | None = None
+    roles: list[RoleModel] | None = None
+    parameters: list[ParameterModel] | None = None
+    participant_parameters: list[ParameterModel] | None = None
+    action: str | None = None
+
+
+@kante.pydantic_input(
+    RoleModel,
+    description="A role events fill: who goes in (IN) or comes out (OUT), of which kinds, how many",
+)
+class RoleInput:
+    key: str
+    direction: enums.RoleDirection = enums.RoleDirection.IN
+    kinds: list[str] | None = strawberry.field(
+        default=None, description="Kind keys it admits; with `categories` empty, any"
+    )
+    categories: list[enums.KindCategory] | None = strawberry.field(
+        default=None,
+        description="Kind categories it admits besides `kinds`: REAGENT takes any reagent",
+    )
+    min: int = 0
+    max: int | None = None
+
+
+@kante.pydantic_input(
+    ParameterModel,
+    description="A parameter: its key, type and unit (a number is in this unit)",
+)
+class ParameterInput:
+    key: str
+    type: enums.ParameterType
+    unit: str | None = None
+
+
+@prose_errors
+@kante.pydantic_input(
+    CreateProtocolInputModel,
+    description="A procedure; change it later with `updateProtocol`",
+)
+class CreateProtocolInput:
+    name: str
+    description: str | None = None
+    document: strawberry.scalars.JSON | None = strawberry.field(
+        default=None,
+        description="The written procedure (Plate nodes); its text becomes `description`",
+    )
+    roles: list[RoleInput] | None = None
+    parameters: list[ParameterInput] | None = None
+    participant_parameters: list[ParameterInput] | None = None
+    action: str | None = strawberry.field(
+        default=None, description="The rekuest action that performs it, if an app does"
+    )
+
+
+def create_protocol(info: Info, input: CreateProtocolInput) -> types.Protocol:
+    model = input.to_pydantic()
+    return cast(
+        types.Protocol,
+        logic.create_protocol(
+            info,
+            name=model.name,
+            description=model.description,
+            document=model.document,
+            roles=[r.model_dump(mode="json") for r in model.roles or []],
+            parameters=[p.model_dump(mode="json") for p in model.parameters or []],
+            participant_parameters=[
+                p.model_dump(mode="json") for p in model.participant_parameters or []
+            ],
+            action=model.action,
+        ),
+    )
+
+
+@strawberry.input(description="Delete a protocol no event cites")
+class DeleteProtocolInput:
+    id: strawberry.ID
+
+
+def delete_protocol(info: Info, input: DeleteProtocolInput) -> strawberry.ID:
+    protocol = get_for_org(models.Protocol, info, pk=input.id)
+    assert_app_may_delete(info, protocol)
+    try:
+        protocol.delete()
+    except ProtectedError as error:
+        raise ValueError(
+            f"Events or newer versions still cite '{protocol.name}'"
+        ) from error
+    return input.id
+
+
+@strawberry.input(
+    description="An entity in a role: an existing one (`entity`), or for an OUT role a new one (`kindKey`, `name`)"
+)
+class ParticipantInput:
+    role: str
+    entity: strawberry.ID | None = None
+    parameters: strawberry.scalars.JSON | None = None
+    kind_key: str | None = None
+    name: str | None = None
+    part_of: strawberry.ID | None = None
+    reference: str | None = None
+
+
+@strawberry.input(
+    description="One time a protocol was done. `supersedes` corrects an event; with `retracts` it withdraws it"
+)
+class RecordProtocolEventInput:
+    protocol: strawberry.ID
+    start: datetime.datetime
+    end: datetime.datetime | None = None
+    parameters: strawberry.scalars.JSON | None = None
+    participants: list[ParticipantInput] | None = None
+    note: str | None = None
+    supersedes: strawberry.ID | None = None
+    retracts: bool = False
+
+
+def record_protocol_event(
+    info: Info, input: RecordProtocolEventInput
+) -> types.ProtocolEvent:
+    event = logic.record_event(
+        info,
+        protocol=input.protocol,
+        start=input.start,
+        end=input.end,
+        parameters=cast(dict[str, object], input.parameters or {}),
+        participants=[
+            logic.ParticipantSpec(
+                role=p.role,
+                entity=p.entity,
+                parameters=cast(dict[str, object], p.parameters or {}),
+                kind=p.kind_key,
+                name=p.name,
+                part_of=p.part_of,
+                reference=p.reference,
+            )
+            for p in input.participants or []
+        ],
+        note=input.note,
+        supersedes=input.supersedes,
+        retracts=input.retracts,
+    )
+    return cast(types.ProtocolEvent, event)
+
+
+# --- projects -------------------------------------------------------------------------------
+
+
+@strawberry.input(description="A project, with the entities it starts with")
+class CreateProjectInput:
+    name: str
+    description: str | None = None
+    entities: list[strawberry.ID] | None = None
+
+
+def create_project(info: Info, input: CreateProjectInput) -> types.Project:
+    ctx = CreationContext.from_info(info)
+    with transaction.atomic():
+        project = models.Project.objects.create(
+            organization=ctx.organization,
+            name=input.name,
+            description=input.description,
+            creator=ctx.user,
+        )
+        if input.entities:
+            logic.change_members(
+                info, str(project.pk), list(map(str, input.entities)), add=True
+            )
+    return cast(types.Project, project)
+
+
+@strawberry.input(description="Rename or redescribe a project")
+class UpdateProjectInput:
+    id: strawberry.ID
+    name: str | None = None
+    description: str | None = None
+
+
+def update_project(info: Info, input: UpdateProjectInput) -> types.Project:
+    project = get_for_org(models.Project, info, pk=input.id)
+    if input.name is not None:
+        project.name = input.name
+    if input.description is not None:
+        project.description = input.description
+    project.save()
+    return cast(types.Project, project)
+
+
+@strawberry.input(description="Entities to add to a project, or take out of it")
+class ProjectMembersInput:
+    project: strawberry.ID
+    entities: list[strawberry.ID]
+
+
+def add_to_project(info: Info, input: ProjectMembersInput) -> types.Project:
+    return cast(
+        types.Project,
+        logic.change_members(
+            info, str(input.project), list(map(str, input.entities)), add=True
+        ),
+    )
+
+
+def remove_from_project(info: Info, input: ProjectMembersInput) -> types.Project:
+    return cast(
+        types.Project,
+        logic.change_members(
+            info, str(input.project), list(map(str, input.entities)), add=False
+        ),
+    )
+
+
+@strawberry.input(description="Pin a project to your home, or unpin it")
+class PinProjectInput:
+    id: strawberry.ID
+    pin: bool = strawberry.field(description="True to pin, false to unpin")
+
+
+def pin_project(info: Info, input: PinProjectInput) -> types.Project:
+    project = get_for_org(models.Project, info, pk=input.id)
+    user = info.context.request.user.id
+    if input.pin:
+        project.pinned_by.add(user)
+    else:
+        project.pinned_by.remove(user)
+    return cast(types.Project, project)
+
+
+@strawberry.input(description="Delete a project; its entities stay")
+class DeleteProjectInput:
+    id: strawberry.ID
+
+
+def delete_project(info: Info, input: DeleteProjectInput) -> strawberry.ID:
+    project = get_for_org(models.Project, info, pk=input.id)
+    assert_app_may_delete(info, project)
+    project.delete()
+    return input.id
+
+
+class UpdateProtocolInputModel(BaseModel):
+    id: str
+    name: str | None = None
+    description: str | None = None
+    document: list | None = None
+    roles: list[RoleModel] | None = None
+    parameters: list[ParameterModel] | None = None
+    participant_parameters: list[ParameterModel] | None = None
+    action: str | None = None
+    change: str | None = None
+
+
+@prose_errors
+@kante.pydantic_input(
+    UpdateProtocolInputModel,
+    description="Edit a protocol: the save is its next version; recorded events keep the version they followed",
+)
+class UpdateProtocolInput:
+    id: strawberry.ID
+    name: str | None = None
+    description: str | None = None
+    document: strawberry.scalars.JSON | None = None
+    roles: list[RoleInput] | None = None
+    parameters: list[ParameterInput] | None = None
+    participant_parameters: list[ParameterInput] | None = None
+    action: str | None = None
+    change: str | None = strawberry.field(
+        default=None, description="What changed, in a few words: kept with the version"
+    )
+
+
+def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
+    model = input.to_pydantic()
+
+    def dumped(items: list | None) -> list[dict] | None:
+        return None if items is None else [i.model_dump(mode="json") for i in items]
+
+    protocol = logic.update_protocol(
+        info,
+        model.id,
+        name=model.name,
+        description=model.description,
+        document=model.document,
+        roles=dumped(model.roles),
+        parameters=dumped(model.parameters),
+        participant_parameters=dumped(model.participant_parameters),
+        action=model.action,
+        change=model.change,
+    )
+    return cast(types.Protocol, protocol)
+
+
+# --- measurements ---------------------------------------------------------------------------
+
+
+@strawberry.input(description="One piece of acquired data, of what, and where in it")
+class MeasuredInput:
+    source: MentionSourceInput = strawberry.field(
+        description="The data: an anchor (a dataset, or a channel of it)"
+    )
+    entity: strawberry.ID = strawberry.field(description="What it was taken of")
+    region: strawberry.ID | None = strawberry.field(
+        default=None, description="Where in it: a REGION kind's id"
+    )
+    region_key: str | None = strawberry.field(
+        default=None, description="As `region`, by key (made as a REGION on first ask)"
+    )
+
+
+@strawberry.input(
+    description="One time data was acquired; `supersedes` corrects a record, with `retracts` withdraws it"
+)
+class RecordMeasurementInput:
+    start: datetime.datetime
+    end: datetime.datetime | None = None
+    name: str | None = strawberry.field(
+        default=None,
+        description="What it was: Head CT, Confocal (default: its protocol's name)",
+    )
+    protocol: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The recipe it followed; `parameters` are checked against it",
+    )
+    parameters: strawberry.scalars.JSON | None = None
+    note: str | None = None
+    measured: list[MeasuredInput] | None = None
+    supersedes: strawberry.ID | None = None
+    retracts: bool = False
+
+
+def record_measurement(
+    info: Info, input: RecordMeasurementInput
+) -> types.MeasurementEvent:
+    event = logic.record_measurement(
+        info,
+        start=input.start,
+        end=input.end,
+        name=input.name,
+        protocol=input.protocol,
+        parameters=cast(dict[str, object], input.parameters or {}),
+        note=input.note,
+        measured=[
+            logic.MeasuredSpec(
+                source=item.source.spec(),
+                entity=str(item.entity),
+                region=item.region,
+                region_key=item.region_key,
+            )
+            for item in input.measured or []
+        ],
+        supersedes=input.supersedes,
+        retracts=input.retracts,
+    )
+    return cast(types.MeasurementEvent, event)

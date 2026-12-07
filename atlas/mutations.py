@@ -1,0 +1,160 @@
+from typing import cast
+
+import strawberry
+from django.db import transaction
+from django.db.models import ProtectedError
+from kante.types import Info
+
+from atlas import enums, logic, models, types
+from core import types as core_types
+from core.mutations._generic import assert_app_may_delete
+from core.scoping import get_for_org
+
+
+@strawberry.input(
+    description="One structure: its index in annotation volumes, and its parent's"
+)
+class AtlasStructureInput:
+    index: int
+    acronym: str
+    name: str
+    color: str | None = strawberry.field(default=None, description="#rrggbb")
+    parent: int | None = strawberry.field(
+        default=None, description="The parent's index; none for a root"
+    )
+
+
+@strawberry.input(
+    description="An atlas over a shared frame, with its structures. With a `reference`, returns the atlas already holding it"
+)
+class CreateAtlasInput:
+    name: str
+    frame: strawberry.ID = strawberry.field(
+        description="The shared coordinate system its volumes are registered into"
+    )
+    structure_table: strawberry.ID = strawberry.field(
+        description="A table dataset whose one coordinate is an INDEX column: the structure index"
+    )
+    structures: list[AtlasStructureInput]
+    version: str | None = None
+    description: str | None = None
+    source: str | None = None
+    reference: str | None = None
+
+
+def create_atlas(info: Info, input: CreateAtlasInput) -> types.Atlas:
+    return cast(
+        types.Atlas,
+        logic.create_atlas(
+            info,
+            name=input.name,
+            frame=input.frame,
+            structure_table=input.structure_table,
+            structures=[
+                logic.StructureRow(
+                    index=s.index,
+                    acronym=s.acronym,
+                    name=s.name,
+                    color=s.color,
+                    parent=s.parent,
+                )
+                for s in input.structures
+            ],
+            version=input.version,
+            description=input.description,
+            source=input.source,
+            reference=input.reference,
+        ),
+    )
+
+
+@strawberry.input(description="Rename or redescribe an atlas")
+class UpdateAtlasInput:
+    id: strawberry.ID
+    name: str | None = None
+    version: str | None = None
+    description: str | None = None
+    source: str | None = None
+
+
+def update_atlas(info: Info, input: UpdateAtlasInput) -> types.Atlas:
+    atlas = get_for_org(models.Atlas, info, pk=input.id)
+    for name in ("name", "version", "description", "source"):
+        value = getattr(input, name)
+        if value is not None:
+            setattr(atlas, name, value)
+    atlas.save()
+    return cast(types.Atlas, atlas)
+
+
+@strawberry.input(
+    description="Add a dataset to an atlas. An ANNOTATION volume must already key the structure table"
+)
+class AddAtlasVolumeInput:
+    atlas: strawberry.ID
+    dataset: strawberry.ID
+    role: enums.VolumeRole
+    resolution: float | None = strawberry.field(
+        default=None, description="Voxel size in the frame's length unit"
+    )
+
+
+def add_atlas_volume(info: Info, input: AddAtlasVolumeInput) -> types.AtlasVolume:
+    return cast(
+        types.AtlasVolume,
+        logic.add_volume(
+            info,
+            atlas=input.atlas,
+            dataset=input.dataset,
+            role=input.role.value,
+            resolution=input.resolution,
+        ),
+    )
+
+
+@strawberry.input(description="Remove a volume from its atlas; the dataset stays")
+class RemoveAtlasVolumeInput:
+    id: strawberry.ID
+
+
+def remove_atlas_volume(info: Info, input: RemoveAtlasVolumeInput) -> strawberry.ID:
+    volume = get_for_org(models.AtlasVolume, info, pk=input.id)
+    assert_app_may_delete(info, volume.atlas)
+    volume.delete()
+    return input.id
+
+
+@strawberry.input(
+    description="Delete an atlas and its structures. Its frame, structure table and datasets stay"
+)
+class DeleteAtlasInput:
+    id: strawberry.ID
+
+
+def delete_atlas(info: Info, input: DeleteAtlasInput) -> strawberry.ID:
+    atlas = get_for_org(models.Atlas, info, pk=input.id)
+    assert_app_may_delete(info, atlas)
+    try:
+        with transaction.atomic():
+            atlas.delete()
+    except ProtectedError as error:
+        names = sorted({type(o).__name__ for o in error.protected_objects})
+        raise ValueError(f"'{atlas}' is still used by {', '.join(names)}") from error
+    return input.id
+
+
+@strawberry.input(
+    description="State that a dataset lies within a structure, before any pixel alignment. Re-claiming replaces the dataset's claim in that atlas"
+)
+class ClaimAtlasStructureInput:
+    dataset: strawberry.ID
+    structure: strawberry.ID
+
+
+def claim_atlas_structure(
+    info: Info, input: ClaimAtlasStructureInput
+) -> core_types.Transformation:
+    return cast(
+        core_types.Transformation,
+        logic.claim_structure(info, dataset=input.dataset, structure=input.structure),
+    )

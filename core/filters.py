@@ -16,6 +16,7 @@ from core.logic import coords as coords_logic
 from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput, FitsConstraintInput
 from core.scoping import for_org
+from core.types.lineage import LineageNodeKind
 
 #: What a `requires` filter says of itself, on every structure that has one.
 REQUIRES_DESCRIPTION = (
@@ -2029,6 +2030,84 @@ class SparseDatasetFilter(
         return Q(**{f"{prefix}coordinate_system__axes__name": value})
 
 
+@strawberry.input(description="Data, and whether what was made from it counts too")
+class MeasuredFromInput:
+    kind: LineageNodeKind = strawberry.field(description="What it is")
+    id: strawberry.ID = strawberry.field(description="Its ID")
+    via_derived: bool = strawberry.field(
+        default=True,
+        description="Also what was measured from anything made from it: a deconvolution, a crop, a mask",
+    )
+
+
+def _measured_from_q(info: Info, value: MeasuredFromInput, kind: str, prefix: str) -> Q:
+    """The rows of ``kind`` measured from ``value``: children of its MEASURED edges."""
+    from core.logic import measured as measured_logic
+
+    found = measured_logic.measured_from(
+        [(value.kind.value, int(value.id))],
+        organization=info.context.request.organization,
+        via_derived=value.via_derived,
+    )
+    ids = [entry.node.pk for entry in found if entry.node.kind == kind]
+    return Q(**{f"{prefix}id__in": ids})
+
+
+@strawberry.input(description="A lineage node: what a scalar was derived from")
+class ScalarSourceInput:
+    kind: str = strawberry.field(
+        description="Its lineage kind: dataset, tabledataset, sparsedataset, meshcollection, networkcollection, annotationcollection, fixture or annotation"
+    )
+    id: strawberry.ID = strawberry.field(description="Its ID")
+
+
+@kante.filter_type(models.ScalarDataset)
+class ScalarDatasetFilter(
+    CreatedWithAppFilterMixin,
+    IdsFilterMixin,
+    NameSearchFilterMixin,
+    OwnedFilterMixin,
+    CreatedThroughFilterMixin,
+    SharingFilterMixin,
+):
+    @kante.filter_field(description=REQUIRES_DESCRIPTION)
+    def requires(
+        self,
+        info: Info,
+        queryset: QuerySet,
+        value: list[DescriptorConstraintInput],
+        prefix: str,
+    ) -> tuple[QuerySet, Q]:
+        return descriptor_filter.requires(models.ScalarDataset, queryset, value, prefix)
+
+    id: auto
+    key: FilterLookup[str] | None
+    code: FilterLookup[str] | None
+
+    @kante.filter_field(
+        description="Only the heads: scalars no correction supersedes (default: every scalar)"
+    )
+    def current(self, info: Info, value: bool, prefix: str) -> Q:
+        return Q(**{f"{prefix}superseded_by__isnull": value})
+
+    @kante.filter_field(
+        description="The scalars computed from this node, one hop: their edge lands in one of its spaces, or names the shape"
+    )
+    def derived_from(self, info: Info, value: ScalarSourceInput, prefix: str) -> Q:
+        from core.logic import scalar as scalar_logic
+
+        ids = scalar_logic.scalar_ids_derived_from(
+            value.kind, str(value.id), info.context.request.organization.id
+        )
+        return Q(**{f"{prefix}id__in": ids})
+
+    @kante.filter_field(
+        description="The scalars measured from this data (its MEASURED derivation edges), and by default from what was made from it"
+    )
+    def measured_from(self, info: Info, value: MeasuredFromInput, prefix: str) -> Q:
+        return _measured_from_q(info, value, "scalardataset", prefix)
+
+
 @kante.filter_type(models.TableDataset)
 class TableDatasetFilter(
     CreatedWithAppFilterMixin,
@@ -2049,6 +2128,13 @@ class TableDatasetFilter(
         return descriptor_filter.requires(models.TableDataset, queryset, value, prefix)
 
     id: auto
+
+    @kante.filter_field(
+        description="The tables measured from this data (its MEASURED derivation edges), and by default from what was made from it"
+    )
+    def measured_from(self, info: Info, value: MeasuredFromInput, prefix: str) -> Q:
+        return _measured_from_q(info, value, "tabledataset", prefix)
+
     name: FilterLookup[str] | None
     description: FilterLookup[str] | None
 

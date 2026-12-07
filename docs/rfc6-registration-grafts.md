@@ -158,14 +158,17 @@ new value domain; a crop is value-identical; an UNMAPPABLE feature table has no
 geometry while its values are the point. So the derivation edge carries a second
 small field, `value_relation` — **IDENTICAL** (a crop: statistics transfer),
 **TRANSFORMED** (a deconvolution: same quantity, new numbers), **CATEGORIZED**
-(a threshold or segmentation: values became labels) — on the *same row*, because
+(a threshold or segmentation: values became labels), **MEASURED** (quantities
+read off the source: a table of per-object intensities, a length, a count) — on the *same row*, because
 it is a fact about the same event; a parallel lineage table for it existed once
 (`LineageLink`) and is exactly the two-homes mistake this RFC removes. It is
 refused on a registration: a claim relates spaces, and values do not cross it.
 The algorithm and its parameters stay with task provenance. First consumer: a
 CATEGORIZED primary derivation makes the scene bootstrap infer a LABEL render
 graph — closing the documented "nothing structural distinguishes a label map
-from an image" gap without an explicit override.
+from an image" gap without an explicit override. MEASURED edges feed `measured`
+(and `measuredFrom` on scalars and tables), walked at query time from data, through
+what was made from it, and from an entity's or project's mentioned data; nothing is stored.
 
 ## What this deliberately cannot model
 

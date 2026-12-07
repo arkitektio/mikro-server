@@ -1,0 +1,480 @@
+"""Entities, mentions and protocols (RFC-13): what data is about, and what was done to it.
+
+Points into core; core never imports this app.
+"""
+
+from arkitekt_service.service.described import Described
+from authentikate.models import Organization
+from django.contrib.auth import get_user_model
+from django.contrib.postgres.indexes import GinIndex
+from django.db import models
+from django.db.models import Q
+from django_choices_field import TextChoicesField
+from koherent.fields import ProvenanceField
+
+from core.made import Made
+from entity import enums
+
+
+def _desc_gin(name: str) -> GinIndex:
+    return GinIndex(
+        fields=["stored_descriptors"], name=name, opclasses=["jsonb_path_ops"]
+    )
+
+
+class EntityKind(Described, Made):
+    """A kind of thing (Animal, Cell, Nucleus, MAP2). Flat: no `is_a`."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    key = models.CharField(
+        max_length=200, help_text="One word, unique per organization"
+    )
+    label = models.CharField(max_length=500)
+    description = models.TextField(null=True, blank=True)
+    category = TextChoicesField(
+        choices_enum=enums.KindCategoryChoices,  # pyright: ignore[reportCallIssue]
+        default=enums.KindCategoryChoices.OTHER,
+        help_text="What its entities are: subjects, specimens, structures, regions",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Described.Meta, Made.Meta):
+        ordering = ["key"]
+        indexes = [_desc_gin("entity_kind_desc_gin")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "key"], name="one_entity_kind_per_key"
+            )
+        ]
+
+    def __str__(self) -> str:
+        return self.key
+
+
+class Entity(Described, Made):
+    """One thing in the world: Mouse 7, Slice 3, Cell 12, AAV lot 2291."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    kind = models.ForeignKey(
+        EntityKind, on_delete=models.PROTECT, related_name="entities"
+    )
+    name = models.CharField(max_length=1000)
+    description = models.TextField(null=True, blank=True)
+    part_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="parts",
+        help_text="The one thing this is part of: a tree",
+    )
+    frame = models.ForeignKey(
+        "core.CoordinateSystem",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="framed_entities",
+        help_text="The thing's own frame: a cell's body axis, an animal's atlas space",
+    )
+    reference = models.TextField(
+        null=True,
+        blank=True,
+        help_text="Get-or-create identity: a URI is global per organization, a plain key the calling app's",
+    )
+    reference_app = models.CharField(max_length=2000, null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Described.Meta, Made.Meta):
+        ordering = ["-created_at"]
+        indexes = [
+            _desc_gin("entity_desc_gin"),
+            models.Index(fields=["organization", "kind"], name="entity_org_kind_idx"),
+        ]
+        constraints = [
+            # Two, as on CoordinateSystem.reference: NULLs are distinct in a unique index.
+            models.UniqueConstraint(
+                fields=["organization", "reference"],
+                condition=Q(reference__isnull=False, reference_app__isnull=True),
+                name="one_entity_per_global_reference",
+            ),
+            models.UniqueConstraint(
+                fields=["organization", "reference_app", "reference"],
+                condition=Q(reference__isnull=False, reference_app__isnull=False),
+                name="one_entity_per_app_reference",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Mention(Made):
+    """Data pointing at a thing or a kind. Exactly one source: an anchor, a shape, a mask label or a scalar."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    anchor = models.ForeignKey(
+        "core.CoordinateAnchor",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    annotation = models.ForeignKey(
+        "core.Annotation",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    segmentation = models.ForeignKey(
+        "core.CoordinateAnchor",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="+",
+        help_text="The anchor carrying the mask's Segmentation spoke; `label` names the value",
+    )
+    label = models.BigIntegerField(null=True, blank=True)
+    scalar = models.ForeignKey(
+        "core.ScalarDataset",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Made.Meta):
+        abstract = True
+
+    @staticmethod
+    def one_source(name: str) -> models.CheckConstraint:
+        anchor = Q(
+            anchor__isnull=False,
+            annotation__isnull=True,
+            segmentation__isnull=True,
+            label__isnull=True,
+            scalar__isnull=True,
+        )
+        annotation = Q(
+            anchor__isnull=True,
+            annotation__isnull=False,
+            segmentation__isnull=True,
+            label__isnull=True,
+            scalar__isnull=True,
+        )
+        label = Q(
+            anchor__isnull=True,
+            annotation__isnull=True,
+            segmentation__isnull=False,
+            label__gt=0,
+            scalar__isnull=True,
+        )
+        scalar = Q(
+            anchor__isnull=True,
+            annotation__isnull=True,
+            segmentation__isnull=True,
+            label__isnull=True,
+            scalar__isnull=False,
+        )
+        return models.CheckConstraint(
+            condition=anchor | annotation | label | scalar, name=name
+        )
+
+
+class Project(Described, Made):
+    """One piece of work, such as a study: the entities it covers. Their parts are in it too."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    name = models.CharField(max_length=1000)
+    description = models.TextField(null=True, blank=True)
+    entities = models.ManyToManyField(
+        Entity,
+        related_name="projects",
+        blank=True,
+        help_text="Its members, added one by one; what they are made of comes along",
+    )
+    pinned_by = models.ManyToManyField(
+        get_user_model(),
+        related_name="pinned_projects",
+        blank=True,
+        help_text="The users who pinned it to their home",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Described.Meta, Made.Meta):
+        ordering = ["-created_at"]
+        indexes = [_desc_gin("project_desc_gin")]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class MeasurementEvent(Described, Made):
+    """One time data was acquired. Its MEASURES mentions say of what and where. Immutable: corrected or retracted by a superseding event."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    name = models.CharField(
+        max_length=1000,
+        null=True,
+        blank=True,
+        help_text="What it was: Head CT, Confocal",
+    )
+    protocol = models.ForeignKey(
+        "Protocol",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="measurements",
+        help_text="The recipe it followed; its parameters are checked against it",
+    )
+    protocol_version = models.ForeignKey(
+        "entity.HistoricalProtocol",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+        help_text="The version of the protocol it followed, pinned when recorded",
+    )
+    start = models.DateTimeField()
+    end = models.DateTimeField(null=True, blank=True)
+    parameters = models.JSONField(default=dict)
+    note = models.TextField(null=True, blank=True)
+    supersedes = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="superseded_by",
+    )
+    retracts = models.BooleanField(
+        default=False, help_text="Withdraws what it supersedes; records nothing itself"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Described.Meta, Made.Meta):
+        ordering = ["start"]
+        indexes = [
+            _desc_gin("measurement_event_desc_gin"),
+            models.Index(
+                fields=["organization", "start"], name="measurement_event_start_idx"
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(end__isnull=True) | Q(start__lte=models.F("end")),
+                name="measurement_event_starts_before_it_ends",
+            ),
+            models.CheckConstraint(
+                condition=Q(retracts=False) | Q(supersedes__isnull=False),
+                name="a_measurement_retraction_supersedes",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name or f"Measurement {self.pk}"
+
+
+class InstanceMention(Mention):
+    """Data about one thing (MEASURES), or where it is (MARKS)."""
+
+    verb = TextChoicesField(choices_enum=enums.InstanceVerbChoices)  # pyright: ignore[reportCallIssue]
+    entity = models.ForeignKey(
+        Entity, on_delete=models.PROTECT, related_name="mentions"
+    )
+    event = models.ForeignKey(
+        MeasurementEvent,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="measured",
+        help_text="(MEASURES from an anchor) The measurement that acquired the data",
+    )
+    region = models.ForeignKey(
+        EntityKind,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="measured_regions",
+        help_text="(MEASURES from an anchor) Where in the entity: a REGION kind",
+    )
+
+    class Meta(Mention.Meta):
+        indexes = [
+            models.Index(fields=["entity", "verb"], name="instance_mention_entity_idx"),
+        ]
+        constraints = [
+            Mention.one_source("instance_mention_has_one_source"),
+            models.CheckConstraint(
+                condition=Q(event__isnull=True, region__isnull=True)
+                | Q(verb="MEASURES", anchor__isnull=False),
+                name="only_measured_data_has_event_or_region",
+            ),
+            models.UniqueConstraint(
+                fields=["anchor", "entity"],
+                condition=Q(anchor__isnull=False),
+                name="one_measure_per_anchor_entity",
+            ),
+            models.UniqueConstraint(
+                fields=["scalar", "entity"],
+                condition=Q(scalar__isnull=False),
+                name="one_measure_per_scalar_entity",
+            ),
+            models.UniqueConstraint(
+                fields=["annotation"],
+                condition=Q(annotation__isnull=False),
+                name="one_mark_per_annotation",
+            ),
+            models.UniqueConstraint(
+                fields=["segmentation", "label"],
+                condition=Q(segmentation__isnull=False),
+                name="one_mark_per_instance_label",
+            ),
+        ]
+
+
+class ClassMention(Mention):
+    """Data showing a kind (LABELS), or one of a kind (CLASSIFIES)."""
+
+    verb = TextChoicesField(choices_enum=enums.ClassVerbChoices)  # pyright: ignore[reportCallIssue]
+    kind = models.ForeignKey(
+        EntityKind, on_delete=models.PROTECT, related_name="mentions"
+    )
+
+    class Meta(Mention.Meta):
+        indexes = [
+            models.Index(fields=["kind", "verb"], name="class_mention_kind_idx"),
+        ]
+        constraints = [
+            Mention.one_source("class_mention_has_one_source"),
+            models.UniqueConstraint(
+                fields=["anchor", "kind"],
+                condition=Q(anchor__isnull=False),
+                name="one_label_per_anchor_kind",
+            ),
+            models.UniqueConstraint(
+                fields=["annotation"],
+                condition=Q(annotation__isnull=False),
+                name="one_class_per_annotation",
+            ),
+            models.UniqueConstraint(
+                fields=["segmentation", "label"],
+                condition=Q(segmentation__isnull=False),
+                name="one_class_per_semantic_label",
+            ),
+        ]
+
+
+class Protocol(Described, Made):
+    """A procedure: its roles, parameters and written steps. Edited in place: every save is a version (`provenance`), and each event pins the one it followed."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    name = models.CharField(max_length=1000)
+    description = models.TextField(
+        null=True,
+        blank=True,
+        help_text="Plain text; the text of `document` when one is given",
+    )
+    document = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="The written procedure: a rich-text document (Plate nodes)",
+    )
+    roles = models.JSONField(
+        default=list,
+        help_text="[{key, direction: IN|OUT, kinds: [EntityKind key], min, max}]",
+    )
+    parameters = models.JSONField(
+        default=list, help_text="[{key, type: FLOAT|INT|STRING|BOOL, unit}]"
+    )
+    participant_parameters = models.JSONField(
+        default=list, help_text="As `parameters`, per participant"
+    )
+    action = models.CharField(
+        max_length=2000,
+        null=True,
+        blank=True,
+        help_text="The rekuest action that performs it, if an app does",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    provenance = ProvenanceField()
+
+    class Meta(Described.Meta, Made.Meta):
+        ordering = ["-created_at"]
+        indexes = [_desc_gin("protocol_desc_gin")]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class ProtocolEvent(Described, Made):
+    """One time a protocol was done. Immutable: corrected or retracted by a superseding event."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    protocol = models.ForeignKey(
+        Protocol, on_delete=models.PROTECT, related_name="events"
+    )
+    protocol_version = models.ForeignKey(
+        "entity.HistoricalProtocol",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+        help_text="The version of the protocol it followed, pinned when recorded",
+    )
+    start = models.DateTimeField()
+    end = models.DateTimeField(null=True, blank=True)
+    parameters = models.JSONField(default=dict)
+    note = models.TextField(null=True, blank=True)
+    supersedes = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="superseded_by",
+    )
+    retracts = models.BooleanField(
+        default=False, help_text="Withdraws what it supersedes; records nothing itself"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Described.Meta, Made.Meta):
+        ordering = ["start"]
+        indexes = [
+            _desc_gin("protocol_event_desc_gin"),
+            models.Index(
+                fields=["organization", "start"], name="protocol_event_start_idx"
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(end__isnull=True) | Q(start__lte=models.F("end")),
+                name="protocol_event_starts_before_it_ends",
+            ),
+            models.CheckConstraint(
+                condition=Q(retracts=False) | Q(supersedes__isnull=False),
+                name="a_retraction_supersedes",
+            ),
+        ]
+
+
+class Participant(models.Model):
+    """An entity in a role of an event, with its own parameters (a reagent's volume)."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    event = models.ForeignKey(
+        ProtocolEvent, on_delete=models.CASCADE, related_name="participants"
+    )
+    entity = models.ForeignKey(
+        Entity, on_delete=models.PROTECT, related_name="participations"
+    )
+    role = models.CharField(max_length=200)
+    parameters = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["event", "entity", "role"], name="one_participation_per_role"
+            )
+        ]

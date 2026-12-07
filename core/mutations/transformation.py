@@ -83,7 +83,7 @@ class CreateTransformationInput:
     )
     value_relation: enums.ValueRelation | None = strawberry.field(
         default=None,
-        description="(derivation edges only) What the operation did to the *values*, orthogonal to the transform's `kind`: IDENTICAL for a crop, TRANSFORMED for a deconvolution, CATEGORIZED for a threshold or segmentation. It rides whichever edge its author thinks it describes -- there is no class of edge across which values are known not to travel",
+        description="(derivation edges only) What the operation did to the *values*, orthogonal to the transform's `kind`: IDENTICAL for a crop, TRANSFORMED for a deconvolution, CATEGORIZED for a threshold or segmentation, MEASURED for quantities read off the source. It rides whichever edge its author thinks it describes -- there is no class of edge across which values are known not to travel",
     )
     selector: SelectorInput | None = strawberry.field(
         default=None,
@@ -497,6 +497,8 @@ def _refine_part(
                 min=params.get("min"),
                 max=params.get("max"),
             )
+        elif part["kind"] == enums.PartKind.CONSTANT.value:
+            entry.update(constant=params.get("constant"))
         else:
             entry.update(
                 {

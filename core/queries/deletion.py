@@ -101,6 +101,7 @@ def preflight_delete_derived(
 preflight_delete_array_dataset = _preflight_for(models.ArrayDataset, "dataset")
 preflight_delete_table_dataset = _preflight_for(models.TableDataset, "tabledataset")
 preflight_delete_sparse_dataset = _preflight_for(models.SparseDataset, "sparsedataset")
+preflight_delete_scalar_dataset = _preflight_for(models.ScalarDataset, "scalardataset")
 preflight_delete_mesh_collection = _preflight_for(
     models.MeshCollection, "meshcollection"
 )
@@ -124,5 +125,6 @@ __all__ = [
     "preflight_delete_mesh_collection",
     "preflight_delete_network_collection",
     "preflight_delete_sparse_dataset",
+    "preflight_delete_scalar_dataset",
     "preflight_delete_table_dataset",
 ]

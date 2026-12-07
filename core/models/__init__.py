@@ -86,6 +86,7 @@ from .meta import (
     MetaSchema,
     UnstructuredMeta,
 )
+from .scalar_dataset import ScalarDataset
 from .sparse_dataset import (
     SparseArray,
     SparseAxisReference,
@@ -127,6 +128,8 @@ __all__ = [
     # table dataset
     "TableDataset",
     "Column",
+    # scalar dataset
+    "ScalarDataset",
     # sparse dataset
     "SparseDataset",
     "SparseArray",

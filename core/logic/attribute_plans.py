@@ -401,6 +401,7 @@ def field_edges_from(
     edges = (
         models.Transformation.objects.filter(
             graph_logic.dereference_q(),
+            graph_logic.field_part_q(),
             input_id__in=paths.keys(),
             organization=organization,
         )

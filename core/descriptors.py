@@ -246,6 +246,16 @@ def fixture_descriptors(
     }
 
 
+def scalar_descriptors(scalar: models.ScalarDataset) -> dict[str, str | float]:
+    """A scalar's key and value: what a trigger reacts to."""
+    value: dict[str, str | float] = (
+        {"@mikro/magnitude": scalar.magnitude, "@mikro/unit": scalar.unit}
+        if scalar.code is None
+        else {"@mikro/scalar_code": scalar.code}
+    )
+    return {"@mikro/scalar_key": scalar.key, **value}
+
+
 def network_descriptors(
     collection: models.NetworkCollection, *, is_whole: bool = True
 ) -> Descriptors:

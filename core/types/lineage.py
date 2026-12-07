@@ -18,6 +18,7 @@ class LineageNodeKind(str, Enum):
     DATASET = "dataset"
     TABLE_DATASET = "tabledataset"
     SPARSE_DATASET = "sparsedataset"
+    SCALAR_DATASET = "scalardataset"
     MESH_COLLECTION = "meshcollection"
     NETWORK_COLLECTION = "networkcollection"
     ANNOTATION_COLLECTION = "annotationcollection"
@@ -319,3 +320,55 @@ class RootNode:
     created_at: datetime.datetime | None = strawberry.field(
         description="When it was created"
     )
+
+
+@kante.type(description="A lineage node, named")
+class LineageRef:
+    key: strawberry.ID = strawberry.field(
+        description="`<kind>:<id>`, the key `lineage` gives it"
+    )
+    kind: LineageNodeKind = strawberry.field(description="What it is")
+    id: strawberry.ID = strawberry.field(
+        description="Its ID, as its own query takes it"
+    )
+    name: str = strawberry.field(description="Its name")
+
+
+@kante.type(
+    description="A value measured from data: the child of a MEASURED derivation edge -- a table of per-object intensities, a length, a count, a trace"
+)
+class MeasuredNode:
+    key: strawberry.ID = strawberry.field(
+        description="`<kind>:<id>`, the key `lineage` gives it"
+    )
+    kind: LineageNodeKind = strawberry.field(description="What it is")
+    id: strawberry.ID = strawberry.field(
+        description="Its ID, as its own query takes it"
+    )
+    name: str = strawberry.field(description="Its name")
+    root: strawberry.ID = strawberry.field(
+        description="The key of the start it is listed under"
+    )
+    source: LineageRef = strawberry.field(
+        description="What it was measured from: the start itself, or (`viaDerived`) something made from it"
+    )
+
+    @classmethod
+    def of(cls, measured) -> "MeasuredNode":  # noqa: ANN001 -- core.logic.measured.Measured; the types module imports no logic
+        def ref(node) -> LineageRef:  # noqa: ANN001
+            return LineageRef(
+                key=strawberry.ID(node.key),
+                kind=LineageNodeKind(node.kind),
+                id=strawberry.ID(str(node.pk)),
+                name=node.name,
+            )
+
+        node = measured.node
+        return cls(
+            key=strawberry.ID(node.key),
+            kind=LineageNodeKind(node.kind),
+            id=strawberry.ID(str(node.pk)),
+            name=node.name,
+            root=strawberry.ID("{}:{}".format(*measured.root)),
+            source=ref(measured.source),
+        )

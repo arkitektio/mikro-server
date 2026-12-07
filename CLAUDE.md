@@ -164,25 +164,21 @@ casualty. A sliced lens something was derived from is refused (`assert_lens_dele
 held to its own owner and guards), the object itself is neither deleted nor checked;
 `preflightDeleteDerived(kind, id)` answers it (`preflight(..., keep_target=True)`).
 
-## Metrics
+## Scalars and entities (RFC-13)
 
-A **metric** (`metric/`, an app like `chart/`; core never imports it) is one value recorded about
-an annotation or a dataset -- a quantity (`magnitude` in a pint `unit`) or an opaque `code` a
-process emitted, never both (a check constraint), under a producer-namespaced `key`
-(`ais_suite.measure_profile/threshold_distance`, `user:<sub>/spine_count`). It is an
-observation: what it *means* is kraph's, which reads every metric. Metrics are **immutable**: a
-correction `supersedes` (PROTECT), and there is no update. The object a metric is about is a
-`MetricTarget`, made on its first metric (never by the object's own creation paths), with one
-foreign key per targetable structure; deleting the object cascades to the target and stops at
-`Metric.target` (PROTECT): an object something was measured about cannot be deleted while a
-metric of it stands, cascades included.
+A **scalar** (`ScalarDataset`) is one value: a quantity (`magnitude` + pint `unit`) or a `code`,
+never both, under a producer-namespaced `key` (`ais_suite/ais_length`). It owns a zero-axis
+space; `derivedFrom` edges from it are always UNMAPPABLE, so lineage and deletes treat it like
+any other container. It has no lens. Immutable: a correction `supersedes` it, with the same key.
 
-Every write records a feed entry **in its own transaction** (`arkitekt_service.feed`,
-`@mikro/metric`), which kraph reads with its instance key at `POST _feed` (`metric/feed.py`;
-only the readers named there may read). The feed is what a reader relies on; the
-`@mikro/metric` signal is a nudge, sent for `createMetric` only: `createMetrics` (at most 5000,
-one transaction) is a bulk insert and announces nothing. Keep each write's transaction short --
-the feed hands out nothing past the oldest transaction open in the whole Postgres cluster.
+The **`entity/` app** (core never imports it) holds things and what happened to them:
+`EntityKind` (flat), `Entity` (`part_of` tree), `InstanceMention` (MEASURES: anchor or scalar;
+MARKS: shape or instance-mask label), `ClassMention` (LABELS: anchor; CLASSIFIES: shape or
+semantic-mask label), and `Protocol` / `ProtocolEvent` / `Participant`. A protocol is edited in place
+(provenance history); events pin the version they followed. Events are immutable (`supersedes`, `retracts`); `underwent` inherits down `part_of`; `daysSince` is computed, never stored.
+Queries that start from data live there too, as mention filters and fields. Kinds carry a `category` (SUBJECT, SPECIMEN, STRUCTURE, REGION,
+REAGENT, OTHER); a `MeasurementEvent` is one acquisition, linked through MEASURES mentions (`event`, `region`). A `Project` holds
+entities (many-to-many); their parts are in it too (`entities(filters: {project})`, `projects(filters: {entity})`).
 
 ## Datalayer
 
@@ -236,9 +232,8 @@ What this service declares:
   files whose digest is owed, reads every byte it owes and is therefore never a setup job), `respec_datasets`, `backfill_parquet_schemas`,
   `record_table_stats`. The two backfills are safe beside a serving release and report what is
   still owed; they read S3, so they are not in the setup and an operator runs them. `prune_organizations` (from arkitekt-service, `-- --only <org> --yes` or
-  `--keep`) deletes everything organizations own -- datasets, lenses, shapes, metrics, stores
-  and their bytes at once -- and keeps the organizations; a metric it deletes gets its DELETED
-  feed entry from the `pruning` signal (`metric.logic.record_pruned`), so kraph hears of it.
+  `--keep`) deletes everything organizations own -- datasets, scalars, lenses, shapes, stores
+  and their bytes at once -- and keeps the organizations.
 
 `tests/test_prepared.py` holds the contract to this: migrations committed, every job a command
 of this service, the setup run twice. In `deployments/next` the service runs

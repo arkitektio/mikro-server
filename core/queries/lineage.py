@@ -1,10 +1,11 @@
-__all__ = ["lineage", "descendants", "roots", "created_with_apps"]
+__all__ = ["lineage", "descendants", "measured", "roots", "created_with_apps"]
 
 from kante.types import Info
 from strawberry_django.pagination import OffsetPaginationInput
 
 from core import enums
 from core.logic import lineage as lineage_logic
+from core.logic import measured as measured_logic
 from core.scoping import get_for_org
 from core.types.lineage import (
     CreatingApp,
@@ -21,6 +22,7 @@ from core.types.lineage import (
     LineageNodeKind,
     LineageRootInput,
     LineageSlice,
+    MeasuredNode,
     RootFilter,
     RootNode,
 )
@@ -174,6 +176,24 @@ def descendants(
             more=entry.more,
         )
         for entry in result
+    ]
+
+
+def measured(
+    info: Info,
+    starts: list[LineageRootInput],
+    via_derived: bool = True,
+    down: int = 4,
+) -> list[MeasuredNode]:
+    """What was measured from each start; see :func:`core.logic.measured.measured_from`."""
+    return [
+        MeasuredNode.of(entry)
+        for entry in measured_logic.measured_from(
+            [(LineageNodeKind(start.kind).value, int(start.id)) for start in starts],
+            organization=info.context.request.organization,
+            via_derived=via_derived,
+            down=down,
+        )
     ]
 
 

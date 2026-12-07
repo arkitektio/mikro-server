@@ -88,6 +88,11 @@ from .mesh_collection import create_mesh_collection, delete_mesh_collection
 from .mesh_layer import create_mesh_layer, update_mesh_layer
 from .network_collection import create_network_collection, delete_network_collection
 from .network_layer import create_network_layer, update_network_layer
+from .scalar_dataset import (
+    create_scalar_dataset,
+    create_scalar_datasets,
+    delete_scalar_dataset,
+)
 from .scene import (
     clear_scene,
     create_scene,

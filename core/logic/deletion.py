@@ -45,6 +45,7 @@ LINEAGE_KINDS: tuple[str, ...] = (
     "dataset",
     "tabledataset",
     "sparsedataset",
+    "scalardataset",
     "meshcollection",
     "networkcollection",
     "annotationcollection",

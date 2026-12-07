@@ -1,0 +1,988 @@
+"""Entities, mentions and protocol events: the writes and the tree walks (RFC-13)."""
+
+import dataclasses
+import datetime
+import json
+import re
+from collections.abc import Iterable, Sequence
+from typing import Any
+
+from django.db import IntegrityError, connection, transaction
+from django.db.models import Q, QuerySet
+from kante.types import Info
+
+from core import enums as core_enums
+from core import models as core_models
+from core.creation import CreationContext
+from core.logic import coordinate_system as coordinate_system_logic
+from core.scoping import for_org, get_for_org
+from entity import enums, models
+
+#: A kind key: one word.
+KIND_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
+
+#: How deep a `part_of` walk goes: animal -> region -> slice -> cell is four.
+MAX_TREE_DEPTH = 16
+
+_PARAMETER_TYPES = {
+    "FLOAT": (int, float),
+    "INT": (int,),
+    "STRING": (str,),
+    "BOOL": (bool,),
+}
+
+
+# --- kinds and entities ------------------------------------------------------------------
+
+
+OTHER = enums.KindCategoryChoices.OTHER.value
+
+
+def _categorized(kind: models.EntityKind, category: str | None) -> models.EntityKind:
+    """A kind still OTHER takes the first category asked for; a set one never changes here. Asking OTHER asks nothing."""
+    if category in (None, OTHER) or kind.category == category:
+        return kind
+    if kind.category != OTHER:
+        raise ValueError(
+            f"The kind {kind.key} is a {kind.category}, not a {category}; change it with `updateEntityKind`"
+        )
+    models.EntityKind.objects.filter(pk=kind.pk).update(category=category)
+    kind.refresh_from_db(fields=["category"])
+    return kind
+
+
+def ensure_kind(
+    info: Info,
+    key: str,
+    label: str | None = None,
+    description: str | None = None,
+    category: str | None = None,
+) -> models.EntityKind:
+    """The organization's kind of this key, made on first ask."""
+    if not KIND_KEY.match(key):
+        raise ValueError(
+            f"A kind key is one word (`Cell`, `PyramidalCell`), not {key!r}; put prose in `label`"
+        )
+    ctx = CreationContext.from_info(info)
+    kind = models.EntityKind.objects.filter(
+        organization=ctx.organization, key=key
+    ).first()
+    if kind is not None:
+        return _categorized(kind, category)
+    try:
+        with transaction.atomic():
+            return models.EntityKind.objects.create(
+                organization=ctx.organization,
+                key=key,
+                label=label or key,
+                description=description,
+                category=category or OTHER,
+                creator=ctx.user,
+            )
+    except IntegrityError:
+        kind = models.EntityKind.objects.get(organization=ctx.organization, key=key)
+        return _categorized(kind, category)
+
+
+def resolve_region(
+    info: Info, *, id: str | None = None, key: str | None = None
+) -> models.EntityKind | None:
+    """A REGION kind by id or key (made on first ask), or None when neither is given."""
+    region = enums.KindCategoryChoices.REGION.value
+    if id is None and key is None:
+        return None
+    if id is not None and key is not None:
+        raise ValueError("Name a region by `region` (its id) or `regionKey`, not both")
+    if key is not None:
+        return ensure_kind(info, key, category=region)
+    kind = get_for_org(models.EntityKind, info, pk=id)
+    return _categorized(kind, region)
+
+
+def resolve_kind(
+    info: Info, *, id: str | None = None, key: str | None = None
+) -> models.EntityKind:
+    if (id is None) == (key is None):
+        raise ValueError("Name a kind by `kind` (its id) or `kindKey`, exactly one")
+    if id is not None:
+        return get_for_org(models.EntityKind, info, pk=id)
+    return ensure_kind(info, key)  # type: ignore[arg-type]
+
+
+def create_entity(
+    info: Info,
+    *,
+    kind: models.EntityKind,
+    name: str,
+    part_of: str | None = None,
+    frame: str | None = None,
+    reference: str | None = None,
+    description: str | None = None,
+) -> models.Entity:
+    """A new entity, or the one already holding ``reference`` (whose kind must agree)."""
+    ctx = CreationContext.from_info(info)
+    parent = get_for_org(models.Entity, info, pk=part_of) if part_of else None
+    space = get_for_org(core_models.CoordinateSystem, info, pk=frame) if frame else None
+    fields = dict(
+        organization=ctx.organization,
+        kind=kind,
+        name=name,
+        description=description,
+        part_of=parent,
+        frame=space,
+        creator=ctx.user,
+    )
+    if reference is None:
+        return models.Entity.objects.create(**fields)
+
+    reference, app = coordinate_system_logic.resolve_reference(
+        reference, ctx.app_identifier
+    )
+    lookup = dict(organization=ctx.organization, reference=reference, reference_app=app)
+    existing = models.Entity.objects.filter(**lookup).first()
+    if existing is None:
+        try:
+            with transaction.atomic():
+                return models.Entity.objects.create(
+                    **fields, reference=reference, reference_app=app
+                )
+        except IntegrityError:
+            existing = models.Entity.objects.get(**lookup)
+    if existing.kind != kind:
+        raise ValueError(
+            f"Entity {existing.pk} holds the reference {reference!r} as a {existing.kind.key}, not a {kind.key}"
+        )
+    return existing
+
+
+# --- the part_of tree -----------------------------------------------------------------------
+
+
+def _tree(ids: Iterable[int], *, down: bool, depth: int) -> set[int]:
+    """``ids`` and everything below them (``down``) or above them, ``depth`` hops at most."""
+    start = list({int(i) for i in ids})
+    if not start:
+        return set()
+    table = connection.ops.quote_name(models.Entity._meta.db_table)
+    step = (
+        f"SELECT e.id, t.d + 1 FROM {table} e JOIN t ON e.part_of_id = t.id WHERE t.d < %s"
+        if down
+        else f"SELECT e.part_of_id, t.d + 1 FROM {table} e JOIN t ON e.id = t.id "
+        "WHERE e.part_of_id IS NOT NULL AND t.d < %s"
+    )
+    sql = (
+        f"WITH RECURSIVE t(id, d) AS (SELECT unnest(%s::bigint[]), 0 UNION {step}) "
+        "SELECT DISTINCT id FROM t"
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(sql, [start, min(depth, MAX_TREE_DEPTH)])
+        return {row[0] for row in cursor.fetchall()}
+
+
+def descendant_ids(ids: Iterable[int], depth: int = MAX_TREE_DEPTH) -> set[int]:
+    """The entities and all their parts, transitively."""
+    return _tree(ids, down=True, depth=depth)
+
+
+def ancestor_ids(ids: Iterable[int], depth: int = MAX_TREE_DEPTH) -> set[int]:
+    """The entities and everything they are part of."""
+    return _tree(ids, down=False, depth=depth)
+
+
+# --- protocols and events -------------------------------------------------------------------
+
+
+def current_events(
+    queryset: QuerySet[models.ProtocolEvent],
+) -> QuerySet[models.ProtocolEvent]:
+    """The heads of each correction chain, retractions dropped."""
+    return queryset.filter(superseded_by__isnull=True, retracts=False)
+
+
+def _check_values(values: dict, declared: list[dict], what: str) -> None:
+    by_key = {spec["key"]: spec for spec in declared}
+    unknown = sorted(set(values) - set(by_key))
+    if unknown:
+        raise ValueError(
+            f"{what} declares no parameter {', '.join(unknown)}; it takes {sorted(by_key) or 'none'}"
+        )
+    for key, value in values.items():
+        expected = _PARAMETER_TYPES[by_key[key]["type"]]
+        if isinstance(value, bool) and bool not in expected:
+            raise ValueError(
+                f"{what}: `{key}` is a {by_key[key]['type']}, not a boolean"
+            )
+        if not isinstance(value, expected):
+            raise ValueError(
+                f"{what}: `{key}` is a {by_key[key]['type']}{' in ' + by_key[key]['unit'] if by_key[key].get('unit') else ''}, not {value!r}"
+            )
+
+
+#: The largest written procedure, as JSON.
+MAX_DOCUMENT_BYTES = 512 * 1024
+
+
+def document_text(document: object) -> str:
+    """A rich-text document's text: one line per block."""
+
+    def text(node: object) -> str:
+        if not isinstance(node, dict):
+            return ""
+        if isinstance(node.get("text"), str):
+            return node["text"]
+        return "".join(text(child) for child in node.get("children") or [])
+
+    if not isinstance(document, list):
+        return ""
+    return "\n".join(text(block) for block in document).strip()
+
+
+def described(
+    description: str | None, document: list | None
+) -> tuple[str | None, list | None]:
+    """The description and document to store: a document's text is its description."""
+    if document is None:
+        return description, None
+    if description is not None:
+        raise ValueError(
+            "Give a `document` or a plain `description`, not both: a document's text is its description"
+        )
+    if not isinstance(document, list) or not all(isinstance(n, dict) for n in document):
+        raise ValueError("A document is a list of block nodes")
+    if len(json.dumps(document)) > MAX_DOCUMENT_BYTES:
+        raise ValueError(f"A document is at most {MAX_DOCUMENT_BYTES // 1024} KiB")
+    return document_text(document) or None, document
+
+
+def current_version(protocol: models.Protocol) -> object:
+    """The protocol's newest history row: what an event recorded now pins."""
+    history = protocol.provenance_entries  # pyright: ignore[reportAttributeAccessIssue]
+    version = history.order_by("-history_date", "-history_id").first()
+    if version is None:
+        raise ValueError(f"Protocol '{protocol.name}' has no recorded version")
+    return version
+
+
+def version_number(row: object) -> int:
+    """A version's place in its protocol's history, from 1."""
+    history = type(row).objects.filter(id=row.id)  # type: ignore[attr-defined]
+    return history.filter(
+        Q(history_date__lt=row.history_date)  # type: ignore[attr-defined]
+        | Q(history_date=row.history_date, history_id__lte=row.history_id)  # type: ignore[attr-defined]
+    ).count()
+
+
+def _check_declarations(
+    info: Info,
+    roles: list[dict],
+    parameters: list[dict],
+    participant_parameters: list[dict],
+) -> None:
+    for declared, what in (
+        (roles, "role"),
+        (parameters, "parameter"),
+        (participant_parameters, "participant parameter"),
+    ):
+        keys = [spec["key"] for spec in declared]
+        if len(keys) != len(set(keys)):
+            raise ValueError(f"Each {what} key is declared once: {keys}")
+    for role in roles:
+        for key in role.get("kinds") or []:
+            ensure_kind(info, key)
+        if role.get("max") is not None and role["max"] < (role.get("min") or 0):
+            raise ValueError(
+                f"Role `{role['key']}` takes at most {role['max']} but at least {role['min']}"
+            )
+
+
+def update_protocol(
+    info: Info,
+    id: str,
+    *,
+    name: str | None = None,
+    description: str | None = None,
+    document: list | None = None,
+    roles: list[dict] | None = None,
+    parameters: list[dict] | None = None,
+    participant_parameters: list[dict] | None = None,
+    action: str | None = None,
+    change: str | None = None,
+) -> models.Protocol:
+    """Edit a protocol in place: the save is a new version; recorded events keep the one they pinned."""
+    protocol = get_for_org(models.Protocol, info, pk=id)
+    tracked = (
+        "name",
+        "description",
+        "document",
+        "roles",
+        "parameters",
+        "participant_parameters",
+        "action",
+    )
+    before = [getattr(protocol, field) for field in tracked]
+    if name is not None:
+        protocol.name = name
+    if description is not None or document is not None:
+        protocol.description, protocol.document = described(description, document)
+    if roles is not None:
+        protocol.roles = roles
+    if parameters is not None:
+        protocol.parameters = parameters
+    if participant_parameters is not None:
+        protocol.participant_parameters = participant_parameters
+    if action is not None:
+        protocol.action = action or None
+    _check_declarations(
+        info, protocol.roles, protocol.parameters, protocol.participant_parameters
+    )
+    if change is not None and len(change) > 100:
+        raise ValueError("Say what changed in at most 100 characters")
+    if change is None and before == [getattr(protocol, field) for field in tracked]:
+        return protocol  # nothing changed: no new version
+    protocol._change_reason = change  # pyright: ignore[reportAttributeAccessIssue]
+    protocol.save()
+    return protocol
+
+
+def create_protocol(
+    info: Info,
+    *,
+    name: str,
+    roles: list[dict],
+    parameters: list[dict],
+    participant_parameters: list[dict],
+    description: str | None = None,
+    document: list | None = None,
+    action: str | None = None,
+) -> models.Protocol:
+    description, document = described(description, document)
+    _check_declarations(info, roles, parameters, participant_parameters)
+    ctx = CreationContext.from_info(info)
+    return models.Protocol.objects.create(
+        organization=ctx.organization,
+        name=name,
+        description=description,
+        document=document,
+        roles=roles,
+        parameters=parameters,
+        participant_parameters=participant_parameters,
+        action=action,
+        creator=ctx.user,
+    )
+
+
+@dataclasses.dataclass(frozen=True)
+class ParticipantSpec:
+    role: str
+    entity: str | None = None
+    parameters: dict = dataclasses.field(default_factory=dict)
+    #: (OUT) a new entity: its kind key, name, and optionally what it is part of.
+    kind: str | None = None
+    name: str | None = None
+    part_of: str | None = None
+    reference: str | None = None
+
+
+def record_event(
+    info: Info,
+    *,
+    protocol: str,
+    start: datetime.datetime,
+    end: datetime.datetime | None,
+    parameters: dict,
+    participants: Sequence[ParticipantSpec],
+    note: str | None = None,
+    supersedes: str | None = None,
+    retracts: bool = False,
+) -> models.ProtocolEvent:
+    """One event and its participants; OUT entities named by kind are created with it."""
+    ctx = CreationContext.from_info(info)
+    proto = get_for_org(models.Protocol, info, pk=protocol)
+    old = get_for_org(models.ProtocolEvent, info, pk=supersedes) if supersedes else None
+    if old is not None and models.ProtocolEvent.objects.filter(supersedes=old).exists():
+        raise ValueError(
+            f"Event {old.pk} is already corrected; supersede the newest correction"
+        )
+    if old is not None and old.protocol_id != proto.pk:  # pyright: ignore[reportAttributeAccessIssue]
+        raise ValueError(
+            f"Event {old.pk} is of another protocol; a correction keeps its protocol"
+        )
+    # A correction keeps the version the original followed; a new event follows today's.
+    version = (
+        old.protocol_version
+        if old is not None and old.protocol_version is not None
+        else current_version(proto)
+    )
+    pinned: Any = version
+    if retracts:
+        if old is None:
+            raise ValueError(
+                "A retraction names the event it withdraws in `supersedes`"
+            )
+        if participants or parameters:
+            raise ValueError(
+                "A retraction records nothing itself: no participants, no parameters"
+            )
+    else:
+        _check_values(parameters, pinned.parameters, f"Protocol '{proto.name}'")
+
+    roles = {role["key"]: role for role in pinned.roles}
+    counts: dict[str, int] = {key: 0 for key in roles}
+    for spec in participants:
+        role = roles.get(spec.role)
+        if role is None:
+            raise ValueError(
+                f"Protocol '{proto.name}' has no role `{spec.role}`; it has {sorted(roles)}"
+            )
+        if (spec.entity is None) == (spec.kind is None):
+            raise ValueError(
+                f"A participant names an existing `entity` or a new one's `kind`, exactly one (role `{spec.role}`)"
+            )
+        if spec.kind is not None and role["direction"] != "OUT":
+            raise ValueError(
+                f"Only an OUT role brings out a new entity; `{spec.role}` is IN"
+            )
+        _check_values(
+            spec.parameters, pinned.participant_parameters, f"Role `{spec.role}`"
+        )
+        counts[spec.role] += 1
+    if not retracts:
+        for key, role in roles.items():
+            low, high = role.get("min") or 0, role.get("max")
+            if counts[key] < low or (high is not None and counts[key] > high):
+                raise ValueError(
+                    f"Role `{key}` of '{proto.name}' takes {low}..{high if high is not None else 'n'} participants, not {counts[key]}"
+                )
+
+    with transaction.atomic():
+        event = models.ProtocolEvent.objects.create(
+            organization=ctx.organization,
+            protocol=proto,
+            protocol_version=version,
+            start=start,
+            end=end,
+            parameters=parameters,
+            note=note,
+            supersedes=old,
+            retracts=retracts,
+            creator=ctx.user,
+        )
+        for spec in participants:
+            role = roles[spec.role]
+            if spec.entity is not None:
+                entity = get_for_org(models.Entity, info, pk=spec.entity)
+            else:
+                # A kind new to a role admitting one category is made of that category.
+                admitted = role.get("categories") or []
+                category = (
+                    admitted[0]
+                    if len(admitted) == 1 and spec.kind not in (role.get("kinds") or [])
+                    else None
+                )
+                entity = create_entity(
+                    info,
+                    kind=ensure_kind(info, spec.kind, category=category),  # type: ignore[arg-type]
+                    name=spec.name or f"{spec.kind} of {proto.name}",
+                    part_of=spec.part_of,
+                    reference=spec.reference,
+                )
+            kinds = role.get("kinds") or []
+            categories = role.get("categories") or []
+            if (kinds or categories) and not (
+                entity.kind.key in kinds or entity.kind.category in categories
+            ):
+                takes = " or ".join([*kinds, *(c.lower() for c in categories)])
+                raise ValueError(
+                    f"Role `{spec.role}` takes {takes}, not the {entity.kind.key} '{entity.name}'"
+                )
+            models.Participant.objects.create(
+                organization=ctx.organization,
+                event=event,
+                entity=entity,
+                role=spec.role,
+                parameters=spec.parameters,
+            )
+    return event
+
+
+def underwent_entity_ids(
+    info: Info,
+    *,
+    protocol: str,
+    role: str | None = None,
+    after: datetime.datetime | None = None,
+    before: datetime.datetime | None = None,
+    inherited: bool = True,
+) -> set[int]:
+    """The entities that underwent a protocol (any version), or are part of one that did."""
+    proto = get_for_org(models.Protocol, info, pk=protocol)
+    events = current_events(for_org(models.ProtocolEvent, info).filter(protocol=proto))
+    if after is not None:
+        events = events.filter(start__gte=after)
+    if before is not None:
+        events = events.filter(start__lte=before)
+    participations = models.Participant.objects.filter(event__in=events)
+    if role is not None:
+        participations = participations.filter(role=role)
+    ids = set(participations.values_list("entity_id", flat=True))
+    return descendant_ids(ids) if inherited else ids
+
+
+def history(
+    entity: models.Entity, *, inherited: bool = True
+) -> list[models.Participant]:
+    """Every current participation of the entity (and of what it is part of), in time order."""
+    ids = ancestor_ids([entity.pk]) if inherited else {entity.pk}
+    return list(
+        models.Participant.objects.filter(
+            entity_id__in=ids,
+            event__superseded_by__isnull=True,
+            event__retracts=False,
+        )
+        .select_related("event", "event__protocol", "entity")
+        .order_by("event__start", "pk")
+    )
+
+
+def last_event_before(
+    entity_id: int, protocol: models.Protocol, at: datetime.datetime
+) -> models.ProtocolEvent | None:
+    """The latest current event of the protocol's family the entity (or an ancestor) took part in, at or before ``at``."""
+    return (
+        current_events(
+            models.ProtocolEvent.objects.filter(
+                protocol=protocol,
+                participants__entity_id__in=ancestor_ids([entity_id]),
+                start__lte=at,
+            )
+        )
+        .order_by("-start")
+        .first()
+    )
+
+
+def days_since(
+    entity_id: int, protocol: models.Protocol, at: datetime.datetime
+) -> float | None:
+    """Days from the latest such event to ``at``: days in vitro, days post-injection. Never stored."""
+    event = last_event_before(entity_id, protocol, at)
+    if event is None:
+        return None
+    return (at - event.start).total_seconds() / 86400
+
+
+# --- mentions -------------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class SourceSpec:
+    """What a mention points from: exactly one of these (``label`` goes with ``segmentation``)."""
+
+    anchor: str | None = None
+    annotation: str | None = None
+    segmentation: str | None = None
+    label: int | None = None
+    scalar: str | None = None
+
+
+def _source_fields(info: Info, source: SourceSpec) -> tuple[str, dict]:
+    named = {
+        name
+        for name in ("anchor", "annotation", "segmentation", "scalar")
+        if getattr(source, name) is not None
+    }
+    if len(named) != 1:
+        raise ValueError(
+            "A mention names one source: an `anchor`, an `annotation`, a `segmentation` with its `label`, or a `scalar`"
+        )
+    (name,) = named
+    if (name == "segmentation") != (source.label is not None):
+        raise ValueError("A `label` goes with a `segmentation`, and only with it")
+    if name == "anchor":
+        return name, {
+            "anchor": get_for_org(core_models.CoordinateAnchor, info, pk=source.anchor)
+        }
+    if name == "annotation":
+        return name, {
+            "annotation": get_for_org(
+                core_models.Annotation, info, pk=source.annotation
+            )
+        }
+    if name == "scalar":
+        return name, {
+            "scalar": get_for_org(core_models.ScalarDataset, info, pk=source.scalar)
+        }
+    anchor = get_for_org(core_models.CoordinateAnchor, info, pk=source.segmentation)
+    if source.label is None or source.label <= 0:
+        raise ValueError("A label is a positive mask value: 0 is the background")
+    return name, {"segmentation": anchor, "label": source.label}
+
+
+def _segmentation_kind(anchor: core_models.CoordinateAnchor) -> str | None:
+    spoke = getattr(anchor, "segmentation", None)
+    return spoke.kind if spoke is not None else None
+
+
+def _same_place(fields: dict) -> Q:
+    if "annotation" in fields:
+        return Q(annotation=fields["annotation"])
+    return Q(segmentation=fields["segmentation"], label=fields["label"])
+
+
+def create_instance_mention(
+    info: Info,
+    *,
+    verb: str,
+    entity: str,
+    source: SourceSpec,
+    event: models.MeasurementEvent | None = None,
+    region: models.EntityKind | None = None,
+) -> models.InstanceMention:
+    name, fields = _source_fields(info, source)
+    if (event is not None or region is not None) and (
+        verb != "MEASURES" or name != "anchor"
+    ):
+        raise ValueError(
+            "A measurement or a region goes with data acquired of the thing: MEASURES from an anchor"
+        )
+    if name not in enums.INSTANCE_SOURCES[verb]:
+        raise ValueError(
+            f"{verb} is said from {' or '.join(sorted(enums.INSTANCE_SOURCES[verb]))}, not from a {name}"
+        )
+    if (
+        name == "segmentation"
+        and _segmentation_kind(fields["segmentation"])
+        != core_enums.SegmentationKindChoices.INSTANCE.value
+    ):
+        raise ValueError(
+            "Only an INSTANCE mask's label marks one thing; a SEMANTIC mask's label CLASSIFIES a kind"
+        )
+    thing = get_for_org(models.Entity, info, pk=entity)
+    if verb == "MARKS":
+        classified = (
+            models.ClassMention.objects.filter(_same_place(fields))
+            .select_related("kind")
+            .first()
+        )
+        if classified is not None and classified.kind != thing.kind:
+            raise ValueError(
+                f"This place is classified as {classified.kind.key}; it cannot mark the {thing.kind.key} '{thing.name}'"
+            )
+    if verb == "MEASURES" and name == "anchor":
+        said = models.InstanceMention.objects.filter(
+            anchor=fields["anchor"], entity=thing, verb=verb
+        ).first()
+        if said is not None:
+            return _adopt(said, event, region)
+    ctx = CreationContext.from_info(info)
+    return models.InstanceMention.objects.create(
+        organization=ctx.organization,
+        verb=verb,
+        entity=thing,
+        event=event,
+        region=region,
+        creator=ctx.user,
+        **fields,
+    )
+
+
+def _adopt(
+    said: models.InstanceMention,
+    event: models.MeasurementEvent | None,
+    region: models.EntityKind | None,
+) -> models.InstanceMention:
+    """Data already said to measure this thing takes the measurement and region it lacks."""
+    if event is not None and said.event is not None:
+        if said.event.pk not in measurement_chain(event):
+            raise ValueError(
+                f"This data of '{said.entity.name}' is already from measurement {said.event.pk}; delete that mention to file it under another"
+            )
+    if region is not None and said.region is not None and said.region.pk != region.pk:
+        raise ValueError(
+            f"This data of '{said.entity.name}' is already of the region {said.region.key}"
+        )
+    said.event = said.event or event
+    said.region = said.region or region
+    said.save(update_fields=["event", "region"])
+    return said
+
+
+def create_class_mention(
+    info: Info, *, verb: str, kind: models.EntityKind, source: SourceSpec
+) -> models.ClassMention:
+    name, fields = _source_fields(info, source)
+    if name not in enums.CLASS_SOURCES[verb]:
+        raise ValueError(
+            f"{verb} is said from {' or '.join(sorted(enums.CLASS_SOURCES[verb]))}, not from a {name}"
+        )
+    if name == "segmentation" and _segmentation_kind(fields["segmentation"]) is None:
+        raise ValueError(
+            "That anchor records no segmentation: give it a Segmentation spoke first"
+        )
+    if verb == "CLASSIFIES":
+        marked = (
+            models.InstanceMention.objects.filter(_same_place(fields))
+            .select_related("entity__kind")
+            .first()
+        )
+        if marked is not None and marked.entity.kind != kind:
+            raise ValueError(
+                f"This place marks the {marked.entity.kind.key} '{marked.entity.name}'; it cannot be classified as {kind.key}"
+            )
+    ctx = CreationContext.from_info(info)
+    return models.ClassMention.objects.create(
+        organization=ctx.organization, verb=verb, kind=kind, creator=ctx.user, **fields
+    )
+
+
+def mention_labels(
+    info: Info,
+    *,
+    segmentation: str,
+    instances: Sequence[tuple[int, str]],
+    classes: Sequence[tuple[int, models.EntityKind]],
+) -> tuple[list[models.InstanceMention], list[models.ClassMention]]:
+    """A whole mask's labels in one transaction: instance labels MARK entities, semantic ones CLASSIFY kinds."""
+    with transaction.atomic():
+        marked = [
+            create_instance_mention(
+                info,
+                verb="MARKS",
+                entity=entity,
+                source=SourceSpec(segmentation=segmentation, label=label),
+            )
+            for label, entity in instances
+        ]
+        classified = [
+            create_class_mention(
+                info,
+                verb="CLASSIFIES",
+                kind=kind,
+                source=SourceSpec(segmentation=segmentation, label=label),
+            )
+            for label, kind in classes
+        ]
+    return marked, classified
+
+
+def acquired_at(mention: models.InstanceMention) -> datetime.datetime | None:
+    """When the measured data was taken: its measurement, else the anchor's window, else its dataset's start."""
+    if mention.event is not None:
+        head = measurement_head(mention.event)
+        if not head.retracts:
+            return head.start
+    anchor = mention.anchor
+    if anchor is None:
+        return None
+    window = getattr(anchor, "acquisition_window", None)
+    if window is not None:
+        return window.start
+    dataset = anchor.dataset
+    return dataset.acquisition_start if dataset is not None else None
+
+
+def scalar_ids_about(entity_ids: Iterable[int], org: int) -> set[int]:
+    """Scalars about entities: measuring them, or one hop below data that measures or marks them."""
+    from core.logic import scalar as scalar_logic
+
+    mentions = models.InstanceMention.objects.filter(entity_id__in=entity_ids)
+    ids = set(mentions.filter(scalar__isnull=False).values_list("scalar_id", flat=True))
+    rows = mentions.values_list(
+        "annotation_id",
+        "anchor__dataset_id",
+        "anchor__table_id",
+        "anchor__sparse_id",
+        "segmentation__dataset_id",
+    )
+    for annotation, dataset, table, sparse, masked in rows:
+        for kind, pk in (
+            ("annotation", annotation),
+            ("dataset", dataset),
+            ("tabledataset", table),
+            ("sparsedataset", sparse),
+            ("dataset", masked),
+        ):
+            if pk is not None:
+                ids |= set(scalar_logic.scalar_ids_derived_from(kind, str(pk), org))
+    return ids
+
+
+def mentioned_data(entity_ids: Iterable[int]) -> list[tuple[str, int]]:
+    """The lineage nodes of the data pointing at entities: anchors' containers, shapes, masks."""
+    rows = models.InstanceMention.objects.filter(entity_id__in=entity_ids).values_list(
+        "annotation_id",
+        "anchor__dataset_id",
+        "anchor__table_id",
+        "anchor__sparse_id",
+        "segmentation__dataset_id",
+    )
+    kinds = ("annotation", "dataset", "tabledataset", "sparsedataset", "dataset")
+    return list(
+        dict.fromkeys(
+            (kind, pk)
+            for row in rows
+            for kind, pk in zip(kinds, row, strict=True)
+            if pk is not None
+        )
+    )
+
+
+# --- projects -------------------------------------------------------------------------------
+
+
+def project_entity_ids(project: models.Project, inherited: bool = True) -> set[int]:
+    """A project's members, and (``inherited``) everything they are made of."""
+    ids = set(project.entities.values_list("pk", flat=True))
+    return descendant_ids(ids) if inherited else ids
+
+
+def project_event_ids(project: models.Project) -> QuerySet:
+    """Events of a project's entities and their parts, and of what its members are part of."""
+    members = set(project.entities.values_list("pk", flat=True))
+    ids = descendant_ids(members) | ancestor_ids(members)
+    return models.Participant.objects.filter(entity_id__in=ids).values("event_id")
+
+
+def change_members(
+    info: Info, project: str, entities: list[str], *, add: bool
+) -> models.Project:
+    """Add entities to a project, or take them out (their parts follow either way)."""
+    found = get_for_org(models.Project, info, pk=project)
+    members = list(for_org(models.Entity, info).filter(pk__in=entities))
+    missing = sorted(set(map(str, entities)) - {str(e.pk) for e in members})
+    if missing:
+        raise ValueError(f"No entity {', '.join(missing)} in this organization")
+    if add:
+        found.entities.add(*members)
+    else:
+        found.entities.remove(*members)
+    return found
+
+
+# --- measurements ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class MeasuredSpec:
+    """One piece of acquired data, of what, and where in it."""
+
+    source: SourceSpec
+    entity: str
+    region: str | None = None
+    region_key: str | None = None
+
+
+def measurement_head(event: models.MeasurementEvent) -> models.MeasurementEvent:
+    """The newest record of a measurement: what its data reads."""
+    while True:
+        newer = models.MeasurementEvent.objects.filter(supersedes=event).first()
+        if newer is None:
+            return event
+        event = newer
+
+
+def measurement_chain(event: models.MeasurementEvent) -> set[int]:
+    """Every record of one measurement: what it corrects and what corrects it."""
+    chain, frontier = {event.pk}, {event.pk}
+    while frontier:
+        rows = models.MeasurementEvent.objects.filter(
+            Q(pk__in=frontier) | Q(supersedes_id__in=frontier)
+        ).values_list("pk", "supersedes_id")
+        found = {pk for row in rows for pk in row if pk is not None}
+        frontier = found - chain
+        chain |= found
+    return chain
+
+
+def measurement_ids_of(entity_ids: Iterable[int]) -> set[int]:
+    """The current measurements of these entities: heads of their chains, retractions dropped."""
+    originals = models.MeasurementEvent.objects.filter(
+        measured__entity_id__in=entity_ids
+    ).distinct()
+    heads = {measurement_head(event) for event in originals}
+    return {head.pk for head in heads if not head.retracts}
+
+
+def record_measurement(
+    info: Info,
+    *,
+    start: datetime.datetime,
+    end: datetime.datetime | None = None,
+    name: str | None = None,
+    protocol: str | None = None,
+    parameters: dict | None = None,
+    note: str | None = None,
+    measured: Sequence[MeasuredSpec] = (),
+    supersedes: str | None = None,
+    retracts: bool = False,
+) -> models.MeasurementEvent:
+    """One measurement and the data it acquired. A correction's data keeps pointing at the original and reads the correction."""
+    ctx = CreationContext.from_info(info)
+    parameters = parameters or {}
+    old = (
+        get_for_org(models.MeasurementEvent, info, pk=supersedes)
+        if supersedes
+        else None
+    )
+    if (
+        old is not None
+        and models.MeasurementEvent.objects.filter(supersedes=old).exists()
+    ):
+        raise ValueError(
+            f"Measurement {old.pk} is already corrected; supersede the newest correction"
+        )
+    if retracts:
+        if old is None:
+            raise ValueError(
+                "A retraction names the measurement it withdraws in `supersedes`"
+            )
+        if measured or parameters:
+            raise ValueError(
+                "A retraction records nothing itself: no data, no parameters"
+            )
+    recipe = get_for_org(models.Protocol, info, pk=protocol) if protocol else None
+    if recipe is None and old is not None and not retracts:
+        recipe = old.protocol
+    # A correction keeps the version the original followed; a new recipe, today's.
+    version: Any = None
+    if recipe is not None:
+        same = (
+            old is not None
+            and old.protocol is not None
+            and old.protocol.pk == recipe.pk
+        )
+        version = (
+            old.protocol_version
+            if same and old is not None and old.protocol_version is not None
+            else current_version(recipe)
+        )
+        _check_values(parameters, version.parameters, f"Protocol '{recipe.name}'")
+    elif parameters:
+        raise ValueError("Parameters are checked against a `protocol`; name one")
+
+    with transaction.atomic():
+        event = models.MeasurementEvent.objects.create(
+            organization=ctx.organization,
+            name=name
+            or (old.name if old else None)
+            or (recipe.name if recipe else None),
+            protocol=recipe,
+            protocol_version=version,
+            start=start,
+            end=end,
+            parameters=parameters,
+            note=note,
+            supersedes=old,
+            retracts=retracts,
+            creator=ctx.user,
+        )
+        for spec in measured:
+            create_instance_mention(
+                info,
+                verb="MEASURES",
+                entity=spec.entity,
+                source=spec.source,
+                event=event,
+                region=resolve_region(info, id=spec.region, key=spec.region_key),
+            )
+    return event

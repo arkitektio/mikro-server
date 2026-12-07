@@ -547,25 +547,29 @@ _PART_PARAMS: dict[str, tuple[str, ...]] = {
     "AFFINE": ("affine",),
     "ROTATION": ("affine",),
     "FIELD": ("field",),
+    "CONSTANT": ("constant",),
 }
 
 
 class DimensionPartInputModel(BaseModel):
     """One part of a BY_DIMENSION: its own input axes onto its own output axes, by one kind."""
 
-    kind: Literal["IDENTITY", "SCALE", "TRANSLATION", "AFFINE", "ROTATION", "FIELD"]
+    kind: Literal[
+        "IDENTITY", "SCALE", "TRANSLATION", "AFFINE", "ROTATION", "FIELD", "CONSTANT"
+    ]
     input_axes: list[str]
     output_axes: list[str]
     scale: list[float] | None = None
     translation: list[float] | None = None
     affine: list[list[float]] | None = None
     field: FieldInputModel | None = None
+    constant: list[int] | None = None
     model_config = ConfigDict(extra="forbid")
 
     @model_validator(mode="after")
     def _reads_its_own(self) -> "DimensionPartInputModel":
         reads = _PART_PARAMS[self.kind]
-        for name in ("scale", "translation", "affine", "field"):
+        for name in ("scale", "translation", "affine", "field", "constant"):
             given = getattr(self, name) is not None
             if given and name not in reads:
                 raise ValueError(
@@ -592,6 +596,7 @@ class DimensionPartInputModel(BaseModel):
             "scale": self.scale,
             "translation": self.translation,
             "affine": self.affine,
+            "constant": self.constant,
         }
         if self.field is not None:
             lowered.update(
@@ -798,6 +803,10 @@ class DimensionPartInput:
     field: FieldInput | None = strawberry.field(
         default=None, description="(FIELD) The array whose values are the map"
     )
+    constant: list[int] | None = strawberry.field(
+        default=None,
+        description="(CONSTANT) One id per output axis; `inputAxes` is empty",
+    )
 
 
 def _part_data(part: "DimensionPartInput") -> dict:
@@ -809,6 +818,7 @@ def _part_data(part: "DimensionPartInput") -> dict:
         "scale": part.scale,
         "translation": part.translation,
         "affine": part.affine,
+        "constant": part.constant,
         "field": (
             {
                 key: value
@@ -1183,8 +1193,9 @@ _TRANSFORM_DESCRIPTION = (
 
 _VALUE_RELATION_DESCRIPTION = (
     "What the derivation did to the *values* -- orthogonal to the transform's `kind`, which only says where the data sits: IDENTICAL for a crop or reorder (statistics transfer), "
-    "TRANSFORMED for a deconvolution, a normalization, or a table of measurements read off an image, CATEGORIZED for a threshold or segmentation (values became labels -- a "
-    "bootstrapped scene then renders as a label map). Omit when unstated; the algorithm itself belongs to task provenance"
+    "TRANSFORMED for a deconvolution or a normalization, CATEGORIZED for a threshold or segmentation (values became labels -- a "
+    "bootstrapped scene then renders as a label map), MEASURED for quantities read off the source (a table of per-object intensities, a length, a count, a trace): "
+    "`measured` and `measuredFrom` list them under what they were measured from. Omit when unstated; the algorithm itself belongs to task provenance"
 )
 
 

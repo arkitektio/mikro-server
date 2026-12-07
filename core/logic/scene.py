@@ -42,6 +42,14 @@ from core.logic import lens_names as lens_names_logic
 from core.logic.layer_preview import persist_layer, persist_scene
 from core.render.layer import label as label_models
 
+#: Derivations whose values are not the source's look: labels, and quantities read off it.
+_NOT_A_LOOK_OF_ITS_SOURCE = frozenset(
+    {
+        enums.ValueRelationChoices.CATEGORIZED.value,
+        enums.ValueRelationChoices.MEASURED.value,
+    }
+)
+
 #: Distinguishable single-hue colormaps for "one source per channel", cycled. Green and
 #: magenta first: they are the standard two-channel pairing that survives red-green
 #: color blindness.
@@ -713,6 +721,8 @@ def _materialize_layers(
         # derived from, which is the same wrong picture the branches above prevent. Not
         # drawable and drawn as something else are different answers.
         and not source.sparse_datasets.exists()
+        # A scalar is never drawn either; same reason.
+        and not models.ScalarDataset.objects.filter(coordinate_system=source).exists()
     ):
         if not _is_renderable(dataset):
             # Skip, don't raise: a dataset too small to render is not layerable, exactly like
@@ -1106,7 +1116,7 @@ def _channel_look(
     """
     look = _anchored_display(dataset, channel, axis)
     for edge in graph_logic.derivation_edges(dataset):
-        if edge.value_relation == enums.ValueRelationChoices.CATEGORIZED.value:
+        if edge.value_relation in _NOT_A_LOOK_OF_ITS_SOURCE:
             continue
         mapped = _source_channel(edge, dataset, axis, channel)
         if mapped is None:
@@ -1185,7 +1195,7 @@ def declared_rgb(dataset: "models.ArrayDataset") -> dict | None:
         }
     extent = dataset.shape_list[dataset.axis_names.index(axis)]
     for edge in graph_logic.derivation_edges(dataset):
-        if edge.value_relation == enums.ValueRelationChoices.CATEGORIZED.value:
+        if edge.value_relation in _NOT_A_LOOK_OF_ITS_SOURCE:
             continue
         back = {}
         source = None

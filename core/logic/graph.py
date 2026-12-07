@@ -129,6 +129,14 @@ CONTAINERS: tuple[Container, ...] = (
         key="sparsedataset",
         is_collection=True,
     ),
+    # One value in a space of no axes (RFC-13): a derivation child only, never drawn, no lens.
+    Container(
+        model=models.ScalarDataset,
+        related_name="scalar_datasets",
+        root_field="pk",
+        key="scalardataset",
+        is_collection=True,
+    ),
     # A windowed lens lives in its container's own system and keys to that container: it is
     # a part of the container's node, exactly as an array lens is a part of its dataset's.
     # `related_name` is the base model's reverse accessor, shared by every lens kind.
@@ -866,6 +874,8 @@ def _part_invariance(part: dict) -> str:
     all -- both DIFFEOMORPHIC, which no matrix states.
     """
     kind, params = part.get("kind"), part.get("params") or {}
+    if kind == enums.PartKind.CONSTANT.value:
+        return enums.TransformInvariance.DIFFEOMORPHIC.value
     if kind == enums.PartKind.FIELD.value:
         if params.get("spatial") or params.get("dereference"):
             return enums.TransformInvariance.DIFFEOMORPHIC.value
@@ -891,8 +901,19 @@ def is_dereference(edge: "models.Transformation") -> bool:
     Every other field part places: a times array, a warp, a coordinate grid.
     """
     return any(
-        (part.get("params") or {}).get("dereference") for part in field_parts_of(edge)
+        part.get("kind") == enums.PartKind.CONSTANT.value
+        or (part.get("params") or {}).get("dereference")
+        for part in field_parts_of(edge) + constant_parts_of(edge)
     )
+
+
+def constant_parts_of(edge: "models.Transformation") -> list[dict]:
+    """An edge's CONSTANT parts: coarse keys (a stack within one atlas structure)."""
+    return [
+        part
+        for part in edge.parts or []
+        if part.get("kind") == enums.PartKind.CONSTANT.value
+    ]
 
 
 def field_part_q(prefix: str = "") -> Q:
@@ -913,7 +934,7 @@ def dereference_q(prefix: str = "") -> Q:
                 {"kind": enums.PartKind.FIELD.value, "params": {"dereference": True}}
             ]
         }
-    )
+    ) | Q(**{f"{prefix}parts__contains": [{"kind": enums.PartKind.CONSTANT.value}]})
 
 
 def invariance_of(edge: "models.Transformation") -> str:
@@ -970,7 +991,7 @@ def _part_factors(part: dict) -> dict[str, float]:
                 zip(outputs, params["affine"], strict=False)
             )
         }
-    if kind == enums.PartKind.FIELD.value:
+    if kind in (enums.PartKind.FIELD.value, enums.PartKind.CONSTANT.value):
         return {}
     return dict.fromkeys(outputs, 1.0)
 
@@ -1904,7 +1925,7 @@ def create_collection_system(
     *,
     name: str,
     axes: list,
-    owner: "models.MeshCollection | models.NetworkCollection | models.TableDataset | models.AnnotationCollection | None" = None,
+    owner: "models.MeshCollection | models.NetworkCollection | models.TableDataset | models.AnnotationCollection | models.ScalarDataset | None" = None,
     drawing: bool = False,
     ctx: CreationContext,
 ) -> "models.CoordinateSystem":
@@ -2238,6 +2259,48 @@ _MATRIX_PART_KINDS = frozenset(
 )
 
 
+def _constant_part(
+    part: dict,
+    produced: list[str],
+    outputs: dict,
+    output_system: "models.CoordinateSystem",
+) -> dict:
+    """A CONSTANT part as stored: ids onto INDEX axes only, so it is always a key."""
+    stray = [
+        name
+        for name in ("scale", "translation", "affine", "field", "unit", "min", "max")
+        if part.get(name) is not None
+    ]
+    if stray:
+        raise ValueError(
+            f"A CONSTANT part's map is its `constant`, so it takes no `{stray[0]}`"
+        )
+    constant = part.get("constant")
+    if constant is None or len(constant) != len(produced):
+        raise ValueError(
+            f"A CONSTANT part takes one id per output axis in `constant`: expected {len(produced)}, got {constant}"
+        )
+    unindexed = [
+        name
+        for name in produced
+        if outputs[name].type != enums.AxisTypeChoices.INDEX.value
+    ]
+    if unindexed:
+        raise ValueError(
+            f"A CONSTANT part keys ids, so its output axes are INDEX axes; {unindexed} of '{output_system.name}' are not"
+        )
+    if any(int(value) != value or value < 0 for value in constant):
+        raise ValueError(
+            f"A CONSTANT part's ids are non-negative integers, got {constant}"
+        )
+    return {
+        "kind": enums.PartKind.CONSTANT.value,
+        "input_axes": [],
+        "output_axes": produced,
+        "params": {"constant": [int(value) for value in constant], "dereference": True},
+    }
+
+
 def assert_parts(
     parts: list[dict],
     *,
@@ -2284,7 +2347,11 @@ def assert_parts(
             list(part.get("input_axes") or []),
             list(part.get("output_axes") or []),
         )
-        if not consumed or not produced:
+        if kind == enums.PartKind.CONSTANT.value and consumed:
+            raise ValueError(
+                f"A CONSTANT part maps every input point to one id, so it reads no input axis: drop {consumed} from its `inputAxes`"
+            )
+        if not produced or (not consumed and kind != enums.PartKind.CONSTANT.value):
             raise ValueError(
                 f"A BY_DIMENSION's {noun} names the axes it maps in `inputAxes` and `outputAxes`: that naming IS the part"
             )
@@ -2308,6 +2375,10 @@ def assert_parts(
             )
         seen_in |= set(consumed)
         seen_out |= set(produced)
+
+        if kind == enums.PartKind.CONSTANT.value:
+            stored.append(_constant_part(part, produced, outputs, output_system))
+            continue
 
         if kind == enums.PartKind.FIELD.value:
             stray = [
@@ -2439,7 +2510,7 @@ def assert_parts(
     if any(
         (part["params"] or {}).get("dereference")
         for part in stored
-        if part["kind"] == enums.PartKind.FIELD.value
+        if part["kind"] in (enums.PartKind.FIELD.value, enums.PartKind.CONSTANT.value)
     ):
         # Every axis of a key's target has to be accounted for -- by a part, or by the target's
         # own identification. An axis the target identifies itself (an INDEX coordinate naming
@@ -2862,7 +2933,9 @@ def table_keys(
     if system is None:
         return []
     edges = list(
-        models.Transformation.objects.filter(dereference_q(), output=system)
+        models.Transformation.objects.filter(
+            dereference_q(), field_part_q(), output=system
+        )
         .select_related("input")
         .order_by("pk")
     )
@@ -4330,6 +4403,7 @@ def fact_paths(
             .filter(Q(input_id__in=frontier) | Q(output_id__in=frontier))
             .exclude(kind=enums.TransformKindChoices.UNMAPPABLE.value)
             .exclude(field_part_q())
+            .exclude(dereference_q())
             .exclude(
                 **{f"input__{lookup}": value for lookup, value in _UNINHABITED.items()}
             )

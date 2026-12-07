@@ -1,0 +1,264 @@
+# RFC-13: Entities, mentions, scalars and protocols
+
+**Status:** Accepted (December 2026). Server and client built, uncommitted.
+**Replaces, for now:** kraph as the place where "what was measured, and what happened to it" lives.
+kraph is shelved, not deleted.
+
+## The model
+
+Everything measured is data in a space, joined by lineage. Things in the world are entities.
+Data points at things and kinds through **mentions**, which have a fixed set of verbs:
+
+| Says | Row | Example |
+|---|---|---|
+| there is a kind of thing | `EntityKind` | Animal, Slice, Cell, Nucleus, MAP2 |
+| there is a thing | `Entity` (of a kind) | Mouse 7, Slice 3, Cell 12, AAV lot 2291 |
+| this data is about that thing | `InstanceMention` MEASURES | stack_01 `{}` → Slice 3; a recording's `{c: 1}` → Cell 12 |
+| that thing is here | `InstanceMention` MARKS | ROI #4 → Cell 12; label 37 of seg_02 → Cell 12 |
+| this channel shows that kind | `ClassMention` LABELS | stack_01 `{c: 1}` → MAP2 |
+| here is one of that kind | `ClassMention` CLASSIFIES | label 2 of a semantic mask → Nucleus; ROI #9 → Dendrite |
+| one number about something | `ScalarDataset`, derived by lineage | Mouse 7's weight; Cell 12's AIS length, derived from ROI #4 |
+| something was done to things | `ProtocolEvent` + `Participant` | AAV injection: Mouse 7 as subject, lot 2291 as reagent (1 µl) |
+
+Plus `part_of` between entities (Cell 12 → Slice 3 → Mouse 7).
+
+Rules:
+
+- **A space is never an entity.** A coordinate system stays a frame: what describes a measurement
+  travels with the dataset, never with a shared space. An entity *may have* a frame (`Entity.frame`).
+- **A shape is never an entity.** The same cell is drawn many times; each drawing MARKS it, and
+  that shared target is what makes "the same cell across datasets" queryable.
+- **Instance or class: which this one, or which kind.** An instance mention names one thing (Cell 12).
+  A class mention names only the kind (a nucleus, the MAP2 stain). An instance mask's labels take
+  instance mentions; a semantic mask's labels take class mentions.
+- **Verbs are a fixed enum**, each accepting only the source kinds listed below. Labs cannot add verbs:
+  open-ended relation types would be kraph again.
+- **Derived data does not repeat a mention.** A crop, a table or a scalar computed from mentioned data
+  reaches its entity through lineage (`derivedFrom`), the same as every other derived thing.
+- **A physical split makes new entities; a treatment does not.** Slicing a mouse produces slices
+  (outputs, `part_of` the mouse). Fixing a slice leaves it the same slice, with one more event.
+
+## Placement
+
+- **`entity/`**, a new Django app beside `chart/`, holds EntityKind, Entity, both mentions, Protocol,
+  ProtocolEvent and Participant. Core never imports it; its models point into core.
+- **`ScalarDataset`** is a container kind, so it lives in **core**, beside the array, table and sparse datasets.
+- **`metric/`** is removed (see below). Only its tables' drop migration stays.
+
+Every new model has a required `organization` FK (scoping walks only required FKs). It is
+`Described` (GIN on `stored_descriptors`, `requires` on its list filter), carries the `Made` columns,
+and is hosted and announced in `mikro_server/contract.py` / `service.py`, with entries in
+`mikro_server/vocabulary.py`.
+
+## Entities
+
+### `EntityKind`
+
+The org's vocabulary: `key` (unique per org, one word), `label`, `description`. A table, not an enum:
+labs add kinds without a release. A kind may have no entities at all (MAP2, Nucleus): class mentions
+are enough for it. Flat, with no `is_a` between kinds. Hosted as `@mikro/entitykind`.
+
+### `Entity`
+
+- `kind` → EntityKind (PROTECT), `name`, `description`.
+- `part_of` → Entity, nullable, PROTECT. One parent: a tree.
+- `frame` → CoordinateSystem, nullable, SET_NULL.
+- `reference` / `reference_app`: get-or-create identity, copied from `CoordinateSystem.reference`
+  (a URI is global per org, a plain key belongs to the calling app; the same two conditional unique
+  constraints). Ingest scripts create through it so they can run again.
+- Hosted as `@mikro/entity`.
+
+## Mentions
+
+Both mention models have the same source columns, with a check constraint that exactly one source is set:
+
+- `anchor` → CoordinateAnchor (CASCADE): a dataset, or a position in it;
+- `annotation` → Annotation (CASCADE): a shape;
+- `segmentation` → CoordinateAnchor carrying a `Segmentation` spoke (CASCADE) + `label` (positive int):
+  one value of a mask. Parallel to `DerivationShape.label`.
+
+Deleting the data deletes its mentions; it never deletes the entity or the kind.
+
+### `InstanceMention` → `Entity` (PROTECT)
+
+| Verb | Sources | Unique |
+|---|---|---|
+| MEASURES | anchor | (anchor, entity) |
+| MARKS | annotation; segmentation label of an INSTANCE mask | one per annotation; one per (anchor, label) |
+
+MEASURES is an FK, not a OneToOne like the other spokes: a dual patch on one channel, or a pooled
+sample, has two subjects. It sits on the anchor, so `{c: 1}` / `{p: 3}` can be about something
+other than `{}`.
+
+### `ClassMention` → `EntityKind` (PROTECT)
+
+| Verb | Sources | Unique |
+|---|---|---|
+| LABELS | anchor (a channel shows this kind: a stain, a reporter) | (anchor, kind) |
+| CLASSIFIES | annotation; segmentation label of a SEMANTIC mask | one per annotation; one per (anchor, label) |
+
+A shape may carry both: ROI #4 CLASSIFIES as Dendrite and MARKS Cell 12. An instance mention never
+contradicts a class mention. If both exist, the entity's kind must equal the class, and the second
+write is refused otherwise.
+
+### Writing them
+
+`createInstanceMention(verb, entity, source)` / `createClassMention(verb, kind|kindKey, source)`, where
+`source` is one of `anchor`, `annotation`, `segmentation` + `label`, `scalar`; a verb refuses a source it
+is not said from. `mentionLabels(segmentation, instances: {label → entity}, classes: {label → kind})`
+does a whole mask in one call. An instance and a class mention on the same place must agree on the kind.
+
+## Scalars
+
+A **scalar dataset** is one value about one thing: a container in a space with **zero axes**, made from
+its sources by ordinary derivation edges.
+
+- **Its edges are UNMAPPABLE.** A space with no axes maps nothing, so `derivedFrom` names the sources
+  without a `transform`, and lineage alone is claimed. A shape it was computed from is an ANNOTATION
+  source, as for any derived data.
+- **Its own space**, one per scalar: a derivation edge identifies its child by what lives in the
+  output space, so a shared zero-axis space would make every scalar each other's sibling.
+- **Fields:** `key` (`<namespace>/<name>`: `ais_suite/ais_length`, `user:<sub>/weight`), and either
+  `magnitude` + `unit` (pint) or `code`, never both (check constraint). Immutable; a correction
+  `supersedes` (PROTECT) with the same key.
+- **No lens and no anchor.** It is a lineage kind (deletes, `LineageNodeKind.SCALAR_DATASET`, `Resident`),
+  with descriptors and made-by columns. An InstanceMention points at it directly (`source.scalar`).
+- **Mentioned directly only when nothing measured it**: Mouse 7's weight is a scalar that MEASURES Mouse 7.
+  Cell 12's AIS length is derived from ROI #4, which MARKS Cell 12, and repeats nothing.
+- **One value per object is not a scalar.** It is a table keyed by the annotation collection index or by
+  the instance mask. A scalar costs three rows (dataset, space, edge per source).
+- Hosted as `@mikro/scalardataset`. `createScalarDataset`, `createScalarDatasets` (≤ 1000, one transaction),
+  `deleteScalarDataset`, `scalarDatasets(filters: {key, code, current, derivedFrom: {kind, id}, ...})`.
+  `Entity.scalars(key)` reaches scalars about an entity: its own, and those one hop below data that
+  measures or marks it.
+
+### `Metric` is removed
+
+- `metric/` (Metric, MetricTarget, the `@mikro/metric` feed and signal) is gone; `metric/0003` drops
+  its tables. **No data migration**: the user chose to drop existing metrics.
+- It removes `createMetric(s)` and the `@mikro/metric` structure; the user chose to ship it as a `feat:` minor.
+- **Callers to port:** `apps/ais-organelles-app` (app + test); `testing/christ_masterlist.py`,
+  `full_master_list.py`, `ais_folder_analysis.py`, `max.py`. kraph's feed reader is shelved with kraph.
+
+## Protocols
+
+### `Protocol`
+
+- `name`, `description`, `roles` (list of `{key, direction: IN|OUT, kinds: [EntityKind key], categories, min, max}`;
+  `categories: [REAGENT]` admits any reagent),
+  `parameters` and `participant_parameters` (lists of `{key, type, unit}`, units as kanne quantities).
+- `document` (optional): the written steps, a rich-text document (Plate nodes); its text is stored as
+  `description`, so search and plain clients read that.
+- **Edited in place, versioned by provenance**: every `updateProtocol` save is a history row
+  (`versions`, with who, when and an optional `change` note). An event or measurement pins the version
+  current when it was recorded (`protocolVersion`) and is checked and read against it; a correction keeps
+  the original's pin. Never reconstructed from timestamps: a record entered late would get the wrong one.
+- `action` (optional): the rekuest action that performs it.
+- Hosted as `@mikro/protocol`.
+
+### `ProtocolEvent` and `Participant`
+
+- `ProtocolEvent`: `protocol` (PROTECT), `start`, `end` (nullable, `start <= end`), `parameters`
+  (validated against the protocol), `note`. When an app performs it, `created_through` is its task.
+  Immutable: a correction `supersedes`, a retraction is a superseding event with `retracts: true`.
+  Reads see the head of each chain only.
+- `Participant`: `event` (CASCADE), `entity` (PROTECT), `role`, `parameters` (validated against
+  `participant_parameters`: the reagent's volume, the slice's thickness). `unique(event, entity, role)`.
+- `recordProtocolEvent(outputs: [{kind, name, role, partOf}])` creates OUT entities in the same transaction.
+- Hosted as `@mikro/protocolevent`.
+
+## Kind categories and measurements
+
+Subject, specimen and measurement are not separate tables: a fixed depth breaks on block → slice →
+section, on cell lines, on organoids. They are a kind's `category` (SUBJECT, SPECIMEN, STRUCTURE, REAGENT,
+REGION, OTHER; a kind made without one takes the first asked for, `updateEntityKind` changes it) and
+a `MeasurementEvent`.
+
+A `MeasurementEvent` is one time data was acquired (a Head CT, a confocal session): `start`/`end`, an
+optional `protocol` as recipe whose parameters it is checked against, `note`. Immutable like a
+`ProtocolEvent` (`supersedes`, `retracts`). Of what and where is on its MEASURES mentions: a MEASURES
+mention from an anchor may carry `event` and `region` (a REGION kind). `recordMeasurement` writes the
+event and its mentions at once. A correction leaves the data pointing at the original record; readers
+resolve to the head (`InstanceMention.measurement`, `acquiredAt`), so nothing is rewritten.
+`Entity.measurements(inherited, parts)` and `measurementEvents(filters: {entity|project})` list current
+heads. Instrument state stays on the dataset's anchor.
+
+## Projects
+
+A `Project` (name, description) is one piece of work, such as a study. Entities are added to it
+(`addToProject`, many-to-many: an animal can be in two studies); what they are made of comes along,
+as protocol history does. `entities(filters: {project: {project, inherited}})` lists them,
+`projects(filters: {entity})` finds the projects holding an entity or anything it is part of.
+Events (`protocolEvents(filters: {project})`) cover its entities, their parts, and what its members
+are part of; mentions and `Project.scalars` cover its entities and their parts. Deleting a project
+keeps its entities.
+
+## Queries
+
+`part_of` is walked with recursive CTEs, capped at depth 16. The trees are shallow: animal → region → slice → cell.
+
+- `entities(filters: {kind, kindKey, search, partOf: {entity, depth}, underwent, measuredIn: dataset, markedIn: collection})`
+- `underwent: {protocol, role, after, before, inherited: true}`. Any version of the protocol counts;
+  retracted and superseded events don't. `inherited` counts an ancestor's events: Cell 12 was
+  injected because Mouse 7 was.
+- `Entity.history(inherited)`, `Entity.mentions(verb)`, `Entity.parts`, `Entity.scalars(key)`,
+  `Entity.daysSince(protocol, at)`.
+- `EntityKind.mentions(verb)`: every channel stained for MAP2, every shape classified as Nucleus.
+- From data: `instanceMentions` / `classMentions(filters: {verb, entity|kind, dataset, tableDataset, sparseDataset, anchor, annotation, annotationCollection, scalar, underwent})`.
+  Core never imports `entity/`, so data-side queries live on the mentions, not on the datasets.
+- `InstanceMention.acquiredAt` (the anchor's acquisition window, else its dataset's) and
+  `InstanceMention.daysSince(protocol)`: days post-injection at imaging. **Computed, never stored**:
+  a corrected plating date moves every DIV.
+- `protocolEvents(filters: {protocol (whole family), entity, after, before, current})`.
+
+## Deletes
+
+- Scalars are a lineage kind: deleting a source refuses while scalars derived from it stand, unless `cascade`.
+- Deleting data (anchor, shape, mask anchor, scalar) deletes its mentions.
+- `deleteEntity` refuses while it has parts, mentions or participations; `cascade` takes them, leaves first.
+- `deleteEntityKind` refuses while entities or class mentions name it; `deleteProtocol` while an event cites it.
+- `prune_organizations` handles all of it: it deletes in passes, the protected rows last.
+
+## Client (`packages/mikro`)
+
+New documents and a regen. The new structures are `@mikro/entity`, `@mikro/entitykind`,
+`@mikro/protocol`, `@mikro/protocolevent` and `@mikro/scalardataset`. Helpers (proposed):
+
+```python
+mouse = Entity.get_or_create(kind="Animal", reference="mgi:animal/4411", name="Mouse 7")
+inject.record(at=t, subject=mouse, reagent=(lot, {"volume": "1 µl"}))
+slices = slicing.record(at=t2, subject=mouse, outputs=[("Slice", f"S{i}") for i in range(4)])
+
+dataset.measures(slices[2])                    # {} anchor
+dataset.labels({"c": 1}, "MAP2")               # a channel shows a kind
+seg.mention(instances={37: cell12, 38: cell13})
+semantic.mention(classes={1: "Soma", 2: "Nucleus"})
+roi.marks(cell12); roi.classifies("Dendrite")
+
+create_scalar("ais_suite/ais_length", 31.2, "µm", derived_from=roi)
+create_scalar("lab/weight", 24.1, "g", about=mouse)   # the scalar MEASURES mouse
+cells = Entity.list(kind="Cell", underwent=inject, part_of=mouse)
+```
+
+## Kraph
+
+- Shelved: the server and client stay as they are. No port.
+- kare / zellpose: their planned `PairsQueryRun[src, tgt]` input becomes a mikro query (mentions +
+  lineage), frozen as a table dataset when a training set must not move. Decided per app, when ported.
+
+## Build order
+
+Built in one change each, server and client (uncommitted): `entity/` app, ScalarDataset, Metric
+removal; migrations core 0033, entity 0001, metric 0003. The client has documents and structures,
+no helpers beyond the generated methods; `ais-organelles-app` and `testing/ais_folder_analysis.py`
+record scalars derived from the drawn path. Not built yet: the helpers above, anchor-spoke and
+`createAnnotation(marks:, classifies:)` shortcuts, `exportScalars`, preflights for entity deletes,
+`Protocol.action` linking, a masterlist ingest through `reference`.
+
+## Open decisions
+
+1. **`part_of`: tree (built) or DAG?** A pool from three animals is then an OUT entity of a pooling event.
+2. **`Protocol.action`:** link to a rekuest action now, or later?
+3. **Reagents and lots:** entities of a kind (built), or a separate model with stock and expiry?
+4. **`is_a` between kinds** (PyramidalCell is_a Neuron): flat for now; a nullable `EntityKind.parent`
+   can come later without breaking anything.

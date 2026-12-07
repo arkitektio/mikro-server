@@ -275,13 +275,12 @@ GRID_DESCRIPTORS = [
         description="What its columns enumerate, as for its rows; 'None' for a grid of one axis",
     ),
 ]
-#: A metric: what was measured, its value, and the object it is about. Few and flat, because a
-#: metric is written by the thousand: a trigger reacts to a key, a value past a threshold, a code.
-METRIC_DESCRIPTORS = [
+#: A scalar: what was measured and its value. A trigger reacts to a key, a value past a threshold, a code.
+SCALAR_DESCRIPTORS = [
     Descriptor(
-        key="@mikro/metric_key",
+        key="@mikro/scalar_key",
         type="STRING",
-        description="What was measured, namespaced by who measured it: ais_suite.measure_profile/threshold_distance",
+        description="What was measured, namespaced by who measured it: ais_suite/ais_length",
     ),
     Descriptor(
         key="@mikro/magnitude",
@@ -294,19 +293,25 @@ METRIC_DESCRIPTORS = [
         description="The unit of its magnitude, for a quantity; absent for a code",
     ),
     Descriptor(
-        key="@mikro/metric_code",
+        key="@mikro/scalar_code",
         type="STRING",
         description="The category a process emitted, for a code; absent for a quantity",
     ),
+]
+#: An entity: its kind, what a trigger on new animals or cells reacts to.
+ENTITY_DESCRIPTORS = [
     Descriptor(
-        key="@mikro/target_identifier",
+        key="@mikro/entity_kind",
         type="STRING",
-        description="The structure of the object it is about: @mikro/annotation, @mikro/arraydataset, @mikro/tabledataset or @mikro/sparsedataset",
+        description="The key of its kind: Animal, Cell, MAP2",
     ),
+]
+#: A protocol event: which protocol was done.
+PROTOCOL_EVENT_DESCRIPTORS = [
     Descriptor(
-        key="@mikro/target_object",
+        key="@mikro/protocol",
         type="STRING",
-        description="The id of the object it is about",
+        description="The name of the protocol it is an event of",
     ),
 ]
 #: A file as it was uploaded: what an importer is chosen by.

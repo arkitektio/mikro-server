@@ -47,6 +47,10 @@ class ValueRelationChoices(TextChoices):
     IDENTICAL = "IDENTICAL", "Identical (the source's numbers)"
     TRANSFORMED = "TRANSFORMED", "Transformed (same quantity, new numbers)"
     CATEGORIZED = "CATEGORIZED", "Categorized (values became labels)"
+    MEASURED = (
+        "MEASURED",
+        "Measured (quantities read off the source: an intensity, a size, a count)",
+    )
 
 
 class ScaleMethodChoices(TextChoices):
@@ -1005,6 +1009,7 @@ class PartKind(str, Enum):
     AFFINE = "AFFINE"
     ROTATION = "ROTATION"
     FIELD = "FIELD"
+    CONSTANT = "CONSTANT"
 
 
 _describe(
@@ -1019,6 +1024,7 @@ _describe(
         "Whether the values are absolute POSITIONS or per-point OFFSETS is read from the array's value axis -- COORDINATE or DISPLACEMENT -- and a scalar array gives one axis: a time, or an id. "
         "Values landing on an INDEX axis are ids, so the part is a key -- a label mask, whose own pixels are the map -- and places nothing. Not invertible in closed form, so a path never walks it backwards."
     ),
+    CONSTANT="Every point of the input onto one position of the output's INDEX axes: a coarse key (a stack within atlas structure 382). Takes `constant`, one id per output axis, and no input axes. Places nothing.",
 )
 
 
@@ -1193,7 +1199,7 @@ _describe(
 
 
 @strawberry.enum(
-    description="What a derivation did to the values -- the axis the spatial kind says nothing about. A threshold is spatially IDENTITY with categorized values; a crop is value-identical. Stated on the derivation edge (one event, one row, two orthogonal statements); the algorithm and its parameters belong to task provenance, not here."
+    description="What a derivation did to the values -- the axis the spatial kind says nothing about. A threshold is spatially IDENTITY with categorized values; a crop is value-identical; a table of per-object intensities is measured. Stated on the derivation edge (one event, one row, two orthogonal statements); the algorithm and its parameters belong to task provenance, not here."
 )
 class ValueRelation(str, Enum):
     """What a derivation did to the values, orthogonal to its spatial kind."""
@@ -1201,6 +1207,7 @@ class ValueRelation(str, Enum):
     IDENTICAL = "IDENTICAL"
     TRANSFORMED = "TRANSFORMED"
     CATEGORIZED = "CATEGORIZED"
+    MEASURED = "MEASURED"
 
 
 @strawberry.enum(

@@ -26,6 +26,8 @@ from strawberry_django.fields.field import StrawberryDjangoField
 from strawberry_django.optimizer import DjangoOptimizerExtension
 from strawberry_django.pagination import OffsetPaginationInput
 
+from atlas import mutations as atlas_mutations
+from atlas import types as atlas_types
 from chart import filters as chart_filters
 from chart import mutations as chart_mutations
 from chart import types as chart_types
@@ -45,14 +47,14 @@ from core.types.coords import transformation_types
 from core.types.layers import layer_types
 from core.types.lenses import lens_types
 from embeddings.strawberry import scalar_map as embedding_scalars
+from entity import mutations as entity_mutations
+from entity import types as entity_types
 from grid import filters as grid_filters
 from grid import mutations as grid_mutations
 from grid import types as grid_types
 from kanne_server import scalars as kanne_scalars
 from lightpath.constants import interface_types
 from lightpath.inputs.types import element_union_types
-from metric import mutations as metric_mutations
-from metric import types as metric_types
 from mikro_server.contract import ANNOTATOR, DELETE_OWN, EDITOR
 from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
@@ -276,10 +278,55 @@ class Query:
         description="Get a single grid layer by ID"
     )
 
-    metrics: list[metric_types.Metric] = field(
-        description="List metrics: values recorded about annotations and datasets, by apps and people"
+    scalar_datasets: list[types.ScalarDataset] = field(
+        description="List scalar datasets: single values (a quantity or a code), each derived from what it was computed from"
     )
-    metric: metric_types.Metric = field(description="Get a single metric by ID")
+    scalar_dataset: types.ScalarDataset = field(
+        description="Get a single scalar dataset by ID"
+    )
+
+    entity_kinds: list[entity_types.EntityKind] = field(
+        description="List the kinds of things (Animal, Cell, MAP2)"
+    )
+    entity_kind: entity_types.EntityKind = field(description="Get a kind by ID")
+    entities: list[entity_types.Entity] = field(
+        description="List entities: the things data is about and protocols happen to"
+    )
+    entity: entity_types.Entity = field(description="Get an entity by ID")
+    instance_mentions: list[entity_types.InstanceMention] = field(
+        description="List instance mentions: data about a thing (MEASURES) or showing where it is (MARKS)"
+    )
+    class_mentions: list[entity_types.ClassMention] = field(
+        description="List class mentions: data showing a kind (LABELS) or one of it (CLASSIFIES)"
+    )
+    protocols: list[entity_types.Protocol] = field(description="List protocols")
+    protocol: entity_types.Protocol = field(description="Get a protocol by ID")
+    protocol_events: list[entity_types.ProtocolEvent] = field(
+        description="List protocol events"
+    )
+    protocol_event: entity_types.ProtocolEvent = field(
+        description="Get a protocol event by ID"
+    )
+    measurement_events: list[entity_types.MeasurementEvent] = field(
+        description="List measurements: each time data was acquired, of what and where"
+    )
+    measurement_event: entity_types.MeasurementEvent = field(
+        description="Get a measurement by ID"
+    )
+    projects: list[entity_types.Project] = field(
+        description="List projects: pieces of work and the entities they cover"
+    )
+    project: entity_types.Project = field(description="Get a project by ID")
+    atlases: list[atlas_types.Atlas] = field(
+        description="List atlases: shared frames with their volumes and structure trees"
+    )
+    atlas: atlas_types.Atlas = field(description="Get an atlas by ID")
+    atlas_structures: list[atlas_types.AtlasStructure] = field(
+        description="List atlas structures"
+    )
+    atlas_structure: atlas_types.AtlasStructure = field(
+        description="Get an atlas structure by ID"
+    )
 
     # Unoptimized: the optimizer cannot follow a polymorphic interface to its kinds' own tables.
     lenses: list[types.Lens] = field(
@@ -376,6 +423,10 @@ class Query:
         description="The apps the organization's data was made with, most first, with how much each made. Without `kind`: over what `roots` lists (its parentless data), so an app that only derives data is not offered -- what `roots`' `filters.app` takes. With `kind`: over every row of that kind -- what that kind's list filter `createdWithApp` takes. Read off each row's creation provenance record (the client it was written through, task or not)",
     )
 
+    measured = field(
+        resolver=queries.measured,
+        description="What was measured from each start: the children of its derivation edges declared MEASURED (a table of per-object intensities, a length, a count, a trace). With `viaDerived` (the default) also what was measured from anything made from it within `down` hops -- a deconvolution, a crop, a mask -- with `source` naming where. Computed on every read; nothing is stored",
+    )
     descendants = field(
         resolver=queries.descendants,
         description="What was made from each of many containers or files, `down` hops deep, in one walk: a page of tiles asks once rather than once per tile. Kind-blind like `lineage` -- a table uploaded on its own is a root just as a converted series is -- but downstream only, and without the edges, lenses and arrays `lineage` carries. `limit` is shared by every root; `fanout` caps the hops per node. A root another organization owns answers nothing, so the result can be shorter than `starts`",
@@ -392,6 +443,10 @@ class Query:
     preflight_delete_sparse_dataset = field(
         resolver=queries.preflight_delete_sparse_dataset,
         description="What deleting this sparse dataset would cost, without deleting it: everything made from it (a plain delete is refused over it; `cascade: true` takes it along), what stops the delete, and what else goes with it",
+    )
+    preflight_delete_scalar_dataset = field(
+        resolver=queries.preflight_delete_scalar_dataset,
+        description="What deleting this scalar would cost, without deleting it: what was made from it, what stops the delete, and what else goes with it",
     )
     preflight_delete_mesh_collection = field(
         resolver=queries.preflight_delete_mesh_collection,
@@ -1195,18 +1250,139 @@ class Mutation:
         description="Delete a grid layer. Deletes nothing it drew",
     )
 
-    create_metric = mutation(
-        resolver=metric_mutations.create_metric,
-        description="Record one value about an annotation or a dataset: a quantity or a code. Announced to the hub's rekuest (a CREATED @mikro/metric signal) once committed",
+    create_scalar_dataset = mutation(
+        resolver=mutations.create_scalar_dataset,
+        description="Record one value (a quantity or a code) in a space of its own with no axes, derived from what it was computed from",
     )
-    create_metrics = mutation(
-        resolver=metric_mutations.create_metrics,
-        description="Record many values in one transaction. No signal is sent for each: a reader finds them in mikro's change feed",
+    create_scalar_datasets = mutation(
+        resolver=mutations.create_scalar_datasets,
+        description="Record many scalars in one transaction",
     )
-    delete_metric = mutation(
+    delete_scalar_dataset = mutation(
         scope=DELETE_OWN,
-        resolver=metric_mutations.delete_metric,
-        description="Delete a metric. One a correction supersedes is kept while the correction stands",
+        resolver=mutations.delete_scalar_dataset,
+        description="Delete a scalar. One a correction supersedes is kept while the correction stands",
+    )
+
+    ensure_entity_kind = mutation(
+        resolver=entity_mutations.ensure_entity_kind,
+        description="The kind of this key, made on first ask",
+    )
+    update_entity_kind = mutation(
+        resolver=entity_mutations.update_entity_kind,
+        description="Relabel, redescribe or recategorize a kind",
+    )
+    delete_entity_kind = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_entity_kind,
+        description="Delete a kind nothing is of and nothing mentions",
+    )
+    create_entity = mutation(
+        resolver=entity_mutations.create_entity,
+        description="Create an entity; with a `reference`, return the one holding it",
+    )
+    update_entity = mutation(
+        resolver=entity_mutations.update_entity,
+        description="Rename or redescribe an entity, or set its frame",
+    )
+    delete_entity = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_entity,
+        description="Delete an entity; refused while it has parts, mentions or participations unless `cascade`",
+    )
+    create_instance_mention = mutation(
+        resolver=entity_mutations.create_instance_mention,
+        description="Say data is about a thing (MEASURES) or shows where it is (MARKS)",
+    )
+    create_class_mention = mutation(
+        resolver=entity_mutations.create_class_mention,
+        description="Say data shows a kind (LABELS) or one of it (CLASSIFIES)",
+    )
+    mention_labels = mutation(
+        resolver=entity_mutations.mention_labels,
+        description="Mention a whole mask's labels: instance labels MARK entities, semantic ones CLASSIFY kinds",
+    )
+    delete_instance_mention = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_instance_mention,
+        description="Delete an instance mention",
+    )
+    delete_class_mention = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_class_mention,
+        description="Delete a class mention",
+    )
+    create_protocol = mutation(
+        resolver=entity_mutations.create_protocol,
+        description="Create a protocol, or a new version of one",
+    )
+    delete_protocol = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_protocol,
+        description="Delete a protocol no event cites",
+    )
+    record_protocol_event = mutation(
+        resolver=entity_mutations.record_protocol_event,
+        description="Record one time a protocol was done, its participants, and the entities it brought out",
+    )
+    update_protocol = mutation(
+        resolver=entity_mutations.update_protocol,
+        description="Edit a protocol; the save is its next version, and recorded events keep theirs",
+    )
+    record_measurement = mutation(
+        resolver=entity_mutations.record_measurement,
+        description="Record one time data was acquired, and of what and where each piece of it was taken; or correct or retract a record",
+    )
+    create_project = mutation(
+        resolver=entity_mutations.create_project,
+        description="Create a project, with the entities it starts with",
+    )
+    update_project = mutation(
+        resolver=entity_mutations.update_project,
+        description="Rename or redescribe a project",
+    )
+    add_to_project = mutation(
+        resolver=entity_mutations.add_to_project,
+        description="Add entities to a project; their parts come along",
+    )
+    remove_from_project = mutation(
+        resolver=entity_mutations.remove_from_project,
+        description="Take entities out of a project; the entities stay",
+    )
+    pin_project = mutation(
+        resolver=entity_mutations.pin_project,
+        description="Pin a project to your home, or unpin it",
+    )
+    delete_project = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_project,
+        description="Delete a project; its entities stay",
+    )
+    create_atlas = mutation(
+        resolver=atlas_mutations.create_atlas,
+        description="Create an atlas with its structures; with a `reference`, return the one holding it",
+    )
+    update_atlas = mutation(
+        resolver=atlas_mutations.update_atlas,
+        description="Rename or redescribe an atlas",
+    )
+    delete_atlas = mutation(
+        scope=DELETE_OWN,
+        resolver=atlas_mutations.delete_atlas,
+        description="Delete an atlas and its structures",
+    )
+    add_atlas_volume = mutation(
+        resolver=atlas_mutations.add_atlas_volume,
+        description="Add a template or annotation volume to an atlas",
+    )
+    remove_atlas_volume = mutation(
+        scope=DELETE_OWN,
+        resolver=atlas_mutations.remove_atlas_volume,
+        description="Remove a volume from its atlas",
+    )
+    claim_atlas_structure = mutation(
+        resolver=atlas_mutations.claim_atlas_structure,
+        description="Claim a dataset lies within an atlas structure: a CONSTANT key from its space into the structure space",
     )
 
     auto_visualize = mutation(

@@ -1744,7 +1744,7 @@ def _by_dimension_forms(step: AxedStep) -> dict[str, AxedForm]:
             )
 
     for part in step.parts:
-        if part.kind == enums.PartKind.FIELD.value:
+        if part.kind in (enums.PartKind.FIELD.value, enums.PartKind.CONSTANT.value):
             continue
         if part.kind == enums.PartKind.IDENTITY.value:
             for in_axis, out_axis in zip(
@@ -2090,7 +2090,10 @@ def invert_step(step: AxedStep) -> AxedStep:
             **swapped,
         )
 
-    if any(part.kind == enums.PartKind.FIELD.value for part in step.parts):
+    if any(
+        part.kind in (enums.PartKind.FIELD.value, enums.PartKind.CONSTANT.value)
+        for part in step.parts
+    ):
         # `is_invertible` excludes every edge with a FIELD part, so the walk never flags one;
         # inverting it would mean searching an array this module never reads.
         raise NonAffineTransformError(

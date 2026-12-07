@@ -71,6 +71,8 @@ INSTALLED_APPS = [
     "chart",
     "grid",
     "metric",
+    "entity",
+    "atlas",
     # The change feed: what mikro changed, written with the change, for kraph to read in order.
     "arkitekt_service.feed",
     "health_check",

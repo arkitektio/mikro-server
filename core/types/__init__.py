@@ -127,6 +127,7 @@ from core.types.metadata import (
     MetaSchema,
     UnstructuredMeta,
 )
+from core.types.scalar_dataset import ScalarDataset
 from core.types.sparse_dataset import (
     SparseArray,
     SparseAxisReference,
@@ -181,6 +182,7 @@ __all__ = [
     "MeshObject",
     "Fixture",
     "NetworkCollection",
+    "ScalarDataset",
     "SparseDataset",
     "SparseArray",
     "SparseAxisReference",
