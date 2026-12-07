@@ -4,8 +4,9 @@ from typing import TYPE_CHECKING, Annotated, Optional
 
 import kante
 import strawberry
+from arkitekt_datalayer import models as datalayer_models
 from arkitekt_datalayer.scalars import ByteCount
-from arkitekt_datalayer.types import MediaStore, ZarrStore
+from arkitekt_datalayer.types import KulisseStore, MediaStore, ZarrStore
 from django.db.models import Prefetch, QuerySet
 from kante.types import Info
 from strawberry import auto
@@ -731,6 +732,20 @@ class LightPath:
     @kante.django_field()
     def graph(self, info: Info) -> LightpathGraph:
         return LightpathGraphModel(**self.graph)
+
+    @kante.django_field(
+        description="The uploaded models the elements name as `asset`, one per ref. A ref nothing matches yet is absent"
+    )
+    def assets(self, info: Info) -> list[KulisseStore]:
+        refs = {e.get("asset") for e in self.graph.get("elements", [])} - {None}
+        if not refs:
+            return []
+        stores = for_org(datalayer_models.KulisseStore, info)
+        return list(
+            stores.filter(ref__in=refs, populated=True)
+            .order_by("ref", "-id")
+            .distinct("ref")
+        )
 
 
 @kante.django_type(

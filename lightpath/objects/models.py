@@ -3,7 +3,14 @@ from __future__ import annotations
 from typing import Annotated, Literal, Union
 from uuid import uuid4
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Discriminator, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    StringConstraints,
+)
 
 from devicekit.models import SettingModel
 from kanne_server import quantities
@@ -32,6 +39,12 @@ class EulerModel(BaseModel):
 
 
 class Pose3DModel(BaseModel):
+    """A frame placed in its parent's: position in mm, then XYZ Euler angles in degrees.
+
+    An element's frame has its origin at its first surface's vertex (its centre without
+    one) and light leaving along +z.
+    """
+
     position: Vec3Model | None = None
     orientation: EulerModel | None = None
 
@@ -96,6 +109,10 @@ class LightPortModel(BaseModel):
     max_incoming_edges: int | None = None  # allow merges
 
 
+#: A kulisse model by content: `sha256:` and the hex digest of the GLB's bytes.
+AssetRef = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
+
+
 # ---- Optical element base + subtypes (inline fields, no nested params) ----
 class OpticalElementBaseModel(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -107,6 +124,9 @@ class OpticalElementBaseModel(BaseModel):
     manufacturer: str | None = None
     model: str | None = None
     serial_number: str | None = None
+    # What it looks like; may name a model not uploaded yet.
+    asset: AssetRef | None = None
+    asset_pose: Pose3DModel | None = None  # the model's frame in the element's
 
 
 class LampElementModel(OpticalElementBaseModel):
@@ -294,6 +314,7 @@ class LightEdgeModel(BaseModel):
     source_port_id: str
     target_element_id: str
     target_port_id: str
+    # When both ends are posed, the poses win.
     path_length: quantities.Length | None = None
     medium: str | None = "AIR"
     loss_db: float | None = 0.0

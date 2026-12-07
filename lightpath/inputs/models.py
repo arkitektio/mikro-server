@@ -96,6 +96,8 @@ class OpticalElementInputBase(BaseModel):
     manufacturer: str | None = None
     model: str | None = None
     serial_number: str | None = None
+    asset: object_models.AssetRef | None = None
+    asset_pose: Pose3DInputModel | None = None
 
     def _base_kwargs(self) -> dict:
         """The base fields, in the shape the storage models take."""
@@ -107,6 +109,8 @@ class OpticalElementInputBase(BaseModel):
             "manufacturer": self.manufacturer,
             "model": self.model,
             "serial_number": self.serial_number,
+            "asset": self.asset,
+            "asset_pose": self.asset_pose.model_dump() if self.asset_pose else None,
         }
         if self.id is not None:
             data["id"] = self.id

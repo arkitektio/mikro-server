@@ -185,3 +185,25 @@ def test_omitted_ids_are_generated_and_distinct() -> None:
 
     ids = [e.id for e in graph.elements] + [p.id for p in graph.elements[0].ports]
     assert len(set(ids)) == 4 and not any("function" in i for i in ids)
+
+
+def test_an_asset_and_its_pose_reach_storage_unresolved() -> None:
+    """`asset` and `assetPose` survive the wire; the ref needs no uploaded model."""
+    from lightpath.inputs.types import Pose3DInput, Vec3Input
+
+    ref = "sha256:" + "ab" * 32
+    element = OpticalElementInput(
+        label="AC254-100-A",
+        kind=ElementKind.LENS,
+        asset=ref,
+        asset_pose=Pose3DInput(position=Vec3Input(x=0.0, y=0.0, z=-3.0)),
+    ).to_pydantic()
+    graph = LightpathGraphInputModel(elements=[element], edges=[])
+    stored = LightpathGraphModel(**graph.to_graph().model_dump(mode="json"))
+    assert stored.elements[0].asset == ref
+    assert stored.elements[0].asset_pose.position.z == -3.0
+
+    with pytest.raises(ValueError, match="asset"):
+        OpticalElementInput(
+            label="by url", kind=ElementKind.LENS, asset="https://x/lens.glb"
+        ).to_pydantic()

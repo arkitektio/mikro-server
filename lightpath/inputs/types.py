@@ -54,7 +54,7 @@ class EulerInput:
 
 @pydantic.input(
     models.Pose3DInputModel,
-    description="A 3D pose consisting of position and orientation.",
+    description="A frame placed in its parent's: position in mm, then XYZ Euler angles in degrees. An element's frame has its origin at its first surface's vertex (its centre without one) and light leaving along +z.",
 )
 class Pose3DInput:
     position: Vec3Input | None = strawberry.field(
@@ -191,6 +191,14 @@ class OpticalElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element."
+    )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content, `sha256:` and the hex digest of its GLB. Accepted before the model is uploaded.",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None,
+        description="Where the model's frame sits in the element's. The model's coordinates are glTF metres.",
     )
 
     nominal_wavelength: kanne_scalars.Length | None = strawberry.field(
@@ -336,8 +344,9 @@ class OpticalElementInput:
         data["ports"] = [port.to_pydantic() for port in (self.ports or [])]
         # The one nested input among the wire fields: a strawberry instance here would
         # fail `model_validate` ("Input should be a valid dictionary").
-        if self.pose is not None:
-            data["pose"] = self.pose.to_pydantic()
+        for pose in ("pose", "asset_pose"):
+            if (value := getattr(self, pose)) is not None:
+                data[pose] = value.to_pydantic()
         for nested in ("surfaces", "settings"):
             if (items := getattr(self, nested)) is not None:
                 data[nested] = [item.to_pydantic() for item in items]
@@ -446,6 +455,13 @@ class LaserElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
+    )
     nominal_wavelength: kanne_scalars.Length = strawberry.field(
         description="Nominal output wavelength (e.g. '488 nm')"
     )
@@ -500,6 +516,13 @@ class LampElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
+    )
     channel: ChannelKind | None = strawberry.field(
         default=None, description="Propagation channel of the output"
     )
@@ -537,6 +560,13 @@ class OtherSourceElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
     )
     channel: ChannelKind | None = strawberry.field(
         default=None, description="Propagation channel of the output"
@@ -576,6 +606,13 @@ class DetectorElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
+    )
     nepd_w_per_sqrt_hz: float | None = strawberry.field(
         default=None, description="Noise-equivalent power density (W/√Hz)"
     )
@@ -612,6 +649,13 @@ class CCDElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
     )
     pixel_size: kanne_scalars.Length | None = strawberry.field(
         default=None, description="Pixel size (e.g. '6.5 µm')"
@@ -650,6 +694,13 @@ class MirrorElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
     )
     angle_deg: float | None = strawberry.field(
         default=None, description="Angle of incidence, in degrees"
@@ -694,6 +745,13 @@ class BeamSplitterElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
     )
     r_fraction: float | None = strawberry.field(
         default=None, description="Reflectance fraction (0-1)"
@@ -740,6 +798,13 @@ class LensElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
+    )
     focal_length: kanne_scalars.Length | None = strawberry.field(
         default=None, description="Focal length (e.g. '200 mm')"
     )
@@ -777,6 +842,13 @@ class ObjectiveElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
     )
     magnification: float | None = strawberry.field(
         default=None, description="Magnification factor, e.g. 20 for 20x"
@@ -831,6 +903,13 @@ class PinholeElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
+    )
     diameter: kanne_scalars.Length | None = strawberry.field(
         default=None, description="Diameter (e.g. '50 µm')"
     )
@@ -866,6 +945,13 @@ class ApertureElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
+    )
     diameter: kanne_scalars.Length | None = strawberry.field(
         default=None, description="Aperture diameter (e.g. '5 mm')"
     )
@@ -900,6 +986,13 @@ class FilterElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
     )
     description: str | None = strawberry.field(
         default=None, description="A free-form description of the filter"
@@ -945,6 +1038,13 @@ class PolarizerElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
+    )
     angle_deg: float | None = strawberry.field(
         default=None, description="Transmission axis angle, in degrees"
     )
@@ -982,6 +1082,13 @@ class WaveplateElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
     )
     angle_deg: float | None = strawberry.field(
         default=None, description="Fast-axis angle, in degrees"
@@ -1024,6 +1131,13 @@ class ShutterElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
+    )
     is_open: bool | None = strawberry.field(
         default=None, description="Whether the shutter was open at this coordinate"
     )
@@ -1065,6 +1179,13 @@ class SampleElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
+    )
     description: str | None = strawberry.field(
         default=None, description="A free-form description of the sample"
     )
@@ -1100,6 +1221,13 @@ class OtherElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
+    )
     description: str | None = strawberry.field(
         default=None, description="A free-form description of the element"
     )
@@ -1134,6 +1262,13 @@ class CustomElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
+    )
+    asset_pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where the model's frame sits in the element's"
     )
     custom_kind: str = strawberry.field(
         description="What the element is, e.g. 'SLM', 'grating', 'DMD'"
@@ -1194,7 +1329,8 @@ class LightEdgeInput:
         description="UUID of the target port."
     )
     path_length: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Geometric path length between ports (e.g. '100 mm')."
+        default=None,
+        description="Geometric path length between ports (e.g. '100 mm'). Where both ends are posed, the poses win.",
     )
     medium: str | None = strawberry.field(
         default="AIR", description="Propagation medium for the edge (default is AIR)."

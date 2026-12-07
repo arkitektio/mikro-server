@@ -38,7 +38,7 @@ class Euler:
 
 @pydantic.type(
     models.Pose3DModel,
-    description="Optional 3D pose; position and/or orientation can be omitted",
+    description="A frame placed in its parent's: position in mm, then XYZ Euler angles in degrees. An element's frame has its origin at its first surface's vertex (its centre without one) and light leaving along +z",
 )
 class Pose3D:
     position: Vec3 | None = strawberry.field(
@@ -126,7 +126,8 @@ class OpticalElement:
     label: str = strawberry.field(description="Element label")
     kind: ElementKind = strawberry.field(description="Element kind")
     pose: Pose3D | None = strawberry.field(
-        default=None, description="3D pose of the element"
+        default=None,
+        description="Where the element sits in the light path's frame. Where both ends of an edge are posed, the poses win over its `pathLength`",
     )
     manufacturer: str | None = strawberry.field(default=None)
     model: str | None = strawberry.field(default=None)
@@ -134,6 +135,14 @@ class OpticalElement:
         description="List of ports on the element"
     )
     serial_number: str | None = strawberry.field(default=None)
+    asset: str | None = strawberry.field(
+        default=None,
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`), matched against `KulisseStore.ref`. It may name a model not uploaded yet; `LightPath.assets` holds those that are",
+    )
+    asset_pose: Pose3D | None = strawberry.field(
+        default=None,
+        description="Where the model's frame sits in the element's. The model's coordinates are glTF metres",
+    )
 
 
 # ---------- Element Subtypes (inline fields, no nested params) ----------
@@ -411,7 +420,8 @@ class LightEdge:
     )
     target_port_id: strawberry.ID = strawberry.field(description="Target port UUID")
     path_length: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Path length (e.g. '100 mm')"
+        default=None,
+        description="Path length (e.g. '100 mm'); where both ends are posed, the poses win",
     )
     medium: str | None = strawberry.field(
         default="AIR", description="Propagation medium"
