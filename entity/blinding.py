@@ -89,9 +89,9 @@ def _compute(info: Info) -> View:
     from entity import design
 
     request = info.context.request
-    sub = getattr(request.user, "sub", None)
+    sub = getattr(getattr(request, "user", None), "sub", None)
     if not sub:
-        return EMPTY
+        return EMPTY  # no user (a system read): nothing is blinded
     blindings = models.ProjectBlinding.objects.filter(
         organization_id=request.organization.id, sub=sub, unblinded_at__isnull=True
     ).select_related("project")
