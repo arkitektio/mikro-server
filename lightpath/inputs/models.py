@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from devicekit.models import SettingModel
 from kanne_server import quantities
 from lightpath.enums import (
     ChannelKind,
@@ -102,7 +103,7 @@ class OpticalElementInputBase(BaseModel):
             "label": self.label,
             "kind": self.kind,
             "pose": self.pose.model_dump() if self.pose else None,
-            "ports": [port.model_dump() for port in self.ports],
+            "ports": [port.model_dump(exclude_none=True) for port in self.ports],
             "manufacturer": self.manufacturer,
             "model": self.model,
             "serial_number": self.serial_number,
@@ -227,6 +228,7 @@ class MirrorElementInputModel(OpticalElementInputBase):
     angle_deg: float | None = None
     band_min: quantities.Length | None = None
     band_max: quantities.Length | None = None
+    surfaces: object_models.Surfaces = Field(default_factory=list)
 
     def to_element(self) -> object:
         """Build the storage model for this element."""
@@ -234,6 +236,7 @@ class MirrorElementInputModel(OpticalElementInputBase):
             **self._base_kwargs(),
             angle_deg=self.angle_deg,
             band=_band(self.band_min, self.band_max),
+            surfaces=self.surfaces,
         )
 
 
@@ -245,6 +248,7 @@ class BeamSplitterElementInputModel(OpticalElementInputBase):
     t_fraction: float | None = None
     band_min: quantities.Length | None = None
     band_max: quantities.Length | None = None
+    surfaces: object_models.Surfaces = Field(default_factory=list)
 
     def to_element(self) -> object:
         """Build the storage model for this element."""
@@ -253,19 +257,23 @@ class BeamSplitterElementInputModel(OpticalElementInputBase):
             r_fraction=self.r_fraction if self.r_fraction is not None else 0.5,
             t_fraction=self.t_fraction if self.t_fraction is not None else 0.5,
             band=_band(self.band_min, self.band_max),
+            surfaces=self.surfaces,
         )
 
 
 class LensElementInputModel(OpticalElementInputBase):
-    """A thin lens: a focal length."""
+    """A lens: its nominal focal length and, if known, its prescription."""
 
     kind: Literal[ElementKind.LENS] = ElementKind.LENS
     focal_length: quantities.Length | None = None
+    surfaces: object_models.Surfaces = Field(default_factory=list)
 
     def to_element(self) -> object:
         """Build the storage model for this element."""
         return object_models.LensElementModel(
-            **self._base_kwargs(), focal_length=self.focal_length
+            **self._base_kwargs(),
+            focal_length=self.focal_length,
+            surfaces=self.surfaces,
         )
 
 
@@ -279,6 +287,7 @@ class ObjectiveElementInputModel(OpticalElementInputBase):
     working_distance: quantities.Length | None = None
     immersion_medium: ObjectiveImmersion | None = None
     iris: bool | None = None
+    surfaces: object_models.Surfaces = Field(default_factory=list)
 
     def to_element(self) -> object:
         """Build the storage model for this element."""
@@ -290,6 +299,7 @@ class ObjectiveElementInputModel(OpticalElementInputBase):
             working_distance=self.working_distance,
             immersion_medium=self.immersion_medium,
             iris=self.iris,
+            surfaces=self.surfaces,
         )
 
 
@@ -326,6 +336,7 @@ class FilterElementInputModel(OpticalElementInputBase):
     description: str | None = None
     filter_kind: FilterKind | None = None
     transmittance: float | None = None
+    surfaces: object_models.Surfaces = Field(default_factory=list)
 
     def to_element(self) -> object:
         """Build the storage model for this element."""
@@ -334,6 +345,7 @@ class FilterElementInputModel(OpticalElementInputBase):
             description=self.description,
             filter_kind=self.filter_kind,
             transmittance=self.transmittance,
+            surfaces=self.surfaces,
         )
 
 
@@ -415,6 +427,26 @@ class OtherElementInputModel(OpticalElementInputBase):
         )
 
 
+class CustomElementInputModel(OpticalElementInputBase):
+    """An element no other kind fits, named by what it is."""
+
+    kind: Literal[ElementKind.CUSTOM] = ElementKind.CUSTOM
+    custom_kind: str
+    description: str | None = None
+    settings: list[SettingModel] = Field(default_factory=list)
+    surfaces: object_models.Surfaces = Field(default_factory=list)
+
+    def to_element(self) -> object:
+        """Build the storage model for this element."""
+        return object_models.CustomElementModel(
+            **self._base_kwargs(),
+            custom_kind=self.custom_kind,
+            description=self.description,
+            settings=self.settings,
+            surfaces=self.surfaces,
+        )
+
+
 #: Every element kind, keyed by discriminator value. Total over `ElementKind` by the same
 #: test that keeps the storage table total, so the two sides cannot drift apart.
 ELEMENT_MEMBERS: dict[str, type[OpticalElementInputBase]] = {
@@ -435,6 +467,7 @@ ELEMENT_MEMBERS: dict[str, type[OpticalElementInputBase]] = {
     ElementKind.SHUTTER.value: ShutterElementInputModel,
     ElementKind.SAMPLE.value: SampleElementInputModel,
     ElementKind.OTHER.value: OtherElementInputModel,
+    ElementKind.CUSTOM.value: CustomElementInputModel,
 }
 
 #: The union the pydantic side carries, so a resolver never sees the flat wire shape.
@@ -455,7 +488,8 @@ OpticalElementSpec = Annotated[
     | WaveplateElementInputModel
     | ShutterElementInputModel
     | SampleElementInputModel
-    | OtherElementInputModel,
+    | OtherElementInputModel
+    | CustomElementInputModel,
     Field(discriminator="kind"),
 ]
 

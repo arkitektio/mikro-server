@@ -20,7 +20,7 @@ import pytest
 from lightpath.constants import interface_types
 from lightpath.enums import ElementKind
 from lightpath.inputs.models import ELEMENT_MEMBERS, LightpathGraphInputModel
-from lightpath.inputs.types import OpticalElementInput
+from lightpath.inputs.types import OpticalElementInput, OpticalSurfaceInput
 from lightpath.objects.models import ELEMENT_MODEL_BY_KIND, LightpathGraphModel
 
 
@@ -62,6 +62,8 @@ def test_each_kind_round_trips_from_input_to_storage_and_back(
     element: dict = {"label": f"a {kind.value}", "kind": kind.value, "ports": []}
     if kind is ElementKind.LASER:
         element["nominal_wavelength"] = "488 nm"  # its one required field
+    if kind is ElementKind.CUSTOM:
+        element["custom_kind"] = "SLM"  # its one required field
 
     graph = LightpathGraphInputModel(elements=[element], edges=[])
     stored = graph.to_graph().model_dump(mode="json")
@@ -135,3 +137,51 @@ def test_a_posed_element_converts_from_the_wire_input() -> None:
     ).to_pydantic()
 
     assert element.pose is not None and element.pose.position.z == -0.3
+
+
+def test_a_prescription_reads_back_and_ends_at_its_edge() -> None:
+    """Surfaces round-trip; the last one leaves the gap and medium to the edge."""
+    surfaces = [
+        {"radius": "62.8 mm", "thickness": "4 mm", "material": "N-BAF10"},
+        {"radius": "-45.7 mm", "thickness": "2.5 mm", "material": "N-SF6HT"},
+        {"radius": "-128.2 mm"},
+    ]
+    element = OpticalElementInput(
+        label="AC254-100-A",
+        kind=ElementKind.LENS,
+        surfaces=[OpticalSurfaceInput(**surface) for surface in surfaces],
+    ).to_pydantic()
+    graph = LightpathGraphInputModel(elements=[element], edges=[])
+    rebuilt = LightpathGraphModel(**graph.to_graph().model_dump(mode="json"))
+    assert [s.material for s in rebuilt.elements[0].surfaces] == [
+        "N-BAF10",
+        "N-SF6HT",
+        None,
+    ]
+
+    mirror = OpticalElementInput(
+        label="curved fold",
+        kind=ElementKind.CUSTOM,
+        custom_kind="fold mirror",
+        surfaces=[OpticalSurfaceInput(radius="-200 mm", reflects=True)],
+    ).to_pydantic()
+    assert mirror.surfaces[0].reflects, "a lone mirror surface needs no material"
+
+    surfaces[-1]["thickness"] = "10 mm"
+    with pytest.raises(ValueError, match="edge's"):
+        OpticalElementInput(
+            label="past its edge",
+            kind=ElementKind.CUSTOM,
+            custom_kind="prism",
+            surfaces=[OpticalSurfaceInput(**surface) for surface in surfaces],
+        ).to_pydantic()
+
+
+def test_omitted_ids_are_generated_and_distinct() -> None:
+    """An omitted element or port id is a fresh UUID, never the factory's repr."""
+    port = {"name": "in", "role": "INPUT"}
+    element = {"label": "f", "kind": "FILTER", "ports": [port, port]}
+    graph = LightpathGraphInputModel(elements=[element, element], edges=[]).to_graph()
+
+    ids = [e.id for e in graph.elements] + [p.id for p in graph.elements[0].ports]
+    assert len(set(ids)) == 4 and not any("function" in i for i in ids)

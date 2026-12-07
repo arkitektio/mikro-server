@@ -1,10 +1,12 @@
 import strawberry
 from strawberry.experimental import pydantic
 
+from devicekit.types import Setting
 from kanne_server import scalars as kanne_scalars
 from lightpath.enums import (
     ChannelKind,
     ElementKind,
+    FilterKind,
     ObjectiveCorrectionKind,
     ObjectiveImmersion,
     PortRole,
@@ -54,6 +56,33 @@ class Spectrum:
     )
     max: kanne_scalars.Length = strawberry.field(
         description="Maximum wavelength (e.g. '700 nm')"
+    )
+
+
+@pydantic.type(
+    models.OpticalSurfaceModel,
+    description="One surface of an element's prescription, in the order light meets it",
+)
+class OpticalSurface:
+    radius: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="Radius of curvature; null for a flat surface"
+    )
+    thickness: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="Distance to the next surface; null on the last"
+    )
+    material: str | None = strawberry.field(
+        default=None,
+        description="What follows the surface: a glass name or a refractiveindex.info 'shelf/book/page'; null for the surrounding medium",
+    )
+    conic: float | None = strawberry.field(default=None, description="Conic constant")
+    semi_diameter: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="Clear semi-diameter"
+    )
+    is_stop: bool | None = strawberry.field(
+        default=None, description="Whether this surface is the aperture stop"
+    )
+    reflects: bool | None = strawberry.field(
+        default=None, description="Whether the surface reflects (a mirror surface)"
     )
 
 
@@ -191,6 +220,9 @@ class MirrorElement(OpticalElement):
         default=None, description="Nominal incidence angle (deg)"
     )
     band: Spectrum | None = strawberry.field(default=None, description="Coating band")
+    surfaces: list[OpticalSurface] = strawberry.field(
+        description="The prescription, surface by surface; empty when not known"
+    )
 
 
 @pydantic.type(models.PinholeElementModel, description="Pinhole")
@@ -207,13 +239,19 @@ class BeamSplitterElement(OpticalElement):
     r_fraction: float = strawberry.field(description="Reflectance fraction (0–1)")
     t_fraction: float = strawberry.field(description="Transmittance fraction (0–1)")
     band: Spectrum | None = strawberry.field(default=None, description="Coating band")
+    surfaces: list[OpticalSurface] = strawberry.field(
+        description="The prescription, surface by surface; empty when not known"
+    )
 
 
-@pydantic.type(models.LensElementModel, description="Thin lens")
+@pydantic.type(models.LensElementModel, description="A lens")
 class LensElement(OpticalElement):
     id: strawberry.ID
-    focal_length: kanne_scalars.Length = strawberry.field(
-        description="Focal length (e.g. '200 mm')"
+    focal_length: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="Nominal focal length (e.g. '200 mm')"
+    )
+    surfaces: list[OpticalSurface] = strawberry.field(
+        description="The prescription, surface by surface; empty when not known"
     )
 
 
@@ -222,18 +260,36 @@ class SampleElement(OpticalElement):
     id: strawberry.ID
     label: str
     kind: ElementKind
+    description: str | None = strawberry.field(
+        default=None, description="A free-form description of the sample"
+    )
 
 
-@pydantic.type(models.OtherElementModel, description="The sample")
+@pydantic.type(models.OtherElementModel, description="An element no kind names")
 class OtherElement(OpticalElement):
     id: strawberry.ID
     label: str
     kind: ElementKind
+    description: str | None = strawberry.field(
+        default=None, description="A free-form description of the element"
+    )
 
 
 @pydantic.type(models.FilterElementModel, description="A filter")
 class FilterElement(OpticalElement):
     id: strawberry.ID
+    description: str | None = strawberry.field(
+        default=None, description="A free-form description of the filter"
+    )
+    filter_kind: FilterKind | None = strawberry.field(
+        default=None, description="The kind of filter, e.g. 'Dichroic'"
+    )
+    transmittance: float | None = strawberry.field(
+        default=None, description="Peak transmittance (0-1)"
+    )
+    surfaces: list[OpticalSurface] = strawberry.field(
+        description="The prescription, surface by surface; empty when not known"
+    )
 
 
 @pydantic.type(models.ObjectiveElementModel, description="Microscope objective")
@@ -257,6 +313,9 @@ class ObjectiveElement(OpticalElement):
     )
     immersion_medium: ObjectiveImmersion | None = strawberry.field(
         default=None, description="Immersion medium (e.g., 'OIL', 'WATER')"
+    )
+    surfaces: list[OpticalSurface] = strawberry.field(
+        description="The prescription, surface by surface; empty when not known"
     )
 
 
@@ -316,6 +375,26 @@ class ApertureElement(OpticalElement):
     id: strawberry.ID
     diameter: kanne_scalars.Length | None = strawberry.field(
         default=None, description="Aperture diameter (e.g. '5 mm')"
+    )
+
+
+@pydantic.type(
+    models.CustomElementModel,
+    description="An element no other kind fits, named by what it is",
+)
+class CustomElement(OpticalElement):
+    id: strawberry.ID
+    custom_kind: str = strawberry.field(
+        description="What the element is, e.g. 'SLM', 'grating', 'DMD'"
+    )
+    description: str | None = strawberry.field(
+        default=None, description="A free-form description of the element"
+    )
+    settings: list[Setting] = strawberry.field(
+        description="Its named settings, one value slot each"
+    )
+    surfaces: list[OpticalSurface] = strawberry.field(
+        description="The prescription, surface by surface; empty when not known"
     )
 
 

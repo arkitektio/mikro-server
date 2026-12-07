@@ -37,6 +37,7 @@ class ElementKind(str, Enum):
     SHUTTER = "SHUTTER"
     SAMPLE = "SAMPLE"
     OTHER = "OTHER"
+    CUSTOM = "CUSTOM"
 
 
 @strawberry.enum

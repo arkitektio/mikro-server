@@ -3,8 +3,9 @@ from __future__ import annotations
 from typing import Annotated, Literal, Union
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Discriminator, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Discriminator, Field
 
+from devicekit.models import SettingModel
 from kanne_server import quantities
 from lightpath.enums import (
     ChannelKind,
@@ -40,6 +41,44 @@ class SpectrumModel(BaseModel):
     max: quantities.Length
 
 
+class OpticalSurfaceModel(BaseModel):
+    """One surface of an element's prescription, in the order light meets it.
+
+    Spelled as optiland's surfaces. Thickness and material are what follows the surface;
+    the last surface has neither, because the gap after the element is its edge's.
+    """
+
+    radius: quantities.Length | None = None  # None: flat
+    thickness: quantities.Length | None = None
+    material: str | None = (
+        None  # glass name or refractiveindex.info shelf/book/page; None: the surrounding medium
+    )
+    conic: float | None = None
+    semi_diameter: quantities.Length | None = None
+    is_stop: bool | None = None
+    reflects: bool | None = None  # a mirror surface; optiland's material="mirror"
+
+
+def _check_surfaces(surfaces: list[OpticalSurfaceModel]) -> list[OpticalSurfaceModel]:
+    """Refuse a prescription whose spacings are missing or run past the element."""
+    for index, surface in enumerate(surfaces[:-1]):
+        if surface.thickness is None:
+            raise ValueError(
+                f"Surface {index} has no thickness; every surface but the last needs the distance to the next."
+            )
+    if surfaces and (
+        surfaces[-1].thickness is not None or surfaces[-1].material is not None
+    ):
+        raise ValueError(
+            "The last surface has a thickness or material; what follows the element is its edge's (`pathLength`, `medium`), so leave them out."
+        )
+    return surfaces
+
+
+#: An element's prescription, if known; empty when it is not.
+Surfaces = Annotated[list[OpticalSurfaceModel], AfterValidator(_check_surfaces)]
+
+
 class BeamStateModel(BaseModel):
     wavelength: quantities.Length | None = None
     power: quantities.Power | None = None
@@ -49,7 +88,7 @@ class BeamStateModel(BaseModel):
 
 # ---- Ports ----
 class LightPortModel(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid4))
+    id: str = Field(default_factory=lambda: str(uuid4()))
     name: str
     role: PortRole
     channel: ChannelKind = ChannelKind.FREE_SPACE
@@ -60,7 +99,7 @@ class LightPortModel(BaseModel):
 # ---- Optical element base + subtypes (inline fields, no nested params) ----
 class OpticalElementBaseModel(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
-    id: str = Field(default_factory=lambda: str(uuid4))
+    id: str = Field(default_factory=lambda: str(uuid4()))
     label: str
     kind: ElementKind
     pose: Pose3DModel | None = None
@@ -113,6 +152,7 @@ class MirrorElementModel(OpticalElementBaseModel):
     kind: Literal[ElementKind.MIRROR] = ElementKind.MIRROR
     angle_deg: float | None = None
     band: SpectrumModel | None = None
+    surfaces: Surfaces = Field(default_factory=list)
 
 
 class BeamSplitterElementModel(OpticalElementBaseModel):
@@ -120,11 +160,13 @@ class BeamSplitterElementModel(OpticalElementBaseModel):
     r_fraction: float = 0.5
     t_fraction: float = 0.5
     band: SpectrumModel | None = None
+    surfaces: Surfaces = Field(default_factory=list)
 
 
 class LensElementModel(OpticalElementBaseModel):
     kind: Literal[ElementKind.LENS] = ElementKind.LENS
-    focal_length: quantities.Length | None
+    focal_length: quantities.Length | None = None  # nominal, as the vendor states it
+    surfaces: Surfaces = Field(default_factory=list)
 
 
 class CCDElementModel(OpticalElementBaseModel):
@@ -143,6 +185,7 @@ class FilterElementModel(OpticalElementBaseModel):
     description: str | None = None
     filter_kind: FilterKind | None = None
     transmittance: float | None = None  # 0-1
+    surfaces: Surfaces = Field(default_factory=list)
 
 
 class OtherElementModel(OpticalElementBaseModel):
@@ -160,6 +203,7 @@ class ObjectiveElementModel(OpticalElementBaseModel):
     # As with the detector's gain: declared on the read type and the input, stored nowhere.
     iris: bool | None = None
     brand: str | None = None
+    surfaces: Surfaces = Field(default_factory=list)
 
 
 class ShutterElementModel(OpticalElementBaseModel):
@@ -200,6 +244,16 @@ class ApertureElementModel(OpticalElementBaseModel):
     diameter: quantities.Length | None = None
 
 
+class CustomElementModel(OpticalElementBaseModel):
+    """An element no other kind fits, named by what it is (an SLM, a grating, a DMD)."""
+
+    kind: Literal[ElementKind.CUSTOM] = ElementKind.CUSTOM
+    custom_kind: str
+    description: str | None = None
+    settings: list[SettingModel] = Field(default_factory=list)
+    surfaces: Surfaces = Field(default_factory=list)
+
+
 #: Every element kind, and the model that stores it. **This table is the union**, rather
 #: than a list written beside one: a fourth parallel list of element kinds is exactly how
 #: `SHUTTER` came to be advertised in the SDL with nothing able to build it, failing at
@@ -224,6 +278,7 @@ ELEMENT_MODEL_BY_KIND: dict[ElementKind, type[OpticalElementBaseModel]] = {
     ElementKind.POLARIZER: PolarizerElementModel,
     ElementKind.WAVEPLATE: WaveplateElementModel,
     ElementKind.APERTURE: ApertureElementModel,
+    ElementKind.CUSTOM: CustomElementModel,
 }
 
 OpticalElementUnion = Annotated[
@@ -234,11 +289,11 @@ OpticalElementUnion = Annotated[
 
 # ---- Graph edges + graph ----
 class LightEdgeModel(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid4))
-    source_element_id: str = Field(default_factory=lambda: str(uuid4))
-    source_port_id: str = Field(default_factory=lambda: str(uuid4))
-    target_element_id: str = Field(default_factory=lambda: str(uuid4))
-    target_port_id: str = Field(default_factory=lambda: str(uuid4))
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    source_element_id: str
+    source_port_id: str
+    target_element_id: str
+    target_port_id: str
     path_length: quantities.Length | None = None
     medium: str | None = "AIR"
     loss_db: float | None = 0.0

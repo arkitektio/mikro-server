@@ -33,6 +33,7 @@ _TYPE_BY_MODEL = {
     types.PolarizerElement._pydantic_type: types.PolarizerElement,
     types.WaveplateElement._pydantic_type: types.WaveplateElement,
     types.ApertureElement._pydantic_type: types.ApertureElement,
+    types.CustomElement._pydantic_type: types.CustomElement,
 }
 
 interface_types = [_TYPE_BY_MODEL[model] for model in ELEMENT_MODEL_BY_KIND.values()]

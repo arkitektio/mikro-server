@@ -5,6 +5,7 @@ from pydantic import BaseModel
 from strawberry.experimental import pydantic
 
 from core.input_unions import parse_union_member, prose_errors, union_memberships
+from devicekit.inputs import SettingInput
 from kanne_server import scalars as kanne_scalars
 from lightpath.enums import (
     ChannelKind,
@@ -15,6 +16,7 @@ from lightpath.enums import (
     PulseKind,
 )
 from lightpath.inputs import models  # your Pydantic input models
+from lightpath.objects import models as object_models
 
 
 # ---- Small value types ----
@@ -92,6 +94,33 @@ class BeamStateInput:
     )
     mode_hint: str | None = strawberry.field(
         default=None, description="Optional mode hint (e.g., TEM00)."
+    )
+
+
+@pydantic.input(
+    object_models.OpticalSurfaceModel,
+    description="One surface of an element's prescription, in the order light meets it. Thickness and material are what follows it; the last surface has neither (the edge after the element carries that).",
+)
+class OpticalSurfaceInput:
+    radius: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="Radius of curvature; omit for a flat surface."
+    )
+    thickness: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="Distance to the next surface; omit on the last."
+    )
+    material: str | None = strawberry.field(
+        default=None,
+        description="What follows the surface: a glass name (e.g. 'N-BK7') or a refractiveindex.info 'shelf/book/page'; omit for the surrounding medium.",
+    )
+    conic: float | None = strawberry.field(default=None, description="Conic constant.")
+    semi_diameter: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="Clear semi-diameter."
+    )
+    is_stop: bool | None = strawberry.field(
+        default=None, description="Whether this surface is the aperture stop."
+    )
+    reflects: bool | None = strawberry.field(
+        default=None, description="Whether the surface reflects (a mirror surface)."
     )
 
 
@@ -285,7 +314,19 @@ class OpticalElementInput:
     )
     description: str | None = strawberry.field(
         default=None,
-        description="(SAMPLE, OTHER, FILTER) A free-form description of the element.",
+        description="(SAMPLE, OTHER, FILTER, CUSTOM) A free-form description of the element.",
+    )
+    surfaces: list[OpticalSurfaceInput] | None = strawberry.field(
+        default=None,
+        description="(LENS, OBJECTIVE, MIRROR, FILTER, BEAM_SPLITTER, CUSTOM) The prescription, surface by surface, if known.",
+    )
+    custom_kind: str | None = strawberry.field(
+        default=None,
+        description="(CUSTOM) What the element is, e.g. 'SLM', 'grating', 'DMD'.",
+    )
+    settings: list[SettingInput] | None = strawberry.field(
+        default=None,
+        description="(CUSTOM) Its named settings, one value slot each.",
     )
 
     def to_pydantic(self) -> BaseModel:
@@ -297,6 +338,9 @@ class OpticalElementInput:
         # fail `model_validate` ("Input should be a valid dictionary").
         if self.pose is not None:
             data["pose"] = self.pose.to_pydantic()
+        for nested in ("surfaces", "settings"):
+            if (items := getattr(self, nested)) is not None:
+                data[nested] = [item.to_pydantic() for item in items]
         return parse_union_member(models.ELEMENT_MEMBERS, data, noun="optical element")
 
 
@@ -340,6 +384,9 @@ _ELEMENT_WIRE_FIELDS = [
     "is_open",
     "shutter_type",
     "description",
+    "surfaces",
+    "custom_kind",
+    "settings",
 ]
 
 # ---- The union members, published for codegen ----
@@ -613,6 +660,9 @@ class MirrorElementInput:
     band_max: kanne_scalars.Length | None = strawberry.field(
         default=None, description="Maximum wavelength of the coating band"
     )
+    surfaces: list[OpticalSurfaceInput] | None = strawberry.field(
+        default=None, description="The prescription, surface by surface, if known"
+    )
 
 
 @_member(
@@ -657,6 +707,9 @@ class BeamSplitterElementInput:
     band_max: kanne_scalars.Length | None = strawberry.field(
         default=None, description="Maximum wavelength of the coating band"
     )
+    surfaces: list[OpticalSurfaceInput] | None = strawberry.field(
+        default=None, description="The prescription, surface by surface, if known"
+    )
 
 
 @_member(
@@ -689,6 +742,9 @@ class LensElementInput:
     )
     focal_length: kanne_scalars.Length | None = strawberry.field(
         default=None, description="Focal length (e.g. '200 mm')"
+    )
+    surfaces: list[OpticalSurfaceInput] | None = strawberry.field(
+        default=None, description="The prescription, surface by surface, if known"
     )
 
 
@@ -739,6 +795,9 @@ class ObjectiveElementInput:
     )
     iris: bool | None = strawberry.field(
         default=None, description="Has an iris (aperture stop)"
+    )
+    surfaces: list[OpticalSurfaceInput] | None = strawberry.field(
+        default=None, description="The prescription, surface by surface, if known"
     )
 
 
@@ -850,6 +909,9 @@ class FilterElementInput:
     )
     transmittance: float | None = strawberry.field(
         default=None, description="Peak transmittance (0-1)"
+    )
+    surfaces: list[OpticalSurfaceInput] | None = strawberry.field(
+        default=None, description="The prescription, surface by surface, if known"
     )
 
 
@@ -1043,6 +1105,50 @@ class OtherElementInput:
     )
 
 
+@_member(
+    models.CustomElementInputModel,
+    ElementKind.CUSTOM,
+    "The fields a CUSTOM element reads",
+)
+class CustomElementInput:
+    id: strawberry.ID | None = strawberry.field(
+        default=None, description="Optional UUID of the element (provide for updates)"
+    )
+    label: str = strawberry.field(
+        description="Human-readable label for the optical element"
+    )
+    kind: ElementKind = strawberry.field(
+        description="The discriminator: which member of OpticalElementInput this is"
+    )
+    pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Optional spatial pose of the element"
+    )
+    ports: list[LightPortInput] | None = strawberry.field(
+        default=None, description="The optical ports belonging to the element"
+    )
+    manufacturer: str | None = strawberry.field(
+        default=None, description="Manufacturer of the optical element"
+    )
+    model: str | None = strawberry.field(
+        default=None, description="Model name or number of the optical element"
+    )
+    serial_number: str | None = strawberry.field(
+        default=None, description="Serial number of the optical element"
+    )
+    custom_kind: str = strawberry.field(
+        description="What the element is, e.g. 'SLM', 'grating', 'DMD'"
+    )
+    description: str | None = strawberry.field(
+        default=None, description="A free-form description of the element"
+    )
+    settings: list[SettingInput] | None = strawberry.field(
+        default=None, description="Its named settings, one value slot each"
+    )
+    surfaces: list[OpticalSurfaceInput] | None = strawberry.field(
+        default=None, description="The prescription, surface by surface, if known"
+    )
+
+
 #: The member inputs published to the SDL, for the schema's ``types=[...]``. Dropping one
 #: erases it from the SDL silently -- they are referenced by no field.
 element_union_types: list[type] = [
@@ -1063,6 +1169,7 @@ element_union_types: list[type] = [
     ShutterElementInput,
     SampleElementInput,
     OtherElementInput,
+    CustomElementInput,
 ]
 
 
