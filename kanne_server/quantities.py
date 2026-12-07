@@ -93,6 +93,24 @@ Frequency = Annotated[int, _frequency[0], _frequency[1]]
 _potential = _markers(_scalars.ElectricPotential)
 ElectricPotential = Annotated[int, _potential[0], _potential[1]]
 
+_current = _markers(_scalars.ElectricCurrent)
+ElectricCurrent = Annotated[int, _current[0], _current[1]]
+
+_charge = _markers(_scalars.ElectricCharge)
+ElectricCharge = Annotated[int, _charge[0], _charge[1]]
+
+_resistance = _markers(_scalars.ElectricalResistance)
+ElectricalResistance = Annotated[int, _resistance[0], _resistance[1]]
+
+_capacitance = _markers(_scalars.Capacitance)
+Capacitance = Annotated[int, _capacitance[0], _capacitance[1]]
+
+_flux_density = _markers(_scalars.MagneticFluxDensity)
+MagneticFluxDensity = Annotated[int, _flux_density[0], _flux_density[1]]
+
+_angle = _markers(_scalars.Angle)
+Angle = Annotated[int, _angle[0], _angle[1]]
+
 _concentration = _markers(_scalars.Concentration)
 Concentration = Annotated[int, _concentration[0], _concentration[1]]
 

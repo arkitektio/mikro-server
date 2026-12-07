@@ -28,10 +28,16 @@ from core.logic import graph as graph_logic
 from core.logic import scene as scene_logic
 from core.mutations._generic import assert_can_delete, make_delete, self_owner
 from core.scoping import get_for_org
+from ctkit.inputs import CtStateInput
+from ctkit.models import CtStateModel
 from lightpath.inputs.models import LightpathGraphInputModel
 from lightpath.inputs.types import LightpathGraphInput
+from mrkit.inputs import MrStateInput
+from mrkit.models import MrStateModel
 from optikit.inputs import OptikitStateInput
 from optikit.models import OptikitStateModel
+from rigkit.inputs import RigStateInput
+from rigkit.models import RigStateModel
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +68,22 @@ class OmeMetadataInputModel(BaseModel):
 class OmeMetadataInput:
     metadata_string: str = strawberry.field(
         description="The OME metadata as a JSON string"
+    )
+
+
+class AcquisitionMetadataInputModel(BaseModel):
+    metadata_string: str = Field(
+        ..., description="The acquisition metadata as a JSON string"
+    )
+
+
+@kante.pydantic_input(
+    AcquisitionMetadataInputModel,
+    description="Input type for acquisition metadata: what the source format said (a DICOM header, a BIDS sidecar, an ABF header), kept as a JSON object",
+)
+class AcquisitionMetadataInput:
+    metadata_string: str = strawberry.field(
+        description="The acquisition metadata as a JSON string. Must be a JSON object"
     )
 
 
@@ -345,7 +367,11 @@ class AcquisitionWindowInput:
 class CoordinateAnchorInputModel(BaseModel):
     axis_anchors: list[AxisAnchorInputModel]
     microscope: OptikitStateModel | None = None
+    rig: RigStateModel | None = None
+    mr: MrStateModel | None = None
+    ct: CtStateModel | None = None
     ome_metadata: OmeMetadataInputModel | None = None
+    acquisition_metadata: AcquisitionMetadataInputModel | None = None
     value_histogram: ValueHistogramInputModel | None = None
     label: LabelInputModel | None = None
     segmentation: SegmentationInputModel | None = None
@@ -368,6 +394,22 @@ class CoordinateAnchorInput:
     microscope: OptikitStateInput | None = strawberry.field(
         default=None,
         description="Optional recorded microscope (Optikit) state to associate with the coordinate anchor: the hardware truth -- stage pose, environment, per-device settings -- at this coordinate, as composable typed input (quantities like '100.5 um' or '20 mW' where the setting carries a unit). An acquisition fact, recorded at ingest like the other spokes",
+    )
+    rig: RigStateInput | None = strawberry.field(
+        default=None,
+        description="Optional recorded electrophysiology rig state: clamp mode, holding level, the amplifier's measurements and per-device settings at this coordinate. Pin it to a channel for one headstage, to a sweep for a value that drifted",
+    )
+    mr: MrStateInput | None = strawberry.field(
+        default=None,
+        description="Optional recorded MRI scanner state: field, sequence timing, encoding and per-device settings at this coordinate. Pin it to an echo for its echo time, to a volume for its diffusion weighting",
+    )
+    ct: CtStateInput | None = strawberry.field(
+        default=None,
+        description="Optional recorded CT scanner state: tube voltage and current, exposure, pitch, reconstruction kernel and per-device settings at this coordinate. Pin it to a channel for one energy of a dual-energy scan",
+    )
+    acquisition_metadata: AcquisitionMetadataInput | None = strawberry.field(
+        default=None,
+        description="Optional acquisition metadata: what the source format said (a DICOM header, a BIDS sidecar, an ABF header), kept as it said it",
     )
     ome_metadata: OmeMetadataInput | None = strawberry.field(
         default=None,
@@ -1042,6 +1084,40 @@ def _write_anchor_spokes(
         # stored JSON, so the column never grows a shape the types cannot express.
         models.OptikitState.objects.update_or_create(
             anchor=anchor, defaults={"state": input.microscope.model_dump()}
+        )
+
+    if input.rig:
+        models.RigState.objects.update_or_create(
+            anchor=anchor, defaults={"state": input.rig.model_dump()}
+        )
+
+    if input.mr:
+        # An encoding axis is read back by name; on an array it must be one of its axes.
+        axis_names = [spec.name for spec in axis_specs or []]
+        for role in ("phase_encoding", "slice_encoding"):
+            encoding = getattr(input.mr, role)
+            if axis_names and encoding is not None and encoding.axis not in axis_names:
+                raise ValueError(
+                    f"An MR {role.replace('_', ' ')} names an axis of its dataset, but {encoding.axis!r} is not among {axis_names}."
+                )
+        models.MrState.objects.update_or_create(
+            anchor=anchor, defaults={"state": input.mr.model_dump()}
+        )
+
+    if input.ct:
+        models.CtState.objects.update_or_create(
+            anchor=anchor, defaults={"state": input.ct.model_dump()}
+        )
+
+    if input.acquisition_metadata:
+        models.AcquisitionMetadata.objects.update_or_create(
+            anchor=anchor,
+            defaults={
+                "metadata": _parse_json_object(
+                    input.acquisition_metadata.metadata_string,
+                    "anchor.acquisitionMetadata.metadataString",
+                )
+            },
         )
 
     if input.ome_metadata:

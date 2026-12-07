@@ -925,7 +925,7 @@ class Mutation:
     create_coordinate_anchor = mutation(
         resolver=mutations.create_coordinate_anchor,
         description=(
-            "Attach metadata spokes to an array, table or sparse dataset after ingest: a microscope state, OME metadata, a value histogram, a channel label or a light path, "
+            "Attach metadata spokes to an array, table or sparse dataset after ingest: a microscope, rig, MRI or CT scanner state, OME or acquisition metadata, a value histogram, a channel label or a light path, "
             "pinned to some of its coordinates. Get-or-create on (container, coordinates): a second call at the same coordinates adds its spokes to the one anchor, and a spoke "
             "stated twice is replaced"
         ),

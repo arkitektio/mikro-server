@@ -190,3 +190,107 @@ async def test_a_setting_holds_exactly_one_value(
         )
     assert result.errors
     assert "one value" in str(result.errors[0])
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_scanner_and_rig_states_are_typed_anchor_spokes(
+    authenticated_context: HttpContext,
+) -> None:
+    """MRI, CT and rig states and the raw header round-trip like the microscope's."""
+    store = await _store(authenticated_context, "mr-rig-anchored")
+    variables = {
+        "input": {
+            "data": str(store.id),
+            "name": "Acquired",
+            "scales": [],
+            "axes": [
+                {"name": "c", "type": "CHANNEL"},
+                {"name": "y", "type": "SPACE"},
+                {"name": "x", "type": "SPACE"},
+            ],
+            "anchors": [
+                {
+                    "axisAnchors": [],
+                    "mr": {
+                        "fieldStrength": "3 T",
+                        "sequence": ["ECHO_PLANAR", "SPIN_ECHO"],
+                        "repetitionTime": "2 s",
+                        "flipAngle": "90 deg",
+                        "phaseEncoding": {"axis": "y", "reversed": True},
+                        "diffusion": {
+                            "bValue": "1000 s/mm**2",
+                            "direction": [0.0, 0.0, 1.0],
+                        },
+                    },
+                    "acquisitionMetadata": {
+                        "metadataString": '{"Manufacturer": "Siemens"}'
+                    },
+                },
+                {
+                    "axisAnchors": [{"axis": "c", "value": 0}],
+                    "rig": {
+                        "mode": "VOLTAGE_CLAMP",
+                        "holdingPotential": "-70 mV",
+                        "seriesResistance": "12 Mohm",
+                    },
+                },
+                {
+                    "axisAnchors": [{"axis": "c", "value": 1}],
+                    "ct": {
+                        "tubeVoltage": "120 kV",
+                        "exposure": "125 mA*s",
+                        "acquisition": "SPIRAL",
+                        "doseIndex": "12 mGy",
+                    },
+                },
+            ],
+        }
+    }
+    with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
+        result = await schema.execute(
+            CREATE, context_value=authenticated_context, variable_values=variables
+        )
+    assert not result.errors, result.errors
+
+    from core.models import ArrayDataset
+    from tests import seed
+
+    dataset = await ArrayDataset.objects.aget(
+        pk=result.data["createArrayDataset"]["id"]
+    )
+    lens = await seed.create_lens(authenticated_context, dataset, slices=[])
+    read = await schema.execute(
+        """
+        query Read($id: ID!) {
+          lens(id: $id) {
+            activeAnchors {
+              coordinates
+              mr { state { fieldStrength sequence flipAngle phaseEncoding { axis reversed } diffusion { bValue direction } } }
+              rig { state { mode holdingPotential seriesResistance } }
+              ct { state { tubeVoltage acquisition doseIndex } }
+              acquisitionMetadata { metadata }
+            }
+          }
+        }
+        """,
+        context_value=authenticated_context,
+        variable_values={"id": str(lens.pk)},
+    )
+    assert not read.errors, read.errors
+    anchors = {
+        str(anchor["coordinates"]): anchor
+        for anchor in read.data["lens"]["activeAnchors"]
+    }
+    whole, channel = anchors["{}"], anchors["{'c': 0}"]
+    assert whole["mr"]["state"]["fieldStrength"] == "3 T"
+    assert whole["mr"]["state"]["flipAngle"] == "90 deg"
+    assert whole["mr"]["state"]["sequence"] == ["ECHO_PLANAR", "SPIN_ECHO"]
+    assert whole["mr"]["state"]["phaseEncoding"] == {"axis": "y", "reversed": True}
+    assert whole["mr"]["state"]["diffusion"]["direction"] == [0.0, 0.0, 1.0]
+    assert whole["acquisitionMetadata"]["metadata"] == {"Manufacturer": "Siemens"}
+    assert channel["rig"]["state"]["mode"] == "VOLTAGE_CLAMP"
+    assert channel["rig"]["state"]["holdingPotential"] == "-70 mV"
+    ct = anchors["{'c': 1}"]["ct"]["state"]
+    assert ct["tubeVoltage"] == "120 kV"
+    assert ct["acquisition"] == "SPIRAL"

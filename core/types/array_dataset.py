@@ -66,12 +66,18 @@ from core.types.coords import (
     VoxelSize,
 )
 from core.types.visualization import Visualization
+from ctkit.models import CtStateModel
+from ctkit.types import CtStateGraph
 from embeddings.strawberry import Embedding, embedding_of
 from kanne_server import scalars as kanne_scalars
 from lightpath.objects.models import LightpathGraphModel
 from lightpath.objects.types import LightpathGraph
+from mrkit.models import MrStateModel
+from mrkit.types import MrStateGraph
 from optikit.models import OptikitStateModel
 from optikit.types import OptikitStateGraph
+from rigkit.models import RigStateModel
+from rigkit.types import RigStateGraph
 
 if TYPE_CHECKING:
     # The picker, sparse and table types below are lazy annotations for the same reason.
@@ -642,6 +648,60 @@ class OptikitState:
 
 
 @kante.django_type(
+    models.RigState,
+    pagination=True,
+    description="The hardware truth: the recorded electrophysiology rig state pinned to a coordinate anchor",
+)
+class RigState:
+    """The hardware truth: the recorded electrophysiology rig state pinned to a coordinate anchor"""
+
+    id: auto
+
+    @kante.django_field(
+        description="The recorded rig state: clamp mode, holding level and the amplifier's measurements as quantities, everything else as per-device named settings"
+    )
+    def state(self, info: Info) -> RigStateGraph:
+        """The recorded rig state."""
+        return RigStateModel(**self.state)
+
+
+@kante.django_type(
+    models.MrState,
+    pagination=True,
+    description="The hardware truth: the recorded MRI scanner state pinned to a coordinate anchor",
+)
+class MrState:
+    """The hardware truth: the recorded MRI scanner state pinned to a coordinate anchor"""
+
+    id: auto
+
+    @kante.django_field(
+        description="The recorded scanner state: field, sequence timing and encoding as quantities, everything else as per-device named settings"
+    )
+    def state(self, info: Info) -> MrStateGraph:
+        """The recorded scanner state."""
+        return MrStateModel(**self.state)
+
+
+@kante.django_type(
+    models.CtState,
+    pagination=True,
+    description="The hardware truth: the recorded CT scanner state pinned to a coordinate anchor",
+)
+class CtState:
+    """The hardware truth: the recorded CT scanner state pinned to a coordinate anchor"""
+
+    id: auto
+
+    @kante.django_field(
+        description="The recorded scanner state: tube, exposure and reconstruction as quantities, everything else as per-device named settings"
+    )
+    def state(self, info: Info) -> CtStateGraph:
+        """The recorded scanner state."""
+        return CtStateModel(**self.state)
+
+
+@kante.django_type(
     models.ValueHistogram,
     pagination=True,
     description="The distribution of pixel values pinned to a coordinate anchor, including histogram bins, min/max and percentile limits",
@@ -832,7 +892,7 @@ class PhasorCalibration:
     filters=filters.CoordinateAnchorFilter,
     pagination=True,
     description=(
-        "The axis-agnostic hub that pins metadata spokes (microscope state, OME metadata, value histograms, channel labels, light paths, phasor distributions and calibrations) to "
+        "The axis-agnostic hub that pins metadata spokes (microscope, rig, MRI and CT scanner state, OME and acquisition metadata, value histograms, channel labels, light paths, phasor distributions and calibrations) to "
         "specific coordinates of an array, table or sparse dataset. Exactly one of `dataset`, `table` and `sparse` is set"
     ),
 )
@@ -857,6 +917,15 @@ class CoordinateAnchor:
     microscope: OptikitState | None = kante.django_field(
         description="The microscope state recorded at this coordinate"
     )
+    rig: RigState | None = kante.django_field(
+        description="The electrophysiology rig state recorded at this coordinate"
+    )
+    mr: MrState | None = kante.django_field(
+        description="The MRI scanner state recorded at this coordinate"
+    )
+    ct: CtState | None = kante.django_field(
+        description="The CT scanner state recorded at this coordinate"
+    )
     value_histogram: ValueHistogram | None
     channel_label: ChannelLabel | None = kante.django_field(
         description="The channel label ingest recorded at this coordinate"
@@ -877,6 +946,9 @@ class CoordinateAnchor:
     # Declared below this type, hence the forward reference.
     ome_metadata: Optional["OmeMetadata"] = kante.django_field(
         description="The OME image metadata recorded at this coordinate"
+    )
+    acquisition_metadata: Optional["AcquisitionMetadata"] = kante.django_field(
+        description="What the source format said at this coordinate (a DICOM header, a BIDS sidecar, an ABF header), as it said it"
     )
     # Lists, not single spokes: one anchor may carry a phasor at several harmonics, and over
     # several axes -- neither of which the anchor's coordinates can pin.
@@ -919,6 +991,22 @@ class OmeMetadata:
     @kante.django_field(description="The OME image metadata")
     def metadata(self, info: Info) -> scalars.Any:
         """The OME image metadata."""
+        return self.metadata
+
+
+@kante.django_type(
+    models.AcquisitionMetadata,
+    pagination=True,
+    description="The file truth: what the source format said, pinned to a coordinate anchor and kept as it said it",
+)
+class AcquisitionMetadata:
+    """The file truth: acquisition metadata pinned to a coordinate anchor"""
+
+    id: auto
+
+    @kante.django_field(description="The acquisition metadata, as a JSON object")
+    def metadata(self, info: Info) -> scalars.Any:
+        """The acquisition metadata."""
         return self.metadata
 
 

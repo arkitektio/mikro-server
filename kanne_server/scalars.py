@@ -279,6 +279,20 @@ class Pressure(PintQuantity):
     reference_unit = "pascal"
 
 
+class MagneticFluxDensity(PintQuantity):
+    """A magnetic flux density (``"3 T"``, ``"50 mT"``)."""
+
+    reference_unit = "tesla"
+
+
+class Angle(PintQuantity):
+    """A plane angle (``"90 deg"``, ``"1.57 rad"``)."""
+
+    # Degrees, so "90 deg" reads back as "90 deg".
+    reference_unit = "degree"
+    scale = _MICRO
+
+
 # --- Dimension-agnostic quantity ---------------------------------------------
 #
 # The scalars above are dimension-*locked*: each has a fixed reference_unit and

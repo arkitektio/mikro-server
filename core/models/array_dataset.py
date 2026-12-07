@@ -493,6 +493,42 @@ class OptikitState(models.Model):
     state = models.JSONField(default=dict)
 
 
+class RigState(models.Model):
+    """1:1 Spoke (Hardware Truth): the electrophysiology rig -- see :mod:`rigkit`."""
+
+    anchor = models.OneToOneField(
+        CoordinateAnchor, related_name="rig", on_delete=models.CASCADE
+    )
+    state = models.JSONField(default=dict)
+
+
+class MrState(models.Model):
+    """1:1 Spoke (Hardware Truth): the MRI scanner -- see :mod:`mrkit`."""
+
+    anchor = models.OneToOneField(
+        CoordinateAnchor, related_name="mr", on_delete=models.CASCADE
+    )
+    state = models.JSONField(default=dict)
+
+
+class CtState(models.Model):
+    """1:1 Spoke (Hardware Truth): the CT scanner -- see :mod:`ctkit`."""
+
+    anchor = models.OneToOneField(
+        CoordinateAnchor, related_name="ct", on_delete=models.CASCADE
+    )
+    state = models.JSONField(default=dict)
+
+
+class AcquisitionMetadata(models.Model):
+    """1:1 Spoke (File Truth): what the source format said (DICOM, BIDS, ABF), kept as it said it."""
+
+    anchor = models.OneToOneField(
+        CoordinateAnchor, related_name="acquisition_metadata", on_delete=models.CASCADE
+    )
+    metadata = models.JSONField(default=dict)
+
+
 class OmeMetadata(models.Model):
     """N:1 Spoke (Image Truth)"""
 
@@ -1246,7 +1282,7 @@ class WindowedLens(models.Model):
         """Narrow a container's anchors to the ones inside every window: global along an axis, or in its range."""
         return (
             anchors_in_windows(anchors, self.windows_list)
-            .select_related("microscope")
+            .select_related("microscope", "rig", "mr", "ct")
             .prefetch_related("ome_metadata", "value_histogram")
         )
 
@@ -1416,7 +1452,7 @@ class ArrayLens(Lens):
             qs = qs.filter(axis_is_global | axis_in_range)
 
         # OPTIMIZATION: prefetch/select the spokes to prevent N+1 database death
-        return qs.select_related("microscope").prefetch_related(
+        return qs.select_related("microscope", "rig", "mr", "ct").prefetch_related(
             "ome_metadata", "value_histogram"
         )
 
