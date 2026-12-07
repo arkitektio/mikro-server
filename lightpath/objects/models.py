@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Annotated, Literal, Union
-from uuid import uuid4
 
 from pydantic import (
     AfterValidator,
@@ -10,6 +11,7 @@ from pydantic import (
     Discriminator,
     Field,
     StringConstraints,
+    model_validator,
 )
 
 from devicekit.models import SettingModel
@@ -27,12 +29,17 @@ from lightpath.enums import (
 
 # ---- Geometry / beam annotations ----
 class Vec3Model(BaseModel):
+    # A nested strawberry input arrives as its own input model; read it by attribute.
+    model_config = ConfigDict(from_attributes=True)
+
     x: float | None = None
     y: float | None = None
     z: float | None = None
 
 
 class EulerModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     rx: float | None = None
     ry: float | None = None
     rz: float | None = None
@@ -45,11 +52,15 @@ class Pose3DModel(BaseModel):
     one) and light leaving along +z.
     """
 
+    model_config = ConfigDict(from_attributes=True)
+
     position: Vec3Model | None = None
     orientation: EulerModel | None = None
 
 
 class SpectrumModel(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     min: quantities.Length
     max: quantities.Length
 
@@ -101,7 +112,7 @@ class BeamStateModel(BaseModel):
 
 # ---- Ports ----
 class LightPortModel(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid4()))
+    id: str  # unique within its element; the input defaults it to `name`
     name: str
     role: PortRole
     channel: ChannelKind = ChannelKind.FREE_SPACE
@@ -116,7 +127,7 @@ AssetRef = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
 # ---- Optical element base + subtypes (inline fields, no nested params) ----
 class OpticalElementBaseModel(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
-    id: str = Field(default_factory=lambda: str(uuid4()))
+    id: str  # authored: part of the instrument's content, and what a state names
     label: str
     kind: ElementKind
     pose: Pose3DModel | None = None
@@ -144,7 +155,6 @@ class OtherSourceElementModel(OpticalElementBaseModel):
 class LaserElementModel(OpticalElementBaseModel):
     kind: Literal[ElementKind.LASER] = ElementKind.LASER
     nominal_wavelength: quantities.Length
-    power: quantities.Power | None = None
     channel: ChannelKind | None = ChannelKind.FREE_SPACE
     laser_medium: str | None = None
     pulse_kind: PulseKind | None = None
@@ -156,16 +166,10 @@ class LaserElementModel(OpticalElementBaseModel):
 class DetectorElementModel(OpticalElementBaseModel):
     kind: Literal[ElementKind.DETECTOR] = ElementKind.DETECTOR
     nepd_w_per_sqrt_hz: float | None = None
-    # Both were declared on `DetectorElement` (the read type) and on the ingest input, and
-    # on neither the storage model nor the union -- so a client could send them, they were
-    # stored in the raw dump, and the read side rebuilt an element without them.
-    amplifier_gain_db: float | None = None
-    gain: float | None = None
 
 
 class PinholeElementModel(OpticalElementBaseModel):
     kind: Literal[ElementKind.PINHOLE] = ElementKind.PINHOLE
-    diameter: quantities.Length | None = None
 
 
 class MirrorElementModel(OpticalElementBaseModel):
@@ -235,16 +239,13 @@ class ShutterElementModel(OpticalElementBaseModel):
     """
 
     kind: Literal[ElementKind.SHUTTER] = ElementKind.SHUTTER
-    is_open: bool | None = None
     shutter_type: str | None = None  # e.g., mechanical, AOTF, EOM
-    gain: float | None = None
 
 
 class PolarizerElementModel(OpticalElementBaseModel):
     """A polarization filter, at an angle."""
 
     kind: Literal[ElementKind.POLARIZER] = ElementKind.POLARIZER
-    angle_deg: float | None = None
     extinction_ratio: float | None = None
 
 
@@ -252,8 +253,7 @@ class WaveplateElementModel(OpticalElementBaseModel):
     """A retarder: a fraction of a wave, at an angle."""
 
     kind: Literal[ElementKind.WAVEPLATE] = ElementKind.WAVEPLATE
-    angle_deg: float | None = None
-    retardance: float | None = None  # in waves, e.g. 0.5 for a half-wave plate
+    retardance: float | None = None  # design retardance in waves, e.g. 0.5
     design_wavelength: quantities.Length | None = None
 
 
@@ -261,7 +261,6 @@ class ApertureElementModel(OpticalElementBaseModel):
     """A stop: a hole of some diameter. A pinhole with no confocal claim attached."""
 
     kind: Literal[ElementKind.APERTURE] = ElementKind.APERTURE
-    diameter: quantities.Length | None = None
 
 
 class CustomElementModel(OpticalElementBaseModel):
@@ -309,7 +308,7 @@ OpticalElementUnion = Annotated[
 
 # ---- Graph edges + graph ----
 class LightEdgeModel(BaseModel):
-    id: str = Field(default_factory=lambda: str(uuid4()))
+    id: str  # the input defaults it to `source:port->target:port`
     source_element_id: str
     source_port_id: str
     target_element_id: str
@@ -318,9 +317,88 @@ class LightEdgeModel(BaseModel):
     path_length: quantities.Length | None = None
     medium: str | None = "AIR"
     loss_db: float | None = 0.0
-    beam: BeamStateModel | None = None
+
+
+class ElementGroupModel(BaseModel):
+    """Elements of which at most one is engaged at a time: a turret, a wheel, a slider."""
+
+    name: str
+    elements: list[str]
 
 
 class LightpathGraphModel(BaseModel):
+    """An instrument: every element it has, how light can run between them, and its groups.
+
+    What the hardware *is*. How it was set at an acquisition is an optikit state naming
+    this graph by `instrument_ref`.
+    """
+
     elements: list[OpticalElementUnion] = Field(default_factory=list)
     edges: list[LightEdgeModel] = Field(default_factory=list)
+    groups: list[ElementGroupModel] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _ids_resolve(self) -> LightpathGraphModel:
+        ids = [element.id for element in self.elements]
+        if len(ids) != len(set(ids)):
+            raise ValueError(
+                f"Element ids repeat: {sorted({i for i in ids if ids.count(i) > 1})}; a state names elements by id, so each must be unique."
+            )
+        ports = {
+            element.id: {port.id for port in element.ports} for element in self.elements
+        }
+        for edge in self.edges:
+            for end, port in (
+                (edge.source_element_id, edge.source_port_id),
+                (edge.target_element_id, edge.target_port_id),
+            ):
+                if port not in ports.get(end, set()):
+                    raise ValueError(
+                        f"Edge {edge.id!r} names port {port!r} of element {end!r}, which the instrument does not have."
+                    )
+        grouped: dict[str, str] = {}
+        for group in self.groups:
+            for member in group.elements:
+                if member not in ports:
+                    raise ValueError(
+                        f"Group {group.name!r} names element {member!r}, which the instrument does not have."
+                    )
+                if member in grouped:
+                    raise ValueError(
+                        f"Element {member!r} is in groups {grouped[member]!r} and {group.name!r}; an element belongs to one group at most."
+                    )
+                grouped[member] = group.name
+        return self
+
+    def element(self, element_id: str) -> OpticalElementBaseModel | None:
+        """The element with this id, if the instrument has it."""
+        return next((e for e in self.elements if e.id == element_id), None)
+
+
+def _canonical(value: object) -> object:
+    """A quantity by its canonical magnitude alone, so spelling never changes a hash."""
+    if isinstance(value, dict):
+        if set(value) == {"canonical", "given", "unit"}:
+            return value["canonical"]
+        return {key: _canonical(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_canonical(item) for item in value]
+    return value
+
+
+def instrument_ref(graph: LightpathGraphModel) -> str:
+    """The instrument's content address: `sha256:` of its canonical JSON.
+
+    Quantities count by magnitude, and elements, ports, edges and groups by id, so neither
+    unit spelling nor order makes a second instrument.
+    """
+    data = _canonical(graph.model_dump(mode="json"))
+    for element in data["elements"]:
+        element["ports"].sort(key=lambda port: port["id"])
+    data["elements"].sort(key=lambda element: element["id"])
+    data["edges"].sort(key=lambda edge: edge["id"])
+    for group in data["groups"]:
+        group["elements"].sort()
+    data["groups"].sort(key=lambda group: group["name"])
+    payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    return "sha256:" + hashlib.sha256(payload.encode()).hexdigest()

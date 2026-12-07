@@ -75,7 +75,7 @@ from lightpath.objects.models import LightpathGraphModel
 from lightpath.objects.types import LightpathGraph
 from mrkit.models import MrStateModel
 from mrkit.types import MrStateGraph
-from optikit.models import OptikitStateModel
+from optikit.models import OptikitStateModel, engaged_path
 from optikit.types import OptikitStateGraph
 from rigkit.models import RigStateModel
 from rigkit.types import RigStateGraph
@@ -641,11 +641,34 @@ class OptikitState:
     id: auto
 
     @kante.django_field(
-        description="The recorded microscope state, reconstructed into its typed form: stage pose and environment as quantities, everything else as per-device named settings"
+        description="The recorded microscope state: the instrument's ref, how its elements were set, stage, focus and environment"
     )
     def state(self, info: Info) -> OptikitStateGraph:
         """The recorded microscope state."""
         return OptikitStateModel(**self.state)
+
+    @kante.django_field(
+        description="The instrument the state names, null when it names none"
+    )
+    def instrument(self, info: Info) -> Optional["Instrument"]:
+        ref = (self.state or {}).get("instrument")
+        if ref is None:
+            return None
+        return for_org(models.Instrument, info).filter(ref=ref).first()
+
+    @kante.django_field(
+        description="The light path at this coordinate: the instrument's part this state engaged. An element drops out when disengaged, or when another of its group is engaged"
+    )
+    def path(self, info: Info) -> LightpathGraph | None:
+        state = OptikitStateModel(**self.state)
+        if state.instrument is None:
+            return None
+        instrument = (
+            for_org(models.Instrument, info).filter(ref=state.instrument).first()
+        )
+        if instrument is None:
+            return None
+        return engaged_path(LightpathGraphModel(**instrument.graph), state)
 
 
 @kante.django_type(
@@ -720,16 +743,22 @@ class ValueHistogram:
 
 
 @kante.django_type(
-    models.LightPath,
+    models.Instrument,
     pagination=True,
-    description="The light path truth: the optical light path graph pinned to a coordinate anchor",
+    description="A microscope's optics, stored once by content: every element it has (alternatives included), the edges light can take, and the groups of which one is engaged at a time. Immutable; an optikit state names it by `ref` and says how it was set",
 )
-class LightPath:
-    """The light path truth: the optical light path graph pinned to a coordinate anchor"""
+class Instrument(OrgScoped):
+    """A microscope's optics, stored once by content."""
 
     id: auto
+    ref: str = kante.django_field(
+        description="`sha256:` of its canonical JSON: the same optics always get the same ref"
+    )
+    created_at: datetime.datetime = kante.django_field(
+        description="When it was first stored"
+    )
 
-    @kante.django_field()
+    @kante.django_field(description="Its elements, edges and groups")
     def graph(self, info: Info) -> LightpathGraph:
         return LightpathGraphModel(**self.graph)
 
@@ -954,7 +983,6 @@ class CoordinateAnchor:
     position_label: PositionLabel | None = kante.django_field(
         description="What a person calls the data at this coordinate (`setPositionLabel`): read before `channelLabel` when a lens is named"
     )
-    light_graph: LightPath | None
     acquisition_window: AcquisitionWindow | None = kante.django_field(
         description="When the data at these coordinates was acquired"
     )
@@ -2015,9 +2043,22 @@ def _scaled_quantity(quantity: str | None, factor: int) -> str | None:
 
 
 def _resolve_laser_frequency(dataset: "models.ArrayDataset") -> int | None:
-    """The pulsed source's repetition rate, from any lightpath anchored to this dataset."""
-    for light_path in models.LightPath.objects.filter(anchor__dataset=dataset):
-        frequency = phasor_logic.laser_frequency(light_path.graph or {})
+    """The pulsed source's repetition rate, from any microscope state on this dataset.
+
+    A tunable source's state rate wins over the rate its instrument states.
+    """
+    for spoke in models.OptikitState.objects.filter(anchor__dataset=dataset):
+        state = spoke.state or {}
+        rates = [
+            {"repetition_rate": e.get("repetition_rate")}
+            for e in state.get("elements", [])
+        ]
+        frequency = phasor_logic.laser_frequency({"elements": rates})
+        if frequency is None and state.get("instrument"):
+            instrument = models.Instrument.objects.filter(
+                organization_id=dataset.organization_id, ref=state["instrument"]
+            ).first()
+            frequency = instrument and phasor_logic.laser_frequency(instrument.graph)
         if frequency is not None:
             return frequency
     return None

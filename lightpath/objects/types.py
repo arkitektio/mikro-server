@@ -86,28 +86,11 @@ class OpticalSurface:
     )
 
 
-@pydantic.type(
-    models.BeamStateModel, description="Beam properties carried on a light edge"
-)
-class BeamState:
-    wavelength: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Wavelength (e.g. '488 nm')"
-    )
-    power: kanne_scalars.Power | None = strawberry.field(
-        default=None, description="Optical power (e.g. '20 mW')"
-    )
-    polarization: str | None = strawberry.field(
-        default=None, description="Polarization label"
-    )
-    mode_hint: str | None = strawberry.field(
-        default=None, description="Mode hint, e.g., TEM00"
-    )
-
-
-# ---------- Port ----------
 @pydantic.type(models.LightPortModel, description="Optical port on an element")
 class LightPort:
-    id: strawberry.ID = strawberry.field(description="Port UUID")
+    id: strawberry.ID = strawberry.field(
+        description="Port id, unique within its element"
+    )
     name: str = strawberry.field(description="Port name")
     role: PortRole = strawberry.field(description="Port role")
     channel: ChannelKind = strawberry.field(description="Channel type")
@@ -122,7 +105,9 @@ class LightPort:
 # ---------- Optical Element Interface ----------
 @strawberry.interface(description="Common interface for all optical elements")
 class OpticalElement:
-    id: strawberry.ID = strawberry.field(description="Element UUID")
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within its instrument"
+    )
     label: str = strawberry.field(description="Element label")
     kind: ElementKind = strawberry.field(description="Element kind")
     pose: Pose3D | None = strawberry.field(
@@ -137,7 +122,7 @@ class OpticalElement:
     serial_number: str | None = strawberry.field(default=None)
     asset: str | None = strawberry.field(
         default=None,
-        description="What the element looks like: a kulisse model by content (`sha256:<hex>`), matched against `KulisseStore.ref`. It may name a model not uploaded yet; `LightPath.assets` holds those that are",
+        description="What the element looks like: a kulisse model by content (`sha256:<hex>`), matched against `KulisseStore.ref`. It may name a model not uploaded yet; `Instrument.assets` holds those that are",
     )
     asset_pose: Pose3D | None = strawberry.field(
         default=None,
@@ -151,9 +136,6 @@ class LaserElement(OpticalElement):
     id: strawberry.ID
     nominal_wavelength: kanne_scalars.Length | None = strawberry.field(
         description="Source wavelength (e.g. '488 nm')"
-    )
-    power: kanne_scalars.Power | None = strawberry.field(
-        default=None, description="Source power (e.g. '20 mW')"
     )
     channel: ChannelKind | None = strawberry.field(
         default=None, description="Output channel type"
@@ -203,12 +185,6 @@ class DetectorElement(OpticalElement):
     nepd_w_per_sqrt_hz: float | None = strawberry.field(
         default=None, description="Noise-equivalent power density (W/√Hz)"
     )
-    amplifier_gain_db: float | None = strawberry.field(
-        default=None, description="Amplifier gain (dB)"
-    )
-    gain: float | None = strawberry.field(
-        default=None, description="Overall gain (unitless)"
-    )
 
 
 @pydantic.type(models.CCDElementModel, description="Detector")
@@ -237,9 +213,6 @@ class MirrorElement(OpticalElement):
 @pydantic.type(models.PinholeElementModel, description="Pinhole")
 class PinholeElement(OpticalElement):
     id: strawberry.ID
-    diameter: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Diameter (e.g. '50 µm')"
-    )
 
 
 @pydantic.type(models.BeamSplitterElementModel, description="Beam splitter")
@@ -334,14 +307,8 @@ class ObjectiveElement(OpticalElement):
 )
 class ShutterElement(OpticalElement):
     id: strawberry.ID
-    is_open: bool | None = strawberry.field(
-        default=None, description="Whether the shutter was open at this coordinate"
-    )
     shutter_type: str | None = strawberry.field(
         default=None, description="How it switches, e.g. 'mechanical', 'AOTF', 'EOM'"
-    )
-    gain: float | None = strawberry.field(
-        default=None, description="Drive gain, for an AOTF or EOM (unitless)"
     )
 
 
@@ -350,9 +317,6 @@ class ShutterElement(OpticalElement):
 )
 class PolarizerElement(OpticalElement):
     id: strawberry.ID
-    angle_deg: float | None = strawberry.field(
-        default=None, description="Transmission axis angle, in degrees"
-    )
     extinction_ratio: float | None = strawberry.field(
         default=None, description="Ratio of transmitted to blocked polarization"
     )
@@ -364,9 +328,6 @@ class PolarizerElement(OpticalElement):
 )
 class WaveplateElement(OpticalElement):
     id: strawberry.ID
-    angle_deg: float | None = strawberry.field(
-        default=None, description="Fast-axis angle, in degrees"
-    )
     retardance: float | None = strawberry.field(
         default=None, description="Retardance in waves, e.g. 0.5 for a half-wave plate"
     )
@@ -382,9 +343,6 @@ class WaveplateElement(OpticalElement):
 )
 class ApertureElement(OpticalElement):
     id: strawberry.ID
-    diameter: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Aperture diameter (e.g. '5 mm')"
-    )
 
 
 @pydantic.type(
@@ -410,15 +368,11 @@ class CustomElement(OpticalElement):
 # ---------- Edge ----------
 @pydantic.type(models.LightEdgeModel, description="Directed edge connecting two ports")
 class LightEdge:
-    id: strawberry.ID = strawberry.field(description="Edge UUID")
-    source_element_id: strawberry.ID = strawberry.field(
-        description="Source element UUID"
-    )
-    source_port_id: strawberry.ID = strawberry.field(description="Source port UUID")
-    target_element_id: strawberry.ID = strawberry.field(
-        description="Target element UUID"
-    )
-    target_port_id: strawberry.ID = strawberry.field(description="Target port UUID")
+    id: strawberry.ID = strawberry.field(description="Edge id")
+    source_element_id: strawberry.ID = strawberry.field(description="Source element id")
+    source_port_id: strawberry.ID = strawberry.field(description="Source port id")
+    target_element_id: strawberry.ID = strawberry.field(description="Target element id")
+    target_port_id: strawberry.ID = strawberry.field(description="Target port id")
     path_length: kanne_scalars.Length | None = strawberry.field(
         default=None,
         description="Path length (e.g. '100 mm'); where both ends are posed, the poses win",
@@ -429,16 +383,28 @@ class LightEdge:
     loss_db: float | None = strawberry.field(
         default=0.0, description="Insertion loss (dB)"
     )
-    beam: BeamState | None = strawberry.field(
-        default=None, description="Beam state annotation"
+
+
+@pydantic.type(
+    models.ElementGroupModel,
+    description="Elements of which at most one is engaged at a time: a turret, a filter wheel, a slider",
+)
+class ElementGroup:
+    name: str = strawberry.field(description="The group's name")
+    elements: list[strawberry.ID] = strawberry.field(
+        description="The ids of its elements"
     )
 
 
 # ---------- Graph DTO ----------
 @pydantic.type(
-    models.LightpathGraphModel, description="Graph of optical elements and edges"
+    models.LightpathGraphModel,
+    description="Optical elements and the edges between their ports: a whole instrument, or the part of it a state engaged",
 )
 class LightpathGraph:
+    groups: list[ElementGroup] = strawberry.field(
+        description="Groups of which at most one element is engaged"
+    )
     elements: list[OpticalElement] = strawberry.field(
         description="All elements in the graph"
     )

@@ -59,7 +59,12 @@ def test_each_kind_round_trips_from_input_to_storage_and_back(
     Parametrized over the enum rather than over a hand-written list, so a new kind is
     covered the moment it is declared.
     """
-    element: dict = {"label": f"a {kind.value}", "kind": kind.value, "ports": []}
+    element: dict = {
+        "id": kind.value.lower(),
+        "label": f"a {kind.value}",
+        "kind": kind.value,
+        "ports": [],
+    }
     if kind is ElementKind.LASER:
         element["nominal_wavelength"] = "488 nm"  # its one required field
     if kind is ElementKind.CUSTOM:
@@ -85,7 +90,7 @@ def test_a_field_that_contradicts_the_kind_is_an_error_not_a_passenger() -> None
     union uses, and the reason the message is a sentence rather than a pydantic report.
     """
     element = OpticalElementInput(
-        label="AOTF", kind=ElementKind.SHUTTER, numerical_aperture=0.8
+        id="aotf", label="AOTF", kind=ElementKind.SHUTTER, numerical_aperture=0.8
     )
 
     with pytest.raises(ValueError, match="does not read `numericalAperture`") as raised:
@@ -96,7 +101,7 @@ def test_a_field_that_contradicts_the_kind_is_an_error_not_a_passenger() -> None
 
 
 def test_the_reported_payload_is_accepted_and_reads_back() -> None:
-    """The exact shape from the bug report: an AOTF gate, sent as a SHUTTER with a gain."""
+    """The shape from the bug report: an AOTF gate, sent as a SHUTTER (its gain is now state)."""
     graph = LightpathGraphInputModel(
         elements=[
             {
@@ -104,7 +109,6 @@ def test_the_reported_payload_is_accepted_and_reads_back() -> None:
                 "label": "AOTF 640",
                 "kind": "SHUTTER",
                 "ports": [],
-                "gain": 1.5,
                 "shutter_type": "AOTF",
             }
         ],
@@ -113,11 +117,7 @@ def test_the_reported_payload_is_accepted_and_reads_back() -> None:
     rebuilt = LightpathGraphModel(**graph.to_graph().model_dump(mode="json"))
 
     element = rebuilt.elements[0]
-    assert (
-        element.id == "aotf-640"
-        and element.gain == 1.5
-        and element.shutter_type == "AOTF"
-    )
+    assert element.id == "aotf-640" and element.shutter_type == "AOTF"
 
 
 def test_a_posed_element_converts_from_the_wire_input() -> None:
@@ -130,6 +130,7 @@ def test_a_posed_element_converts_from_the_wire_input() -> None:
     from lightpath.inputs.types import Pose3DInput, Vec3Input
 
     element = OpticalElementInput(
+        id="lens",
         label="a lens",
         kind=ElementKind.LENS,
         pose=Pose3DInput(position=Vec3Input(x=1.0, y=0.0, z=-0.3)),
@@ -147,6 +148,7 @@ def test_a_prescription_reads_back_and_ends_at_its_edge() -> None:
         {"radius": "-128.2 mm"},
     ]
     element = OpticalElementInput(
+        id="ac254",
         label="AC254-100-A",
         kind=ElementKind.LENS,
         surfaces=[OpticalSurfaceInput(**surface) for surface in surfaces],
@@ -160,6 +162,7 @@ def test_a_prescription_reads_back_and_ends_at_its_edge() -> None:
     ]
 
     mirror = OpticalElementInput(
+        id="fold",
         label="curved fold",
         kind=ElementKind.CUSTOM,
         custom_kind="fold mirror",
@@ -170,21 +173,12 @@ def test_a_prescription_reads_back_and_ends_at_its_edge() -> None:
     surfaces[-1]["thickness"] = "10 mm"
     with pytest.raises(ValueError, match="edge's"):
         OpticalElementInput(
+            id="prism",
             label="past its edge",
             kind=ElementKind.CUSTOM,
             custom_kind="prism",
             surfaces=[OpticalSurfaceInput(**surface) for surface in surfaces],
         ).to_pydantic()
-
-
-def test_omitted_ids_are_generated_and_distinct() -> None:
-    """An omitted element or port id is a fresh UUID, never the factory's repr."""
-    port = {"name": "in", "role": "INPUT"}
-    element = {"label": "f", "kind": "FILTER", "ports": [port, port]}
-    graph = LightpathGraphInputModel(elements=[element, element], edges=[]).to_graph()
-
-    ids = [e.id for e in graph.elements] + [p.id for p in graph.elements[0].ports]
-    assert len(set(ids)) == 4 and not any("function" in i for i in ids)
 
 
 def test_an_asset_and_its_pose_reach_storage_unresolved() -> None:
@@ -193,6 +187,7 @@ def test_an_asset_and_its_pose_reach_storage_unresolved() -> None:
 
     ref = "sha256:" + "ab" * 32
     element = OpticalElementInput(
+        id="ac254",
         label="AC254-100-A",
         kind=ElementKind.LENS,
         asset=ref,
@@ -205,5 +200,5 @@ def test_an_asset_and_its_pose_reach_storage_unresolved() -> None:
 
     with pytest.raises(ValueError, match="asset"):
         OpticalElementInput(
-            label="by url", kind=ElementKind.LENS, asset="https://x/lens.glb"
+            id="url", label="by url", kind=ElementKind.LENS, asset="https://x/lens.glb"
         ).to_pydantic()

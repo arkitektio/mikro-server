@@ -47,19 +47,10 @@ class SpectrumInputModel(BaseModel):
     max: quantities.Length
 
 
-class BeamStateInputModel(BaseModel):
-    """Beam properties for input edges."""
-
-    wavelength: quantities.Length | None = None
-    power: quantities.Power | None = None
-    polarization: str | None = None
-    mode_hint: str | None = None
-
-
 class LightPortInputModel(BaseModel):
     """Port definition for input."""
 
-    id: str | None = None  # optional: may be generated server-side
+    id: str | None = None  # defaults to `name`
     name: str
     role: PortRole
     channel: ChannelKind = ChannelKind.FREE_SPACE
@@ -88,7 +79,7 @@ class OpticalElementInputBase(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    id: str | None = None
+    id: str
     label: str
     kind: ElementKind
     pose: Pose3DInputModel | None = None
@@ -101,20 +92,21 @@ class OpticalElementInputBase(BaseModel):
 
     def _base_kwargs(self) -> dict:
         """The base fields, in the shape the storage models take."""
-        data = {
+        return {
+            "id": self.id,
             "label": self.label,
             "kind": self.kind,
             "pose": self.pose.model_dump() if self.pose else None,
-            "ports": [port.model_dump(exclude_none=True) for port in self.ports],
+            "ports": [
+                {**port.model_dump(exclude_none=True), "id": port.id or port.name}
+                for port in self.ports
+            ],
             "manufacturer": self.manufacturer,
             "model": self.model,
             "serial_number": self.serial_number,
             "asset": self.asset,
             "asset_pose": self.asset_pose.model_dump() if self.asset_pose else None,
         }
-        if self.id is not None:
-            data["id"] = self.id
-        return data
 
     def to_element(self) -> object:
         """Build the storage model for this element. Overridden by every member."""
@@ -133,11 +125,10 @@ def _band(band_min: int | None, band_max: int | None) -> dict[str, int | None] |
 
 
 class LaserElementInputModel(OpticalElementInputBase):
-    """A laser: a wavelength, a power, and how it pulses."""
+    """A laser: a wavelength, and how it pulses. Its power is state."""
 
     kind: Literal[ElementKind.LASER] = ElementKind.LASER
     nominal_wavelength: quantities.Length
-    power: quantities.Power | None = None
     channel: ChannelKind | None = None
     laser_medium: str | None = None
     pulse_kind: PulseKind | None = None
@@ -150,7 +141,6 @@ class LaserElementInputModel(OpticalElementInputBase):
         return object_models.LaserElementModel(
             **self._base_kwargs(),
             nominal_wavelength=self.nominal_wavelength,
-            power=self.power,
             channel=self.channel or ChannelKind.FREE_SPACE,
             laser_medium=self.laser_medium,
             pulse_kind=self.pulse_kind,
@@ -197,16 +187,11 @@ class DetectorElementInputModel(OpticalElementInputBase):
 
     kind: Literal[ElementKind.DETECTOR] = ElementKind.DETECTOR
     nepd_w_per_sqrt_hz: float | None = None
-    amplifier_gain_db: float | None = None
-    gain: float | None = None
 
     def to_element(self) -> object:
         """Build the storage model for this element."""
         return object_models.DetectorElementModel(
-            **self._base_kwargs(),
-            nepd_w_per_sqrt_hz=self.nepd_w_per_sqrt_hz,
-            amplifier_gain_db=self.amplifier_gain_db,
-            gain=self.gain,
+            **self._base_kwargs(), nepd_w_per_sqrt_hz=self.nepd_w_per_sqrt_hz
         )
 
 
@@ -308,29 +293,23 @@ class ObjectiveElementInputModel(OpticalElementInputBase):
 
 
 class PinholeElementInputModel(OpticalElementInputBase):
-    """A confocal pinhole: a diameter."""
+    """A confocal pinhole. Its diameter is state."""
 
     kind: Literal[ElementKind.PINHOLE] = ElementKind.PINHOLE
-    diameter: quantities.Length | None = None
 
     def to_element(self) -> object:
         """Build the storage model for this element."""
-        return object_models.PinholeElementModel(
-            **self._base_kwargs(), diameter=self.diameter
-        )
+        return object_models.PinholeElementModel(**self._base_kwargs())
 
 
 class ApertureElementInputModel(OpticalElementInputBase):
-    """A stop: a hole of some diameter, with no confocal claim attached."""
+    """A stop, with no confocal claim attached. Its diameter is state."""
 
     kind: Literal[ElementKind.APERTURE] = ElementKind.APERTURE
-    diameter: quantities.Length | None = None
 
     def to_element(self) -> object:
         """Build the storage model for this element."""
-        return object_models.ApertureElementModel(
-            **self._base_kwargs(), diameter=self.diameter
-        )
+        return object_models.ApertureElementModel(**self._base_kwargs())
 
 
 class FilterElementInputModel(OpticalElementInputBase):
@@ -354,26 +333,22 @@ class FilterElementInputModel(OpticalElementInputBase):
 
 
 class PolarizerElementInputModel(OpticalElementInputBase):
-    """A polarization filter, at an angle."""
+    """A polarization filter. Its angle is state."""
 
     kind: Literal[ElementKind.POLARIZER] = ElementKind.POLARIZER
-    angle_deg: float | None = None
     extinction_ratio: float | None = None
 
     def to_element(self) -> object:
         """Build the storage model for this element."""
         return object_models.PolarizerElementModel(
-            **self._base_kwargs(),
-            angle_deg=self.angle_deg,
-            extinction_ratio=self.extinction_ratio,
+            **self._base_kwargs(), extinction_ratio=self.extinction_ratio
         )
 
 
 class WaveplateElementInputModel(OpticalElementInputBase):
-    """A retarder: a fraction of a wave, at an angle."""
+    """A retarder: a fraction of a wave. Its angle is state."""
 
     kind: Literal[ElementKind.WAVEPLATE] = ElementKind.WAVEPLATE
-    angle_deg: float | None = None
     retardance: float | None = None
     design_wavelength: quantities.Length | None = None
 
@@ -381,27 +356,21 @@ class WaveplateElementInputModel(OpticalElementInputBase):
         """Build the storage model for this element."""
         return object_models.WaveplateElementModel(
             **self._base_kwargs(),
-            angle_deg=self.angle_deg,
             retardance=self.retardance,
             design_wavelength=self.design_wavelength,
         )
 
 
 class ShutterElementInputModel(OpticalElementInputBase):
-    """A blocker: open or closed. An AOTF or EOM used purely as a gate is one of these."""
+    """A blocker; an AOTF or EOM used as a gate is one. Open or not is state."""
 
     kind: Literal[ElementKind.SHUTTER] = ElementKind.SHUTTER
-    is_open: bool | None = None
     shutter_type: str | None = None
-    gain: float | None = None
 
     def to_element(self) -> object:
         """Build the storage model for this element."""
         return object_models.ShutterElementModel(
-            **self._base_kwargs(),
-            is_open=self.is_open,
-            shutter_type=self.shutter_type,
-            gain=self.gain,
+            **self._base_kwargs(), shutter_type=self.shutter_type
         )
 
 
@@ -509,14 +478,30 @@ class LightEdgeInputModel(BaseModel):
     path_length: quantities.Length | None = None
     medium: str | None = Field(default="AIR")
     loss_db: float | None = Field(default=0.0)
-    beam: BeamStateInputModel | None = None
+
+    def to_edge(self) -> object_models.LightEdgeModel:
+        """The stored edge; its id defaults to `source:port->target:port`."""
+        data = self.model_dump(exclude_none=True)
+        data.setdefault(
+            "id",
+            f"{self.source_element_id}:{self.source_port_id}->{self.target_element_id}:{self.target_port_id}",
+        )
+        return object_models.LightEdgeModel(**data)
+
+
+class ElementGroupInputModel(BaseModel):
+    """Elements of which at most one is engaged at a time."""
+
+    name: str
+    elements: list[str]
 
 
 class LightpathGraphInputModel(BaseModel):
-    """Bulk graph input model for elements and edges."""
+    """An instrument: its elements, the edges between their ports, and its groups."""
 
     elements: list[OpticalElementSpec]
     edges: list[LightEdgeInputModel]
+    groups: list[ElementGroupInputModel] = Field(default_factory=list)
 
     def to_graph(self) -> object_models.LightpathGraphModel:
         """The storage graph this input describes.
@@ -531,8 +516,6 @@ class LightpathGraphInputModel(BaseModel):
         """
         return object_models.LightpathGraphModel(
             elements=[element.to_element() for element in self.elements],
-            edges=[
-                object_models.LightEdgeModel(**edge.model_dump(exclude_none=True))
-                for edge in self.edges
-            ],
+            edges=[edge.to_edge() for edge in self.edges],
+            groups=[group.model_dump() for group in self.groups],
         )

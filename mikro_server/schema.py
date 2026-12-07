@@ -572,6 +572,10 @@ class Query:
         description="List fixtures (binary glTF scenes of hardware around the sample, each in a unit-carrying coordinate system of its own)"
     )
     fixture: types.Fixture = field(description="Get a single fixture by ID")
+    instruments: list[types.Instrument] = field(
+        description="List instruments (microscope optics, each stored once by its content)"
+    )
+    instrument: types.Instrument = field(description="Get a single instrument by ID")
 
     sparse_datasets: list[types.SparseDataset] = field(
         description="List sparse datasets (matrices over two enumerated axes, stored as anndata-spelled zarr groups)"
@@ -1428,6 +1432,10 @@ class Mutation:
         scope=DELETE_OWN,
         resolver=mutations.delete_network_collection,
         description="Delete an existing network collection",
+    )
+    ensure_instrument = mutation(
+        resolver=mutations.ensure_instrument,
+        description="Store an instrument -- a microscope's optics, alternatives included -- by its content: the existing one when the same optics were stored before. Name it from an optikit state by its `ref`",
     )
     create_fixture = mutation(
         resolver=mutations.create_fixture,

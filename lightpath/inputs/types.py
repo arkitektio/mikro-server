@@ -79,25 +79,6 @@ class SpectrumInput:
 
 
 @pydantic.input(
-    models.BeamStateInputModel,
-    description="State of the optical beam on a particular path segment.",
-)
-class BeamStateInput:
-    wavelength: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Nominal wavelength of the beam (e.g. '488 nm')."
-    )
-    power: kanne_scalars.Power | None = strawberry.field(
-        default=None, description="Optical power of the beam (e.g. '20 mW')."
-    )
-    polarization: str | None = strawberry.field(
-        default=None, description="Polarization state (e.g., linear, circular)."
-    )
-    mode_hint: str | None = strawberry.field(
-        default=None, description="Optional mode hint (e.g., TEM00)."
-    )
-
-
-@pydantic.input(
     object_models.OpticalSurfaceModel,
     description="One surface of an element's prescription, in the order light meets it. Thickness and material are what follows it; the last surface has neither (the edge after the element carries that).",
 )
@@ -130,8 +111,9 @@ class OpticalSurfaceInput:
     description="Input definition for an optical port on an element.",
 )
 class LightPortInput:
-    id: strawberry.ID = strawberry.field(
-        default=None, description="Optional UUID of the port (provide for updates)."
+    id: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The port's id, unique within its element; defaults to its name.",
     )
     name: str = strawberry.field(description="Human-readable name for the port.")
     role: PortRole = strawberry.field(
@@ -174,8 +156,8 @@ class OpticalElementInput:
     kind: ElementKind = strawberry.field(
         description="Kind of optical element. It fixes which of the fields below are read; any field outside the chosen kind's member is rejected."
     )
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)."
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument (e.g. 'obj-60x'): part of its content, and what a state names."
     )
     pose: Pose3DInput | None = strawberry.field(
         default=None, description="Optional spatial pose of the element."
@@ -204,9 +186,6 @@ class OpticalElementInput:
     nominal_wavelength: kanne_scalars.Length | None = strawberry.field(
         default=None, description="(LASER) Nominal output wavelength (e.g. '488 nm')."
     )
-    power: kanne_scalars.Power | None = strawberry.field(
-        default=None, description="(LASER) Output power (e.g. '20 mW')."
-    )
     channel: ChannelKind | None = strawberry.field(
         default=None,
         description="(LASER, LAMP, OTHER_SOURCE) Propagation channel of the output.",
@@ -234,13 +213,6 @@ class OpticalElementInput:
     nepd_w_per_sqrt_hz: float | None = strawberry.field(
         default=None, description="(DETECTOR) Noise-equivalent power density (W/√Hz)."
     )
-    amplifier_gain_db: float | None = strawberry.field(
-        default=None, description="(DETECTOR) Amplifier gain (dB)."
-    )
-    gain: float | None = strawberry.field(
-        default=None,
-        description="(DETECTOR, SHUTTER) Overall gain, unitless -- the drive gain for an AOTF or EOM used as a gate.",
-    )
     pixel_size: kanne_scalars.Length | None = strawberry.field(
         default=None, description="(CCD) Pixel size (e.g. '6.5 µm')."
     )
@@ -248,13 +220,9 @@ class OpticalElementInput:
         default=None, description="(CCD) Sensor resolution (width, height) in pixels."
     )
 
-    diameter: kanne_scalars.Length | None = strawberry.field(
-        default=None,
-        description="(PINHOLE, APERTURE) Diameter of the hole (e.g. '50 µm').",
-    )
     angle_deg: float | None = strawberry.field(
         default=None,
-        description="(MIRROR, POLARIZER, WAVEPLATE) The relevant angle, in degrees.",
+        description="(MIRROR) The fold angle, in degrees.",
     )
     band_min: kanne_scalars.Length | None = strawberry.field(
         default=None,
@@ -312,10 +280,6 @@ class OpticalElementInput:
         default=None,
         description="(WAVEPLATE) The wavelength the retardance is specified at (e.g. '532 nm').",
     )
-    is_open: bool | None = strawberry.field(
-        default=None,
-        description="(SHUTTER) Whether the shutter was open at this coordinate.",
-    )
     shutter_type: str | None = strawberry.field(
         default=None,
         description="(SHUTTER) How it switches, e.g. 'mechanical', 'AOTF', 'EOM'.",
@@ -359,7 +323,6 @@ _ELEMENT_WIRE_FIELDS = [
     name for name in models.OpticalElementInputBase.model_fields if name != "ports"
 ] + [
     "nominal_wavelength",
-    "power",
     "channel",
     "lamp_type",
     "laser_medium",
@@ -368,11 +331,8 @@ _ELEMENT_WIRE_FIELDS = [
     "has_pockels_cell",
     "has_q_switch",
     "nepd_w_per_sqrt_hz",
-    "amplifier_gain_db",
-    "gain",
     "pixel_size",
     "resolution",
-    "diameter",
     "angle_deg",
     "band_min",
     "band_max",
@@ -390,7 +350,6 @@ _ELEMENT_WIRE_FIELDS = [
     "extinction_ratio",
     "retardance",
     "design_wavelength",
-    "is_open",
     "shutter_type",
     "description",
     "surfaces",
@@ -431,8 +390,8 @@ def _member(
     models.LaserElementInputModel, ElementKind.LASER, "The fields a LASER element reads"
 )
 class LaserElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -465,9 +424,6 @@ class LaserElementInput:
     nominal_wavelength: kanne_scalars.Length = strawberry.field(
         description="Nominal output wavelength (e.g. '488 nm')"
     )
-    power: kanne_scalars.Power | None = strawberry.field(
-        default=None, description="Output power (e.g. '20 mW')"
-    )
     channel: ChannelKind | None = strawberry.field(
         default=None, description="Propagation channel of the output"
     )
@@ -492,8 +448,8 @@ class LaserElementInput:
     models.LampElementInputModel, ElementKind.LAMP, "The fields a LAMP element reads"
 )
 class LampElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -537,8 +493,8 @@ class LampElementInput:
     "The fields an OTHER_SOURCE element reads",
 )
 class OtherSourceElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -582,8 +538,8 @@ class OtherSourceElementInput:
     "The fields a DETECTOR element reads",
 )
 class DetectorElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -616,18 +572,12 @@ class DetectorElementInput:
     nepd_w_per_sqrt_hz: float | None = strawberry.field(
         default=None, description="Noise-equivalent power density (W/√Hz)"
     )
-    amplifier_gain_db: float | None = strawberry.field(
-        default=None, description="Amplifier gain (dB)"
-    )
-    gain: float | None = strawberry.field(
-        default=None, description="Overall gain (unitless)"
-    )
 
 
 @_member(models.CCDElementInputModel, ElementKind.CCD, "The fields a CCD element reads")
 class CCDElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -671,8 +621,8 @@ class CCDElementInput:
     "The fields a MIRROR element reads",
 )
 class MirrorElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -722,8 +672,8 @@ class MirrorElementInput:
     "The fields a BEAM_SPLITTER element reads",
 )
 class BeamSplitterElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -774,8 +724,8 @@ class BeamSplitterElementInput:
     models.LensElementInputModel, ElementKind.LENS, "The fields a LENS element reads"
 )
 class LensElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -819,8 +769,8 @@ class LensElementInput:
     "The fields an OBJECTIVE element reads",
 )
 class ObjectiveElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -879,8 +829,8 @@ class ObjectiveElementInput:
     "The fields a PINHOLE element reads",
 )
 class PinholeElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -909,9 +859,6 @@ class PinholeElementInput:
     )
     asset_pose: Pose3DInput | None = strawberry.field(
         default=None, description="Where the model's frame sits in the element's"
-    )
-    diameter: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Diameter (e.g. '50 µm')"
     )
 
 
@@ -921,8 +868,8 @@ class PinholeElementInput:
     "The fields an APERTURE element reads",
 )
 class ApertureElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -952,9 +899,6 @@ class ApertureElementInput:
     asset_pose: Pose3DInput | None = strawberry.field(
         default=None, description="Where the model's frame sits in the element's"
     )
-    diameter: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Aperture diameter (e.g. '5 mm')"
-    )
 
 
 @_member(
@@ -963,8 +907,8 @@ class ApertureElementInput:
     "The fields a FILTER element reads",
 )
 class FilterElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -1014,8 +958,8 @@ class FilterElementInput:
     "The fields a POLARIZER element reads",
 )
 class PolarizerElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -1044,9 +988,6 @@ class PolarizerElementInput:
     )
     asset_pose: Pose3DInput | None = strawberry.field(
         default=None, description="Where the model's frame sits in the element's"
-    )
-    angle_deg: float | None = strawberry.field(
-        default=None, description="Transmission axis angle, in degrees"
     )
     extinction_ratio: float | None = strawberry.field(
         default=None, description="Ratio of transmitted to blocked polarization"
@@ -1059,8 +1000,8 @@ class PolarizerElementInput:
     "The fields a WAVEPLATE element reads",
 )
 class WaveplateElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -1089,9 +1030,6 @@ class WaveplateElementInput:
     )
     asset_pose: Pose3DInput | None = strawberry.field(
         default=None, description="Where the model's frame sits in the element's"
-    )
-    angle_deg: float | None = strawberry.field(
-        default=None, description="Fast-axis angle, in degrees"
     )
     retardance: float | None = strawberry.field(
         default=None, description="Retardance in waves, e.g. 0.5 for a half-wave plate"
@@ -1107,8 +1045,8 @@ class WaveplateElementInput:
     "The fields a SHUTTER element reads",
 )
 class ShutterElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -1138,14 +1076,8 @@ class ShutterElementInput:
     asset_pose: Pose3DInput | None = strawberry.field(
         default=None, description="Where the model's frame sits in the element's"
     )
-    is_open: bool | None = strawberry.field(
-        default=None, description="Whether the shutter was open at this coordinate"
-    )
     shutter_type: str | None = strawberry.field(
         default=None, description="How it switches, e.g. 'mechanical', 'AOTF', 'EOM'"
-    )
-    gain: float | None = strawberry.field(
-        default=None, description="Drive gain, for an AOTF or EOM (unitless)"
     )
 
 
@@ -1155,8 +1087,8 @@ class ShutterElementInput:
     "The fields a SAMPLE element reads",
 )
 class SampleElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -1197,8 +1129,8 @@ class SampleElementInput:
     "The fields an OTHER element reads",
 )
 class OtherElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -1239,8 +1171,8 @@ class OtherElementInput:
     "The fields a CUSTOM element reads",
 )
 class CustomElementInput:
-    id: strawberry.ID | None = strawberry.field(
-        default=None, description="Optional UUID of the element (provide for updates)"
+    id: strawberry.ID = strawberry.field(
+        description="The element's id, authored and unique within the instrument"
     )
     label: str = strawberry.field(
         description="Human-readable label for the optical element"
@@ -1313,20 +1245,21 @@ element_union_types: list[type] = [
     models.LightEdgeInputModel, description="Input for connecting two optical ports."
 )
 class LightEdgeInput:
-    id: str = strawberry.field(
-        default=None, description="Optional UUID of the edge (provide for updates)."
+    id: str | None = strawberry.field(
+        default=None,
+        description="The edge's id; defaults to `sourceElementId:sourcePortId->targetElementId:targetPortId`.",
     )
     source_element_id: strawberry.ID = strawberry.field(
-        description="UUID of the source element."
+        description="Id of the source element."
     )
     source_port_id: strawberry.ID = strawberry.field(
-        description="UUID of the source port."
+        description="Id of the source port."
     )
     target_element_id: strawberry.ID = strawberry.field(
-        description="UUID of the target element."
+        description="Id of the target element."
     )
     target_port_id: strawberry.ID = strawberry.field(
-        description="UUID of the target port."
+        description="Id of the target port."
     )
     path_length: kanne_scalars.Length | None = strawberry.field(
         default=None,
@@ -1338,20 +1271,35 @@ class LightEdgeInput:
     loss_db: float | None = strawberry.field(
         default=0.0, description="Insertion loss along this edge, in decibels."
     )
-    beam: BeamStateInput | None = strawberry.field(
-        default=None, description="Beam state annotation for this edge."
+
+
+@pydantic.input(
+    models.ElementGroupInputModel,
+    description="Elements of which at most one is engaged at a time: a turret, a filter wheel, a slider.",
+)
+class ElementGroupInput:
+    name: str = strawberry.field(
+        description="The group's name, e.g. 'objective-turret'."
+    )
+    elements: list[strawberry.ID] = strawberry.field(
+        description="The ids of its elements."
     )
 
 
-# ---- Graph input ----
+# ---- Instrument input ----
 @pydantic.input(
     models.LightpathGraphInputModel,
-    description="Bulk input for a full lightpath graph, including elements and edges.",
+    name="InstrumentInput",
+    description="An instrument: every element it has, the edges light can take between their ports, and the groups of which one is engaged at a time. Stored once by its content; an optikit state names it and says how it was set.",
 )
-class LightpathGraphInput:
+class InstrumentInput:
     elements: list[OpticalElementInput] = strawberry.field(
-        description="List of all optical elements to include in the graph."
+        description="Every optical element of the instrument, alternatives included."
     )
     edges: list[LightEdgeInput] = strawberry.field(
-        description="List of all edges connecting elements in the graph."
+        description="The edges light can take between the elements' ports."
+    )
+    groups: list[ElementGroupInput] = strawberry.field(
+        default_factory=list,
+        description="Groups of which at most one element is engaged.",
     )

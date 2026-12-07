@@ -717,13 +717,42 @@ class PositionLabel(models.Model):
     )
 
 
-class LightPath(models.Model):
-    """N:1 Spoke (Light Path Truth)"""
+class Instrument(models.Model):
+    """A microscope's optics, stored once by content (see :mod:`lightpath`).
 
-    anchor = models.OneToOneField(
-        CoordinateAnchor, related_name="light_graph", on_delete=models.CASCADE
+    Immutable: a changed microscope is a new instrument. An optikit state names one by
+    ``ref`` and says how it was set.
+    """
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        help_text="The organization this instrument belongs to",
     )
-    graph = models.JSONField(default=dict)
+    ref = models.CharField(
+        max_length=71,
+        help_text="`sha256:` and the hex digest of the instrument's canonical JSON",
+    )
+    graph = models.JSONField(help_text="The instrument's elements, edges and groups")
+    creator = models.ForeignKey(
+        get_user_model(),
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        help_text="The user that first stored this instrument",
+    )
+    created_at = models.DateTimeField(
+        auto_now_add=True, help_text="When this instrument was first stored"
+    )
+
+    class Meta:
+        """Meta options for the instrument."""
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "ref"], name="unique_instrument_ref_per_org"
+            )
+        ]
 
 
 class PhasorHistogram(models.Model):

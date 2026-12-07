@@ -25,17 +25,15 @@ from core.logic import deletion as deletion_logic
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
+from core.logic import instrument as instrument_logic
 from core.logic import scene as scene_logic
 from core.mutations._generic import assert_can_delete, make_delete, self_owner
 from core.scoping import get_for_org
 from ctkit.inputs import CtStateInput
 from ctkit.models import CtStateModel
-from lightpath.inputs.models import LightpathGraphInputModel
-from lightpath.inputs.types import LightpathGraphInput
 from mrkit.inputs import MrStateInput
 from mrkit.models import MrStateModel
-from optikit.inputs import OptikitStateInput
-from optikit.models import OptikitStateModel
+from optikit.inputs import OptikitStateInput, OptikitStateInputModel
 from rigkit.inputs import RigStateInput
 from rigkit.models import RigStateModel
 
@@ -366,7 +364,7 @@ class AcquisitionWindowInput:
 
 class CoordinateAnchorInputModel(BaseModel):
     axis_anchors: list[AxisAnchorInputModel]
-    microscope: OptikitStateModel | None = None
+    microscope: OptikitStateInputModel | None = None
     rig: RigStateModel | None = None
     mr: MrStateModel | None = None
     ct: CtStateModel | None = None
@@ -376,7 +374,6 @@ class CoordinateAnchorInputModel(BaseModel):
     label: LabelInputModel | None = None
     segmentation: SegmentationInputModel | None = None
     default_display: DefaultDisplayInputModel | None = None
-    light_graph: LightpathGraphInputModel | None = None
     phasor_histogram: PhasorHistogramInputModel | None = None
     phasor_calibration: PhasorCalibrationInputModel | None = None
     acquisition_window: AcquisitionWindowInputModel | None = None
@@ -393,7 +390,7 @@ class CoordinateAnchorInput:
     )
     microscope: OptikitStateInput | None = strawberry.field(
         default=None,
-        description="Optional recorded microscope (Optikit) state to associate with the coordinate anchor: the hardware truth -- stage pose, environment, per-device settings -- at this coordinate, as composable typed input (quantities like '100.5 um' or '20 mW' where the setting carries a unit). An acquisition fact, recorded at ingest like the other spokes",
+        description="Optional recorded microscope (Optikit) state at this coordinate: the instrument it was taken on (by ref, or inline to be stored by its content), how its elements were set -- engaged, powers, exposures, angles -- and stage, focus and environment. The light path at this coordinate is the instrument's engaged part",
     )
     rig: RigStateInput | None = strawberry.field(
         default=None,
@@ -430,10 +427,6 @@ class CoordinateAnchorInput:
     default_display: DefaultDisplayInput | None = strawberry.field(
         default=None,
         description="How the values here are drawn unless a layer says otherwise: a converter that knows a channel's colour records it here",
-    )
-    light_graph: LightpathGraphInput | None = strawberry.field(
-        default=None,
-        description="Optional lightpath graph to associate with the coordinate anchor, which can provide additional context about the optical path that was used to acquire the image at that coordinate",
     )
     phasor_histogram: PhasorHistogramInput | None = strawberry.field(
         default=None,
@@ -1080,10 +1073,11 @@ def _write_anchor_spokes(
             )
 
     if input.microscope:
-        # The same write path as the lightpath graph: the typed model's dump IS the
-        # stored JSON, so the column never grows a shape the types cannot express.
+        # The typed model's dump IS the stored JSON, so the column never grows a shape the
+        # types cannot express; the instrument is stored first, and the state checked on it.
+        state = instrument_logic.resolve_state(anchor.organization, input.microscope)
         models.OptikitState.objects.update_or_create(
-            anchor=anchor, defaults={"state": input.microscope.model_dump()}
+            anchor=anchor, defaults={"state": state.model_dump()}
         )
 
     if input.rig:
@@ -1167,16 +1161,6 @@ def _write_anchor_spokes(
             anchor=anchor, defaults=input.default_display.fields()
         )
         scene_logic.refresh_display_colors([anchor.dataset_id])
-
-    if input.light_graph:
-        # The storage graph's dump, not the input's: `to_graph` builds the union the
-        # read side rebuilds, so the column cannot grow a shape the types cannot
-        # express -- which is what the comment above claims for every spoke, and what
-        # dumping the input model directly quietly broke for this one.
-        models.LightPath.objects.update_or_create(
-            anchor=anchor,
-            defaults={"graph": input.light_graph.to_graph().model_dump(mode="json")},
-        )
 
     if input.acquisition_window:
         # Saving it derives the container's acquisition columns again (core/signals.py).

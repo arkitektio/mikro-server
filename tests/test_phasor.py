@@ -19,6 +19,7 @@ from strawberry.types import ExecutionResult
 
 from core import enums, models
 from core.logic import coords as coords_logic
+from core.logic import instrument as instrument_logic
 from core.logic import phasor as phasor_logic
 from core.types import array_dataset as array_types
 from lightpath.objects import models as lightpath_models
@@ -129,8 +130,9 @@ def test_laser_frequency_is_none_without_a_pulsed_source() -> None:
 
 
 def _laser_graph() -> dict:
-    """A lightpath whose source is a mode-locked 80 MHz laser: the clock a FLIM phasor runs on."""
+    """An instrument whose source is a mode-locked 80 MHz laser: the clock a FLIM phasor runs on."""
     laser = lightpath_models.LaserElementModel(
+        id="ti-sapphire",
         label="Ti:Sapphire",
         nominal_wavelength="800 nm",
         pulse_kind="ModeLocked",
@@ -145,7 +147,11 @@ def _attach_lightpath(dataset: models.ArrayDataset) -> None:
     anchor = models.CoordinateAnchor.objects.create(
         dataset=dataset, coordinates={"c": 0}
     )
-    models.LightPath.objects.create(anchor=anchor, graph=_laser_graph())
+    graph = lightpath_models.LightpathGraphModel(**_laser_graph())
+    instrument = instrument_logic.ensure_instrument(anchor.organization, graph)
+    models.OptikitState.objects.create(
+        anchor=anchor, state={"instrument": instrument.ref}
+    )
 
 
 async def _seed_flim(
