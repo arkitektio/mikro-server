@@ -509,6 +509,37 @@ HOSTS = Hosts(
             description="A protocol event was recorded or deleted.",
         ),
         Signal(
+            identifier="@mikro/measurementevent",
+            kinds=["CREATED", "DELETED"],
+            descriptors=_keys(PROTOCOL_EVENT_DESCRIPTORS),
+            description="A measurement (one time data was acquired) was recorded or deleted.",
+        ),
+        Signal(
+            identifier="@mikro/entitykind",
+            kinds=["CREATED", "UPDATED", "DELETED"],
+            description="A kind of entity (Animal, Cell, a reagent) was created, changed or deleted.",
+        ),
+        Signal(
+            identifier="@mikro/protocol",
+            kinds=["CREATED", "UPDATED", "DELETED"],
+            description="A protocol was created, edited (a new version) or deleted.",
+        ),
+        Signal(
+            identifier="@mikro/project",
+            kinds=["CREATED", "UPDATED", "DELETED"],
+            description="A project was created, changed or deleted.",
+        ),
+        Signal(
+            identifier="@mikro/atlas",
+            kinds=["CREATED", "DELETED"],
+            description="An atlas (a reference space with its annotated structures) was imported or deleted.",
+        ),
+        Signal(
+            identifier="@mikro/atlasstructure",
+            kinds=["CREATED", "DELETED"],
+            description="A structure of an atlas (a brain region) was created or deleted.",
+        ),
+        Signal(
             identifier="@mikro/animation",
             kinds=["CREATED", "DELETED"],
             description="An animation (a camera tour through a scene) was created or deleted.",

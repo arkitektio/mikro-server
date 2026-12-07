@@ -54,6 +54,7 @@ mutation ($input: CollaborationObjectInput!) {
 #: What mikro hosts but cannot say what created: an anchor (pinned by whoever, whenever, into a
 #: container) and the stores (brought along by what they hold, never made on their own).
 UNKNOWN = {
+    "@mikro/atlasstructure",
     "@mikro/coordinateanchor",
     "@mikro/bigfilestore",
     "@mikro/mediastore",
