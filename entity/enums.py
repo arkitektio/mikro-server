@@ -23,7 +23,11 @@ class ClassVerbChoices(models.TextChoices):
     )
 
 
-class BondVerbChoices(models.TextChoices):
+class BehaviourTypeChoices(models.TextChoices):
+    FLUORESCES = (
+        "FLUORESCES",
+        "Fluoresces: excited at one wavelength, emits at another (a dye, a fluorescent protein)",
+    )
     BINDS = (
         "BINDS",
         "Binds it by affinity: an antibody its antigen, DAPI DNA, streptavidin biotin",
@@ -31,6 +35,23 @@ class BondVerbChoices(models.TextChoices):
     BEARS = (
         "BEARS",
         "Bears it covalently: a conjugate its dye, an antibody its species' IgG",
+    )
+
+
+class BondVerbChoices(models.TextChoices):
+    """Migration 0010's field choices; behaviours replaced bonds."""
+
+    BINDS = "BINDS", "Binds it by affinity"
+    BEARS = "BEARS", "Bears it covalently"
+
+
+class KindSourceChoices(models.TextChoices):
+    PUBCHEM = "PUBCHEM", "PubChem compound (CID): small molecules, dyes, drugs"
+    UNIPROT = "UNIPROT", "UniProtKB entry (accession): proteins, antigens"
+    FPBASE = "FPBASE", "FPbase fluorescent protein (slug) or dye (dye/slug)"
+    ANTIBODY_REGISTRY = (
+        "ANTIBODY_REGISTRY",
+        "Antibody Registry (RRID AB_ number): antibodies",
     )
 
 
@@ -65,11 +86,22 @@ class KindCategory(str, Enum):
 
 
 @strawberry.enum(
-    description="How one kind holds another: BINDS (affinity: antibody to antigen) or BEARS (covalent: conjugate to dye, antibody to its IgG)"
+    description="What a kind does, as channel labelling reads it: FLUORESCES (its peaks), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG)"
 )
-class BondVerb(str, Enum):
+class BehaviourType(str, Enum):
+    FLUORESCES = "FLUORESCES"
     BINDS = "BINDS"
     BEARS = "BEARS"
+
+
+@strawberry.enum(
+    description="A public database a kind can name its entry in: PUBCHEM (compounds), UNIPROT (proteins), FPBASE (fluorescent proteins, dyes), ANTIBODY_REGISTRY (antibodies, RRIDs)"
+)
+class KindSource(str, Enum):
+    PUBCHEM = "PUBCHEM"
+    UNIPROT = "UNIPROT"
+    FPBASE = "FPBASE"
+    ANTIBODY_REGISTRY = "ANTIBODY_REGISTRY"
 
 
 @strawberry.enum(description="What an instance mention says about its entity")
@@ -101,12 +133,16 @@ class RoleDirection(str, Enum):
     OUT = "OUT"
 
 
-@strawberry.enum(description="The type of a protocol parameter's value")
+@strawberry.enum(
+    description="The type of a parameter's or attribute's value: CHOICE is one of its `choices`, DATE an ISO date"
+)
 class ParameterType(str, Enum):
     FLOAT = "FLOAT"
     INT = "INT"
     STRING = "STRING"
     BOOL = "BOOL"
+    CHOICE = "CHOICE"
+    DATE = "DATE"
 
 
 #: Which source each verb takes.

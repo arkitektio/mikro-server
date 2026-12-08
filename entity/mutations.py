@@ -13,25 +13,95 @@ from core.input_unions import prose_errors
 from core.mutations._generic import assert_app_may_delete
 from core.scoping import get_for_org
 from entity import enums, logic, models, types
+from entity.inputs import KindIdentifierInput
 from kanne_server import scalars as kanne_scalars
+
+
+class ParameterModel(BaseModel):
+    key: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    type: enums.ParameterType
+    unit: str | None = None
+    choices: list[str] | None = None
+
+
+@kante.pydantic_input(
+    ParameterModel,
+    description="A parameter or attribute: its key, type, unit (a number is in this unit) and, for a CHOICE, its choices",
+)
+class ParameterInput:
+    key: str
+    type: enums.ParameterType
+    unit: str | None = None
+    choices: list[str] | None = None
+
+
+def _declared(items: list[ParameterInput]) -> list[dict]:
+    return [
+        i.to_pydantic().model_dump(mode="json", exclude_none=True)  # pyright: ignore[reportAttributeAccessIssue]
+        for i in items
+    ]
+
 
 # --- kinds and entities ---------------------------------------------------------------------
 
 
-_BINDS = "What it binds by affinity: MAP2 for a primary, MouseIgG for an anti-mouse secondary, DNA for DAPI"
-_BEARS = "What it bears covalently: the dye of a conjugate, the IgG of the species an antibody was raised in"
-_EMISSION = "Its emission peak, e.g. '519 nm': set, the kind is a fluorophore a channel can detect"
+@strawberry.input(description="Its peaks: a channel whose wavelengths agree detects it")
+class FluorescesInput:
+    excitation: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="Its excitation peak, e.g. '495 nm'"
+    )
+    emission: kanne_scalars.Length = strawberry.field(
+        description="Its emission peak, e.g. '519 nm'"
+    )
 
-_REAGENT_FIELDS = ("binds", "bears", "excitation_peak", "emission_peak")
+
+@strawberry.input(
+    one_of=True,
+    description="One thing a kind does: exactly one of fluoresces, binds, bears",
+)
+class BehaviourInput:
+    fluoresces: FluorescesInput | None = strawberry.UNSET
+    binds: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="A kind it binds by affinity: MAP2 for a primary, MouseIgG for an anti-mouse secondary, DNA for DAPI",
+    )
+    bears: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="A kind it bears covalently: a conjugate's dye, the IgG of the species an antibody was raised in",
+    )
+
+
+def _behaviour(b: BehaviourInput) -> dict:
+    if b.fluoresces:
+        return {
+            "type": "FLUORESCES",
+            "excitation": b.fluoresces.excitation,
+            "emission": b.fluoresces.emission,
+        }
+    if b.binds:
+        return {"type": "BINDS", "target": b.binds}
+    return {"type": "BEARS", "target": b.bears}
+
+
+_REAGENT_FIELDS = ("behaviours", "smiles", "identifiers")
 
 
 def _given(input: object) -> dict:
     """The reagent facts the input names; an explicit null is kept (it clears)."""
-    return {
+    given = {
         name: getattr(input, name)
         for name in _REAGENT_FIELDS
         if getattr(input, name) is not strawberry.UNSET
     }
+    if given.get("behaviours"):
+        given["behaviours"] = [_behaviour(b) for b in given["behaviours"]]
+    return given
+
+
+_SMILES = "Its structure as SMILES, for a small molecule: DAPI is 'C1=CC(=CC=C1C2=CC3=C(N2)C=C(C=C3)C(=N)N)C(=N)N'"
+_IDENTIFIERS = (
+    "Its entries in public databases (PubChem, UniProt, FPbase, Antibody Registry)"
+)
 
 
 @strawberry.input(description="A kind, made on first ask")
@@ -45,17 +115,17 @@ class EnsureEntityKindInput:
         default=None,
         description="What its entities are; an existing kind without one takes it",
     )
-    binds: list[strawberry.ID] | None = strawberry.field(
-        default=strawberry.UNSET, description=f"{_BINDS}; added to what it has"
+    behaviours: list[BehaviourInput] | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="What it does (fluoresces, binds, bears); added to what it does",
     )
-    bears: list[strawberry.ID] | None = strawberry.field(
-        default=strawberry.UNSET, description=f"{_BEARS}; added to what it has"
+    smiles: str | None = strawberry.field(default=strawberry.UNSET, description=_SMILES)
+    identifiers: list[KindIdentifierInput] | None = strawberry.field(
+        default=strawberry.UNSET, description=f"{_IDENTIFIERS}; added to what it has"
     )
-    excitation_peak: kanne_scalars.Length | None = strawberry.field(
-        default=strawberry.UNSET, description="Its excitation peak, e.g. '495 nm'"
-    )
-    emission_peak: kanne_scalars.Length | None = strawberry.field(
-        default=strawberry.UNSET, description=_EMISSION
+    attributes: list[ParameterInput] | None = strawberry.field(
+        default=None,
+        description="What its entities record (genotype, sex); set if it declares none yet",
     )
 
 
@@ -67,6 +137,8 @@ def ensure_entity_kind(info: Info, input: EnsureEntityKindInput) -> types.Entity
         input.description,
         input.category.value if input.category else None,
     )
+    if input.attributes is not None:
+        logic.set_kind_attributes(kind, _declared(input.attributes), fill_only=True)
     return cast(
         types.EntityKind,
         logic.set_reagent_facts(info, kind, _given(input), fill_only=True),
@@ -81,19 +153,20 @@ class UpdateEntityKindInput:
     label: str | None = None
     description: str | None = None
     category: enums.KindCategory | None = None
-    binds: list[strawberry.ID] | None = strawberry.field(
+    behaviours: list[BehaviourInput] | None = strawberry.field(
         default=strawberry.UNSET,
-        description=f"{_BINDS}; replaces the list, null clears",
+        description="What it does (fluoresces, binds, bears); replaces the list, null clears. A fluorophore channels or reagents rely on keeps fluorescing",
     )
-    bears: list[strawberry.ID] | None = strawberry.field(
+    smiles: str | None = strawberry.field(
+        default=strawberry.UNSET, description=f"{_SMILES}; null clears"
+    )
+    identifiers: list[KindIdentifierInput] | None = strawberry.field(
         default=strawberry.UNSET,
-        description=f"{_BEARS}; replaces the list, null clears",
+        description=f"{_IDENTIFIERS}; replaces the list, null clears",
     )
-    excitation_peak: kanne_scalars.Length | None = strawberry.field(
-        default=strawberry.UNSET, description="Its excitation peak; null clears"
-    )
-    emission_peak: kanne_scalars.Length | None = strawberry.field(
-        default=strawberry.UNSET, description=f"{_EMISSION}; null clears"
+    attributes: list[ParameterInput] | None = strawberry.field(
+        default=None,
+        description="What its entities record; replaces the list. A held value keeps its key's type, unit and choice",
     )
 
 
@@ -104,6 +177,8 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
     if input.description is not None:
         kind.description = input.description
     kind.save(update_fields=["label", "description"])
+    if input.attributes is not None:
+        logic.set_kind_attributes(kind, _declared(input.attributes), fill_only=False)
     if input.category is not None:
         region = enums.KindCategoryChoices.REGION.value
         if (
@@ -118,14 +193,6 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
             category=input.category.value
         )
         kind.refresh_from_db(fields=["category"])
-    if input.emission_peak is None and kind.emission_peak is not None:
-        if (
-            models.ClassMention.objects.filter(kind=kind, verb="DETECTS").exists()
-            or models.KindBond.objects.filter(object=kind, verb="BEARS").exists()
-        ):
-            raise ValueError(
-                f"Channels or reagents rely on {kind.key} as a fluorophore; it keeps its emission peak"
-            )
     return cast(
         types.EntityKind,
         logic.set_reagent_facts(info, kind, _given(input), fill_only=False),
@@ -154,6 +221,10 @@ class CreateEntityInput:
         description="Get-or-create identity: a URI (`mgi:animal/4411`) is global per organization, a plain key your app's",
     )
     description: str | None = None
+    attributes: strawberry.scalars.JSON | None = strawberry.field(
+        default=None,
+        description="Its values of what its kind declares: `{genotype: 'KO'}`",
+    )
 
 
 def create_entity(info: Info, input: CreateEntityInput) -> types.Entity:
@@ -167,24 +238,38 @@ def create_entity(info: Info, input: CreateEntityInput) -> types.Entity:
             frame=input.frame,
             reference=input.reference,
             description=input.description,
+            attributes=cast(dict, input.attributes or {}),
         ),
     )
 
 
 @strawberry.input(
-    description="Rename or redescribe an entity, or set its frame. What it is part of is fixed"
+    description="Rename or redescribe an entity, set its frame or attributes. What it is part of is fixed"
 )
 class UpdateEntityInput:
     id: strawberry.ID
     name: str | None = None
     description: str | None = None
     frame: strawberry.ID | None = None
+    attributes: strawberry.scalars.JSON | None = strawberry.field(
+        default=None,
+        description="Values to set, merged into what it has; a null removes one",
+    )
 
 
 def update_entity(info: Info, input: UpdateEntityInput) -> types.Entity:
     from core import models as core_models
+    from entity import blinding
 
     entity = get_for_org(models.Entity, info, pk=input.id)
+    if input.attributes is not None:
+        given = cast(dict, input.attributes)
+        hidden = sorted(
+            blinding.view_of(info).attributes.get(entity.pk, set()) & set(given)
+        )
+        if hidden:
+            raise ValueError(f"You are blind to {', '.join(hidden)} of this entity")
+        logic.set_attributes(entity, given)
     if input.name is not None:
         entity.name = input.name
     if input.description is not None:
@@ -417,12 +502,7 @@ class RoleModel(BaseModel):
     categories: list[enums.KindCategory] | None = None
     min: int = Field(default=0, ge=0)
     max: int | None = Field(default=None, ge=0)
-
-
-class ParameterModel(BaseModel):
-    key: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
-    type: enums.ParameterType
-    unit: str | None = None
+    parameters: list[ParameterModel] | None = None
 
 
 class CreateProtocolInputModel(BaseModel):
@@ -431,7 +511,6 @@ class CreateProtocolInputModel(BaseModel):
     document: list | None = None
     roles: list[RoleModel] | None = None
     parameters: list[ParameterModel] | None = None
-    participant_parameters: list[ParameterModel] | None = None
     action: str | None = None
 
 
@@ -451,16 +530,9 @@ class RoleInput:
     )
     min: int = 0
     max: int | None = None
-
-
-@kante.pydantic_input(
-    ParameterModel,
-    description="A parameter: its key, type and unit (a number is in this unit)",
-)
-class ParameterInput:
-    key: str
-    type: enums.ParameterType
-    unit: str | None = None
+    parameters: list[ParameterInput] | None = strawberry.field(
+        default=None, description="What each of its participants carries (a volume)"
+    )
 
 
 @prose_errors
@@ -477,7 +549,6 @@ class CreateProtocolInput:
     )
     roles: list[RoleInput] | None = None
     parameters: list[ParameterInput] | None = None
-    participant_parameters: list[ParameterInput] | None = None
     action: str | None = strawberry.field(
         default=None, description="The rekuest action that performs it, if an app does"
     )
@@ -492,10 +563,12 @@ def create_protocol(info: Info, input: CreateProtocolInput) -> types.Protocol:
             name=model.name,
             description=model.description,
             document=model.document,
-            roles=[r.model_dump(mode="json") for r in model.roles or []],
-            parameters=[p.model_dump(mode="json") for p in model.parameters or []],
-            participant_parameters=[
-                p.model_dump(mode="json") for p in model.participant_parameters or []
+            roles=[
+                r.model_dump(mode="json", exclude_none=True) for r in model.roles or []
+            ],
+            parameters=[
+                p.model_dump(mode="json", exclude_none=True)
+                for p in model.parameters or []
             ],
             action=model.action,
         ),
@@ -676,7 +749,6 @@ class UpdateProtocolInputModel(BaseModel):
     document: list | None = None
     roles: list[RoleModel] | None = None
     parameters: list[ParameterModel] | None = None
-    participant_parameters: list[ParameterModel] | None = None
     action: str | None = None
     change: str | None = None
 
@@ -693,7 +765,6 @@ class UpdateProtocolInput:
     document: strawberry.scalars.JSON | None = None
     roles: list[RoleInput] | None = None
     parameters: list[ParameterInput] | None = None
-    participant_parameters: list[ParameterInput] | None = None
     action: str | None = None
     change: str | None = strawberry.field(
         default=None, description="What changed, in a few words: kept with the version"
@@ -704,7 +775,11 @@ def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
     model = input.to_pydantic()
 
     def dumped(items: list | None) -> list[dict] | None:
-        return None if items is None else [i.model_dump(mode="json") for i in items]
+        return (
+            None
+            if items is None
+            else [i.model_dump(mode="json", exclude_none=True) for i in items]
+        )
 
     protocol = logic.update_protocol(
         info,
@@ -714,7 +789,6 @@ def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
         document=model.document,
         roles=dumped(model.roles),
         parameters=dumped(model.parameters),
-        participant_parameters=dumped(model.participant_parameters),
         action=model.action,
         change=model.change,
     )

@@ -2,7 +2,7 @@
 
 Nothing here is stored. A channel's fluorophore comes from an asserted DETECTS, else its
 name, else its spectrum against the fluorophores the sample's events put there. What it shows
-is where the bonds lead: from the fluorophore to the reagents bearing it, along what each
+is where the kinds' behaviours lead: from the fluorophore to the reagents bearing it, along what each
 binds, on to the next applied reagent bearing that, until a kind no applied reagent bears.
 A stored LABELS answers only where nothing derives one, and a disagreement is reported,
 never resolved.
@@ -75,8 +75,8 @@ class _Reach:
 
 
 @dataclasses.dataclass
-class Bonds:
-    """An organization's kind bonds, both ways."""
+class Behaviours:
+    """An organization's kind behaviours: bonds both ways, and each fluorophore's peaks."""
 
     binds: dict[int, set[int]] = dataclasses.field(
         default_factory=lambda: defaultdict(set)
@@ -87,26 +87,39 @@ class Bonds:
     borne_by: dict[int, set[int]] = dataclasses.field(
         default_factory=lambda: defaultdict(set)
     )
+    #: kind → its (excitation, emission) peaks, one pair per FLUORESCES.
+    peaks: dict[int, list[tuple[int | None, int]]] = dataclasses.field(
+        default_factory=lambda: defaultdict(list)
+    )
 
-    def add(self, subject: int, object_: int, verb: str) -> None:
-        if verb == "BINDS":
-            self.binds[subject].add(object_)
+    def add(
+        self,
+        kind: int,
+        type_: str,
+        target: int | None = None,
+        excitation: int | None = None,
+        emission: int | None = None,
+    ) -> None:
+        if type_ == "FLUORESCES":
+            self.peaks[kind].append((excitation, emission))  # type: ignore[arg-type]
+        elif type_ == "BINDS":
+            self.binds[kind].add(target)  # type: ignore[arg-type]
         else:
-            self.bears[subject].add(object_)
-            self.borne_by[object_].add(subject)
+            self.bears[kind].add(target)  # type: ignore[arg-type]
+            self.borne_by[target].add(kind)  # type: ignore[index]
 
     @classmethod
-    def of(cls, organization_id: int) -> "Bonds":
-        bonds = cls()
-        for row in models.KindBond.objects.filter(
-            subject__organization_id=organization_id
-        ).values_list("subject_id", "object_id", "verb"):
-            bonds.add(*row)
-        return bonds
+    def of(cls, organization_id: int) -> "Behaviours":
+        found = cls()
+        for row in models.KindBehaviour.objects.filter(
+            kind__organization_id=organization_id
+        ).values_list("kind_id", "type", "target_id", "excitation", "emission"):
+            found.add(*row)
+        return found
 
 
 def reaches(
-    glow: int, applied: dict[int, set[int]], sample: set[int], bonds: Bonds
+    glow: int, applied: dict[int, set[int]], sample: set[int], bonds: Behaviours
 ) -> list[_Reach]:
     """Where a fluorophore ends up. Directed: bearer -> what it binds -> the applied reagent bearing that -> ...
 
@@ -133,19 +146,24 @@ def reaches(
     return found
 
 
-def _fits(kind: models.EntityKind, spectrum: ChannelSpectrumModel | None) -> bool:
-    """Every recorded wavelength agrees with the fluorophore's peaks; at least one is recorded."""
+def _fits(
+    peaks: list[tuple[int | None, int]], spectrum: ChannelSpectrumModel | None
+) -> bool:
+    """Every recorded wavelength agrees with one of the fluorophore's fluorescences; at least one is recorded."""
     if spectrum is None:
         return False
-    checks = []
-    if spectrum.excitation is not None and kind.excitation_peak is not None:
-        checks.append(abs(spectrum.excitation - kind.excitation_peak) <= TOLERANCE)
-    if spectrum.emission is not None and kind.emission_peak is not None:
-        checks.append(abs(spectrum.emission - kind.emission_peak) <= TOLERANCE)
-    if spectrum.detection is not None and kind.emission_peak is not None:
-        band = spectrum.detection
-        checks.append(band.min <= kind.emission_peak <= band.max)
-    return bool(checks) and all(checks)
+    for excitation, emission in peaks:
+        checks = []
+        if spectrum.excitation is not None and excitation is not None:
+            checks.append(abs(spectrum.excitation - excitation) <= TOLERANCE)
+        if spectrum.emission is not None:
+            checks.append(abs(spectrum.emission - emission) <= TOLERANCE)
+        if spectrum.detection is not None:
+            band = spectrum.detection
+            checks.append(band.min <= emission <= band.max)
+        if checks and all(checks):
+            return True
+    return False
 
 
 def _named(kind: models.EntityKind, name: str | None) -> bool:
@@ -198,6 +216,7 @@ def _assign(
     channels: list[Channel],
     candidates: dict[int, models.EntityKind],
     known: list[models.EntityKind],
+    peaks: dict[int, list[tuple[int | None, int]]],
 ) -> None:
     """Name first (the sample's fluorophores, else any ``known`` one), then spectrum; a spectral match counts only one-to-one."""
     for channel in [c for c in channels if not c.fluorophores]:
@@ -209,7 +228,9 @@ def _assign(
     taken = {d.kind.pk for c in channels for d in c.fluorophores}
     undecided = [c for c in channels if not c.fluorophores]
     free = [k for pk, k in candidates.items() if pk not in taken]
-    fits = {id(c): [k for k in free if _fits(k, c.spectrum)] for c in undecided}
+    fits = {
+        id(c): [k for k in free if _fits(peaks[k.pk], c.spectrum)] for c in undecided
+    }
     for channel in undecided:
         mine = fits[id(channel)]
         if len(mine) == 1 and sum(mine[0] in fits[id(c)] for c in undecided) == 1:
@@ -250,7 +271,7 @@ def channel_labelling(info: Info, dataset_id: str) -> Labelling:
     sample = set(
         models.Entity.objects.filter(pk__in=context).values_list("kind_id", flat=True)
     )
-    bonds = Bonds.of(dataset.organization_id)
+    bonds = Behaviours.of(dataset.organization_id)
 
     asserted = models.ClassMention.objects.filter(
         anchor__in=[c.anchor for c in channels if c.anchor is not None],
@@ -266,13 +287,13 @@ def channel_labelling(info: Info, dataset_id: str) -> Labelling:
                 channel.fluorophores.append(Detected(mention.kind, ASSERTED))
     known = list(
         models.EntityKind.objects.filter(
-            organization_id=dataset.organization_id, emission_peak__isnull=False
+            organization_id=dataset.organization_id, pk__in=list(bonds.peaks)
         )
     )
     # The sample's fluorophores: the glowing kinds applied or in it, and what those bear.
     present = set(applied) | sample
     present |= {b for k in present for b in bonds.bears[k]}
-    _assign(channels, {k.pk: k for k in known if k.pk in present}, known)
+    _assign(channels, {k.pk: k for k in known if k.pk in present}, known, bonds.peaks)
 
     walks = {
         d.kind.pk: reaches(d.kind.pk, applied, sample, bonds)

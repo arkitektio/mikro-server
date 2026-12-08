@@ -4,7 +4,7 @@ import pytest
 from kante.context import HttpContext
 
 from core import models as core_models
-from entity.labelling import Bonds, reaches
+from entity.labelling import Behaviours, reaches
 from mikro_server.schema import schema
 from tests import seed
 
@@ -38,25 +38,39 @@ async def run(ctx: HttpContext, query: str, variables: dict) -> dict:
     return result.data
 
 
-async def kind(ctx: HttpContext, key: str, **facts: object) -> str:
+async def kind(
+    ctx: HttpContext,
+    key: str,
+    glows: tuple[str, str] | None = None,
+    binds: tuple[str, ...] = (),
+    bears: tuple[str, ...] = (),
+    **facts: object,
+) -> str:
+    behaviours = [{"binds": k} for k in binds] + [{"bears": k} for k in bears]
+    if glows:
+        behaviours.append(
+            {"fluoresces": {"excitation": glows[0], "emission": glows[1]}}
+        )
+    if behaviours:
+        facts["behaviours"] = behaviours
     data = await run(ctx, KIND, {"input": {"key": key, **facts}})
     return data["ensureEntityKind"]["id"]
 
 
 async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, dict]:
     """Slice 3, stained chicken anti-MAP2 then goat anti-chicken AF488, imaged in c0 (488/520) and c1 ('DAPI')."""
-    af488 = await kind(ctx, "AF488", excitationPeak="495 nm", emissionPeak="519 nm")
+    af488 = await kind(ctx, "AF488", glows=("495 nm", "519 nm"))
     dna = await kind(ctx, "DNA")
-    await kind(ctx, "DAPI", excitationPeak="358 nm", emissionPeak="461 nm", binds=[dna])
+    await kind(ctx, "DAPI", glows=("358 nm", "461 nm"), binds=(dna,))
     chicken_igg = await kind(ctx, "ChickenIgG")
     map2 = await kind(ctx, "MAP2")
-    await kind(ctx, "AntiMAP2", category="REAGENT", binds=[map2], bears=[chicken_igg])
+    await kind(ctx, "AntiMAP2", category="REAGENT", binds=(map2,), bears=(chicken_igg,))
     await kind(
         ctx,
         "GoatAntiChicken488",
         category="REAGENT",
-        binds=[chicken_igg],
-        bears=[af488],
+        binds=(chicken_igg,),
+        bears=(af488,),
     )
 
     async def entity(kind_key: str, name: str) -> str:
@@ -188,13 +202,13 @@ async def test_a_stored_label_the_stain_contradicts_is_reported(
             "input": {"verb": "DETECTS", "kind": secondary_kind, "source": source}
         },
     )
-    assert refused.errors and "no emission peak" in refused.errors[0].message
+    assert refused.errors and "does not fluoresce" in refused.errors[0].message
 
 
 async def test_a_shared_bond_does_not_leak_between_stains() -> None:
     """Goat anti-mouse 488 and goat anti-rabbit 568 both bear GoatIgG; 488 must not reach rabbit's target."""
     af488, af568, mouse, rabbit, goat, a, b, gam, gar, anti_a, anti_b = range(1, 12)
-    bonds = Bonds()
+    bonds = Behaviours()
     for subject, object_, verb in [
         (anti_a, a, "BINDS"),
         (anti_a, mouse, "BEARS"),
@@ -207,9 +221,89 @@ async def test_a_shared_bond_does_not_leak_between_stains() -> None:
         (gar, goat, "BEARS"),
         (gar, af568, "BEARS"),
     ]:
-        bonds.add(subject, object_, verb)
+        bonds.add(subject, verb, object_)
     applied = {k: {1} for k in (anti_a, anti_b, gam, gar)}
 
     found = reaches(af488, applied, set(), bonds)
 
     assert [(r.target, r.path) for r in found] == [(a, (af488, gam, anti_a))]
+
+
+async def test_a_kind_keeps_its_structure_and_database_entries(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    dapi = await kind(
+        ctx,
+        "DAPI",
+        smiles="C1=CC(=CC=C1C2=CC3=C(N2)C=C(C=C3)C(=N)N)C(=N)N",
+        identifiers=[{"source": "PUBCHEM", "accession": "2954"}],
+    )
+    await kind(
+        ctx, "DAPI", identifiers=[{"source": "FPBASE", "accession": "dye/dapi-default"}]
+    )
+    read = """
+    query F($i: KindIdentifierInput!) {
+      entityKinds(filters: { identifier: $i }) {
+        smiles
+        identifiers { source accession url }
+      }
+    }
+    """
+    found = (await run(ctx, read, {"i": {"source": "PUBCHEM", "accession": "2954"}}))[
+        "entityKinds"
+    ]
+    assert len(found) == 1 and found[0]["smiles"].startswith("C1=CC")
+    assert [i["source"] for i in found[0]["identifiers"]] == ["FPBASE", "PUBCHEM"], (
+        "ensuring adds entries"
+    )
+    assert found[0]["identifiers"][1]["url"].endswith("/compound/2954")
+
+    update = "mutation U($input: UpdateEntityKindInput!) { updateEntityKind(input: $input) { identifiers { source } } }"
+    kept = await run(
+        ctx,
+        update,
+        {
+            "input": {
+                "id": dapi,
+                "identifiers": [{"source": "PUBCHEM", "accession": "2954"}],
+            }
+        },
+    )
+    assert kept["updateEntityKind"]["identifiers"] == [{"source": "PUBCHEM"}], (
+        "updating replaces them"
+    )
+
+
+async def test_lookup_kinds_answers_through_the_schema(
+    authenticated_context: HttpContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The resolver, not the network: a candidate's peaks leave as lengths, its url is derived."""
+    from entity import enums, lookups
+
+    async def found(session: object, search: str, limit: int) -> list:
+        return [
+            lookups.Candidate(
+                enums.KindSource.FPBASE,
+                "mcherry",
+                "mCherry",
+                excitation_peak=587_000,
+                emission_peak=610_000,
+            )
+        ]
+
+    monkeypatch.setitem(lookups.SEARCHES, enums.KindSource.FPBASE, found)
+    query = """
+    query L { lookupKinds(database: FPBASE, search: "mcherry-test") {
+      accession label url emissionPeak
+    } }
+    """
+    data = await run(authenticated_context, query, {})
+    assert data["lookupKinds"] == [
+        {
+            "accession": "mcherry",
+            "label": "mCherry",
+            "url": "https://www.fpbase.org/protein/mcherry/",
+            "emissionPeak": "610 nm",
+        }
+    ]

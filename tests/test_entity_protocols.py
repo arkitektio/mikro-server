@@ -334,3 +334,90 @@ async def test_an_event_reads_the_protocol_version_it_followed(
         "number": 1,
         "parameters": [{"key": "volume"}],
     }
+
+
+async def errors(ctx: HttpContext, query: str, variables: dict) -> str:
+    result = await schema.execute(query, context_value=ctx, variable_values=variables)
+    assert result.errors, "expected a refusal"
+    return str(result.errors[0].message)
+
+
+KIND = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id } }"
+MOUSE = {
+    "key": "Mouse",
+    "attributes": [
+        {"key": "genotype", "type": "CHOICE", "choices": ["WT", "KO"]},
+        {"key": "dob", "type": "DATE"},
+    ],
+}
+
+
+async def test_attributes_and_role_parameters_follow_their_declarations(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    await run(ctx, KIND, {"input": MOUSE})
+    mouse = {"kindKey": "Mouse", "name": "M1", "attributes": {"genotype": "KO"}}
+    mouse_id = (await run(ctx, ENTITY, {"input": mouse}))["createEntity"]["id"]
+    bad = {**mouse, "attributes": {"genotype": "HET"}}
+    assert "one of" in await errors(ctx, ENTITY, {"input": bad})
+
+    protocol = {
+        "name": "Anesthesia",
+        "roles": [
+            {
+                "key": "subject",
+                "kinds": ["Mouse"],
+                "parameters": [{"key": "dose", "type": "FLOAT", "unit": "mg/kg"}],
+            }
+        ],
+    }
+    proto = (await run(ctx, PROTOCOL, {"input": protocol}))["createProtocol"]["id"]
+    event = {
+        "protocol": proto,
+        "start": "2026-12-01T09:00:00Z",
+        "participants": [
+            {"role": "subject", "entity": mouse_id, "parameters": {"dose": 80}}
+        ],
+    }
+    await run(ctx, EVENT, {"input": event})
+    # The dose is the subject's; the implicit reagent role declares none.
+    await run(ctx, KIND, {"input": {"key": "Ketamine", "category": "REAGENT"}})
+    lot = {"kindKey": "Ketamine", "name": "Lot 1"}
+    lot_id = (await run(ctx, ENTITY, {"input": lot}))["createEntity"]["id"]
+    reagent = {"role": "reagent", "entity": lot_id, "parameters": {"dose": 1}}
+    event["participants"].append(reagent)
+    assert "declares no parameter dose" in await errors(ctx, EVENT, {"input": event})
+
+
+async def test_a_blinded_attribute_is_left_out(
+    authenticated_context: HttpContext, bot_context: HttpContext
+) -> None:
+    owner = authenticated_context
+    await run(owner, KIND, {"input": MOUSE})
+    mouse = {
+        "kindKey": "Mouse",
+        "name": "M1",
+        "attributes": {"genotype": "KO", "dob": "2026-01-05"},
+    }
+    mouse_id = (await run(owner, ENTITY, {"input": mouse}))["createEntity"]["id"]
+    design = {
+        "name": "Study",
+        "entities": [mouse_id],
+        "blindAttributes": [{"kind": "Mouse", "attributes": ["genotype"]}],
+        "blind": ["2"],
+    }
+    await run(
+        owner,
+        "mutation D($input: DesignProjectInput!) { designProject(input: $input) { id } }",
+        {"input": design},
+    )
+    read = "query R($id: ID!) { entity(id: $id) { attributes withheldAttributes } }"
+    seen = (await run(bot_context, read, {"id": mouse_id}))["entity"]
+    assert seen == {
+        "attributes": {"dob": "2026-01-05"},
+        "withheldAttributes": ["genotype"],
+    }
+    assert (await run(owner, read, {"id": mouse_id}))["entity"]["attributes"][
+        "genotype"
+    ] == "KO"

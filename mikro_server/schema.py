@@ -324,7 +324,11 @@ class Query:
     )
     channel_labelling = field(
         resolver=entity_types.channel_labelling,
-        description="What each channel of a dataset shows, computed from its stains: its fluorophore (asserted, named or matched by spectrum) and the kinds the reagents carrying it bind. Nothing is stored; a contradicting LABELS is reported",
+        description="What each channel of a dataset shows, computed from its stains: its fluorophore (asserted, named or matched by spectrum) and where the reagents' bonds lead from it. Nothing is stored; a contradicting LABELS is reported",
+    )
+    lookup_kinds = field(
+        resolver=entity_types.lookup_kinds,
+        description="Search a public database (PubChem, UniProt, FPbase, Antibody Registry) for entries to name a kind by, with the facts they bring: structure, peaks, host and target. Nothing is stored",
     )
     atlases: list[atlas_types.Atlas] = field(
         description="List atlases: shared frames with their volumes and structure trees"

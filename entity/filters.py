@@ -18,6 +18,7 @@ from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.scoping import get_for_org
 from entity import enums, logic, models
+from entity.inputs import KindIdentifierInput
 
 
 @strawberry.input(description="Entities that underwent a protocol (any version of it)")
@@ -42,6 +43,12 @@ class PartOfInput:
 class InGroupInput:
     project: strawberry.ID
     group: str
+
+
+@strawberry.input(description="Entities holding this attribute value")
+class HasAttributeInput:
+    attribute: str
+    equals: strawberry.scalars.JSON
 
 
 @strawberry.input(description="The entities of a project")
@@ -79,10 +86,23 @@ class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}category__in": [c.value for c in value]})
 
     @kante.filter_field(
-        description="Only kinds that glow (have an emission peak): what a channel can detect"
+        description="Only kinds that fluoresce (or, false, that do not): what a channel can detect"
     )
     def fluorophore(self, info: Info, value: bool, prefix: str) -> Q:
-        return Q(**{f"{prefix}emission_peak__isnull": not value})
+        glowing = models.KindBehaviour.objects.filter(type="FLUORESCES")
+        q = Q(**{f"{prefix}pk__in": glowing.values("kind_id")})
+        return q if value else ~q
+
+    @kante.filter_field(
+        description="Only kinds naming this database entry (PubChem CID, UniProt accession, ...)"
+    )
+    def identifier(self, info: Info, value: KindIdentifierInput, prefix: str) -> Q:
+        return Q(
+            **{
+                f"{prefix}identifiers__source": value.source.value,
+                f"{prefix}identifiers__accession": value.accession.strip(),
+            }
+        )
 
 
 @kante.filter_type(models.Entity)
@@ -126,6 +146,26 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         if value.group not in members:
             raise ValueError(f"'{project.name}' has no group `{value.group}`")
         return Q(**{f"{prefix}pk__in": members[value.group]})
+
+    @kante.filter_field(
+        description="Only entities holding each of these attribute values"
+    )
+    def has(self, info: Info, value: list[HasAttributeInput], prefix: str) -> Q:
+        from entity import blinding
+
+        blind = blinding.view_of(info).attribute_keys
+        q = Q()
+        for condition in value:
+            if condition.attribute in blind:
+                raise ValueError(f"You are blind to `{condition.attribute}`")
+            q &= Q(
+                **{
+                    f"{prefix}attributes__contains": {
+                        condition.attribute: condition.equals
+                    }
+                }
+            )
+        return q
 
     @kante.filter_field(description="Only entities of this kind (its id)")
     def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:

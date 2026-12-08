@@ -57,6 +57,8 @@ and is hosted and announced in `mikro_server/contract.py` / `service.py`, with e
 The org's vocabulary: `key` (unique per org, one word), `label`, `description`. A table, not an enum:
 labs add kinds without a release. A kind may have no entities at all (MAP2, Nucleus): class mentions
 are enough for it. Flat, with no `is_a` between kinds. Hosted as `@mikro/entitykind`.
+`attributes` declares what its entities record (genotype, sex, date of birth), as protocol parameters do.
+Once a value is held, its key keeps its type, unit and choices; a dropped key's values stay, shown as undeclared.
 
 ### `Entity`
 
@@ -66,6 +68,8 @@ are enough for it. Flat, with no `is_a` between kinds. Hosted as `@mikro/entityk
 - `reference` / `reference_app`: get-or-create identity, copied from `CoordinateSystem.reference`
   (a URI is global per org, a plain key belongs to the calling app; the same two conditional unique
   constraints). Ingest scripts create through it so they can run again.
+- `attributes`: values of what its kind declares; `updateEntity` merges, a null removes one. Fixed facts only:
+  what changes (weight) is measured, what happens (a treatment) is an event. History by provenance.
 - Hosted as `@mikro/entity`.
 
 ## Mentions
@@ -144,10 +148,11 @@ its sources by ordinary derivation edges.
 
 ### `Protocol`
 
-- `name`, `description`, `roles` (list of `{key, direction: IN|OUT, kinds: [EntityKind key], categories, min, max}`;
+- `name`, `description`, `roles` (list of `{key, direction: IN|OUT, kinds: [EntityKind key], categories, min, max, parameters}`;
   `categories: [REAGENT]` admits any reagent; every protocol also takes an implicit optional `reagent`
   role, `roles` lists it as `implicit`, so the reagents used are always recordable),
-  `parameters` and `participant_parameters` (lists of `{key, type, unit}`, units as kanne quantities).
+  `parameters` (`{key, type, unit, choices}`; types FLOAT, INT, STRING, BOOL, CHOICE, DATE). A role's
+  `parameters` are what each of its participants carries.
 - `document` (optional): the written steps, a rich-text document (Plate nodes); its text is stored as
   `description`, so search and plain clients read that.
 - **Edited in place, versioned by provenance**: every `updateProtocol` save is a history row
@@ -163,8 +168,8 @@ its sources by ordinary derivation edges.
   (validated against the protocol), `note`. When an app performs it, `created_through` is its task.
   Immutable: a correction `supersedes`, a retraction is a superseding event with `retracts: true`.
   Reads see the head of each chain only.
-- `Participant`: `event` (CASCADE), `entity` (PROTECT), `role`, `parameters` (validated against
-  `participant_parameters`: the reagent's volume, the slice's thickness). `unique(event, entity, role)`.
+- `Participant`: `event` (CASCADE), `entity` (PROTECT), `role`, `parameters` (validated against its role's:
+  the reagent's volume, the slice's thickness). `unique(event, entity, role)`.
 - `recordProtocolEvent(outputs: [{kind, name, role, partOf}])` creates OUT entities in the same transaction.
 - Hosted as `@mikro/protocolevent`.
 
@@ -198,7 +203,7 @@ keeps its entities.
 
 "c1 shows MAP2" is computed, never stored. Each fact has one home:
 
-- **Bonds** between kinds (`KindBond`): a kind BINDS another by affinity (anti-MAP2 → MAP2, goat anti-mouse → MouseIgG, DAPI → DNA, streptavidin → biotin) or BEARS it covalently (a conjugate its dye, an antibody the IgG of the species it was raised in, a reporter line its fluorescent protein). Peaks: `excitation_peak`/`emission_peak`; a kind with an emission peak is a fluorophore.
+- **Behaviours** of kinds (`KindBehaviour`): a kind FLUORESCES (excitation, emission; several for a tandem dye), BINDS another by affinity (anti-MAP2 → MAP2, goat anti-mouse → MouseIgG, DAPI → DNA, streptavidin → biotin) or BEARS it covalently (a conjugate its dye, an antibody the IgG of the species it was raised in, a reporter line its fluorescent protein). The types are fixed in code, each with its rule in the walk; labs add rows, not types. What labelling never reads is an attribute.
 - **Staining event**: which reagents touched the sample.
 - **MEASURES**: which entity the data is about.
 - **Channel**: what it detected, as `OptikitState.channel` (excitation, emission, detection band) on its `{c: i}` anchor, or `ChannelLabel`.
@@ -210,9 +215,18 @@ keeps its entities.
 3. Channel → fluorophore: an asserted `DETECTS`; else the name (sample's fluorophores, then any in the org); else the spectrum, 25 nm tolerance, kept only if the pairing is one-to-one. Otherwise the candidates are listed for a `DETECTS`.
 4. Shows = where the walks from that fluorophore end.
 
-`LABELS` is the fallback where nothing derives. When the records derive something else, a conflict is reported, never resolved. `DETECTS` takes only a kind with an emission peak, so a conjugate cannot be "detected".
+`LABELS` is the fallback where nothing derives. When the records derive something else, a conflict is reported, never resolved. `DETECTS` takes only a kind that fluoresces, so a conjugate cannot be "detected".
 
 Bleed-through and unmixing are analysis apps writing derived datasets; no photophysics here. Not yet: lineage reach (a derived dataset reads nothing), MetaMorph/OME spectra.
+
+### Structure and database entries
+
+A kind may carry `smiles` (a small molecule's structure; clients derive formula and weight from it) and
+`identifiers`: entries in PubChem (CID), UniProt (accession), FPbase (protein slug, `dye/<slug>`) and the
+Antibody Registry (the number of `RRID:AB_…`). `lookupKinds(database, search)` searches those databases
+through the server and returns candidates with the facts they bring (structure, peaks, host, target,
+conjugate). It stores nothing and caches answers for a day. `entityKinds(filters: {identifier})` finds the
+kind already naming an entry.
 
 ## Queries
 
@@ -292,14 +306,16 @@ record scalars derived from the drawn path. Not built yet: the helpers above, an
 - **Layout** (`Project.layout`): slots `{key, label, kinds, categories, min, max, include?}`. An entity goes in the
   one slot admitting it (slots never overlap); `addToProject` refuses one no slot takes, or a full slot. `include`
   is an event rule: whom it picks joins without being added, worked out on every read (`projectEntityIds`).
-- **Event rule**: `{protocol, role?, where?: [{parameter, equals}], with?: {kind|entity}, after?, before?}` over
-  current events; `where` matches the event's or the participant's values, `with` another participant (a lot).
+- **Event rule**: `{protocol?, role?, where?: [{parameter, equals}], has?: [{attribute, equals}], with?: {kind|entity}, after?, before?}`
+  over current events; `where` matches the event's or the participant's values, `with` another participant (a lot),
+  `has` the entity's attributes. Without a protocol, `has` alone picks (genotype = KO).
 - **Groups** (`Project.groups`): `{key, label, rule, slot?}`. A slot's members fall in a group when a matching event
   involved them or what they are part of; `allocation` flags UNASSIGNED and CONFLICT. Nothing is stored.
 - **Blinding** (`ProjectBlinding`, by lok sub, owner only, every lifting recorded). A blind user sees members and
   their parts by code (`S-07`, `S-07.1`; shuffled once, `Project.codes`) unless `codeNames` is off, and no groups.
   `blindTo` names what else they miss, per protocol: USED (default) shows its events without parameters and
-  without reagent participants (or other listed `roles`); ALL hides its events. Data and measurements stay visible.
+  without reagent participants (or other listed `roles`); ALL hides its events. `blindAttributes` `{kind, attributes}`
+  leaves those attributes out of members and their parts. Data and measurements stay visible.
 - `designProject` makes or changes all of it in one transaction; `previewProjectDesign` runs it and rolls back.
   Only the owner changes layout and groups; a design names existing kinds only; a blind user can neither
   redesign the project nor write a rule on a protocol its groups are decided by. Not blinded: ordering by name.

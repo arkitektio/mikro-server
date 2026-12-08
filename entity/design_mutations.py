@@ -21,13 +21,22 @@ class RuleConditionInput:
     equals: strawberry.scalars.JSON
 
 
+@strawberry.input(description="An attribute the picked entities hold: this value")
+class AttributeConditionInput:
+    attribute: str
+    equals: strawberry.scalars.JSON
+
+
 @strawberry.input(
-    description="Which events: of a protocol, in a role, with values, alongside a kind or an entity, in a time window"
+    description="Whom: who took part in a protocol's events (in a role, with values, alongside a kind or an entity, in a time window), and who holds `has`; a protocol, `has`, or both"
 )
 class EventRuleInput:
-    protocol: strawberry.ID
+    protocol: strawberry.ID | None = None
     role: str | None = None
     where: list[RuleConditionInput] | None = None
+    has: list[AttributeConditionInput] | None = strawberry.field(
+        default=None, description="Attributes they hold: genotype = KO"
+    )
     with_kind: str | None = strawberry.field(
         default=None, description="Another participant is of this kind (a reagent's)"
     )
@@ -73,6 +82,14 @@ class BlindToInput:
 
 
 @strawberry.input(
+    description="Attributes of a kind blinded users are kept from, on the members and their parts"
+)
+class BlindAttributesInput:
+    kind: str = strawberry.field(description="The kind's key")
+    attributes: list[str]
+
+
+@strawberry.input(
     description="A project's design: unset fields keep what it has; `id` unset makes a new project"
 )
 class DesignProjectInput:
@@ -83,6 +100,9 @@ class DesignProjectInput:
     groups: list[ProjectGroupInput] | None = None
     blind_to: list[BlindToInput] | None = strawberry.field(
         default=None, description="What blinded users are kept from"
+    )
+    blind_attributes: list[BlindAttributesInput] | None = strawberry.field(
+        default=None, description="Attributes blinded users are kept from"
     )
     code_names: bool | None = strawberry.field(
         default=None, description="Whether blinded users see members by code"
@@ -96,7 +116,9 @@ class DesignProjectInput:
 
 
 def _rule(rule: EventRuleInput) -> dict:
-    out: dict = {"protocol": str(rule.protocol)}
+    out: dict = {"protocol": str(rule.protocol)} if rule.protocol else {}
+    if rule.has:
+        out["has"] = [{"attribute": c.attribute, "equals": c.equals} for c in rule.has]
     if rule.role:
         out["role"] = rule.role
     if rule.where:
@@ -155,7 +177,13 @@ def _design(info: Info, input: DesignProjectInput) -> models.Project:
         project = get_for_org(models.Project, info, pk=input.id)
         redesigns = any(
             v is not None
-            for v in (input.layout, input.groups, input.blind_to, input.code_names)
+            for v in (
+                input.layout,
+                input.groups,
+                input.blind_to,
+                input.blind_attributes,
+                input.code_names,
+            )
         )
         if redesigns and not blinding.is_owner(info, project):
             raise ValueError(
@@ -188,6 +216,12 @@ def _design(info: Info, input: DesignProjectInput) -> models.Project:
             for b in input.blind_to
         ]
         design.check_blind_to(info, project.blind_to)
+    if input.blind_attributes is not None:
+        project.blind_attributes = [
+            {"kind": b.kind, "attributes": list(dict.fromkeys(b.attributes))}
+            for b in input.blind_attributes
+        ]
+        design.check_blind_attributes(info, project.blind_attributes)
     if input.code_names is not None:
         project.code_names = input.code_names
     project.layout, project.groups = layout, groups

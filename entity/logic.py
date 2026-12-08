@@ -29,6 +29,8 @@ _PARAMETER_TYPES = {
     "INT": (int,),
     "STRING": (str,),
     "BOOL": (bool,),
+    "CHOICE": (str,),
+    "DATE": (str,),
 }
 
 
@@ -53,24 +55,29 @@ def _categorized(kind: models.EntityKind, category: str | None) -> models.Entity
 
 #: Peaks outside this window (pm) are a typo or the wrong unit, not a fluorophore.
 PEAK_WINDOW = (200_000, 1_500_000)
-BOND_VERBS = {"binds": "BINDS", "bears": "BEARS"}
+FLUORESCES = enums.BehaviourTypeChoices.FLUORESCES.value
 
 
 def set_reagent_facts(
     info: Info, kind: models.EntityKind, facts: dict, *, fill_only: bool
 ) -> models.EntityKind:
-    """Set what a kind binds, what it bears and its peaks. ``facts`` holds only what was given; ``None`` clears.
+    """Set a kind's behaviours, structure and database entries. ``facts`` holds only what was given; ``None`` clears.
 
-    ``fill_only`` (ensuring a kind): bonds are added, an unset peak is set, a different one refused.
-    Otherwise a given bond list replaces the old one.
+    ``fill_only`` (ensuring a kind): behaviours and entries are added, an unset value is set, a different one refused.
+    Otherwise a given list replaces the old one.
     """
     changed = []
     for name, value in facts.items():
-        if name in BOND_VERBS:
-            _set_bonds(info, kind, BOND_VERBS[name], value or [], add=fill_only)
+        if name == "behaviours":
+            _set_behaviours(info, kind, value or [], add=fill_only)
             continue
-        if value is not None and not PEAK_WINDOW[0] <= value <= PEAK_WINDOW[1]:
-            raise ValueError(f"A {name.replace('_', ' ')} lies between 200 and 1500 nm")
+        if name == "identifiers":
+            _set_identifiers(kind, value or [], add=fill_only)
+            continue
+        if name == "smiles" and value is not None:
+            value = value.strip()
+            if not value or any(c.isspace() for c in value):
+                raise ValueError("A SMILES is one word without spaces, e.g. 'CCO'")
         current = getattr(kind, name)
         if current == value:
             continue
@@ -85,19 +92,71 @@ def set_reagent_facts(
     return kind
 
 
-def _set_bonds(
-    info: Info, kind: models.EntityKind, verb: str, ids: list, *, add: bool
-) -> None:
-    others = [get_for_org(models.EntityKind, info, pk=pk) for pk in ids]
-    if any(other.pk == kind.pk for other in others):
-        raise ValueError(f"{kind.key} cannot {verb.lower().rstrip('s')} itself")
+def _set_identifiers(kind: models.EntityKind, entries: list, *, add: bool) -> None:
+    wanted = {(e.source.value, e.accession.strip()) for e in entries}
+    if any(not accession for _, accession in wanted):
+        raise ValueError("An identifier needs its accession, e.g. PubChem CID '2954'")
     if not add:
-        models.KindBond.objects.filter(subject=kind, verb=verb).exclude(
-            object__in=others
-        ).delete()
-    models.KindBond.objects.bulk_create(
-        [models.KindBond(subject=kind, object=other, verb=verb) for other in others],
+        for row in models.KindIdentifier.objects.filter(kind=kind):
+            if (row.source, row.accession) not in wanted:
+                row.delete()
+    models.KindIdentifier.objects.bulk_create(
+        [models.KindIdentifier(kind=kind, source=s, accession=a) for s, a in wanted],
         ignore_conflicts=True,
+    )
+
+
+def fluoresces(kind: models.EntityKind) -> bool:
+    return kind.behaviours.filter(type=FLUORESCES).exists()  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
+    """A behaviour as `(type, target id, excitation, emission)`, checked."""
+    type_ = spec["type"]
+    if type_ == FLUORESCES:
+        for name in ("excitation", "emission"):
+            value = spec.get(name)
+            if value is not None and not PEAK_WINDOW[0] <= value <= PEAK_WINDOW[1]:
+                raise ValueError(f"An {name} peak lies between 200 and 1500 nm")
+        if spec.get("emission") is None:
+            raise ValueError(f"{kind.key} fluoresces: give at least its emission peak")
+        return (type_, None, spec.get("excitation"), spec["emission"])
+    target = get_for_org(models.EntityKind, info, pk=spec["target"])
+    if target.pk == kind.pk:
+        raise ValueError(f"{kind.key} cannot {type_.lower().rstrip('s')} itself")
+    return (type_, target.pk, None, None)
+
+
+def _set_behaviours(
+    info: Info, kind: models.EntityKind, specs: list[dict], *, add: bool
+) -> None:
+    """Add these behaviours, or (not ``add``) make them all it does. A fluorophore something relies on keeps fluorescing."""
+    wanted = {_behaviour_key(info, kind, spec) for spec in specs}
+    rows = models.KindBehaviour.objects.filter(kind=kind)
+    have = {(r.type, r.target_id, r.excitation, r.emission): r for r in rows}
+    glows = {key for key in have if key[0] == FLUORESCES}
+    if add and glows and any(k[0] == FLUORESCES and k not in glows for k in wanted):
+        # Two sources disagreeing on its peaks: one is wrong, not a second fluorescence.
+        raise ValueError(
+            f"{kind.key} already fluoresces at other peaks; change them with `updateEntityKind`"
+        )
+    if not add:
+        stale = [r.pk for key, r in have.items() if key not in wanted]
+        if stale and not any(key[0] == FLUORESCES for key in wanted):
+            relied = models.ClassMention.objects.filter(kind=kind, verb="DETECTS")
+            borne = models.KindBehaviour.objects.filter(target=kind, type="BEARS")
+            if fluoresces(kind) and (relied.exists() or borne.exists()):
+                raise ValueError(
+                    f"Channels or reagents rely on {kind.key} as a fluorophore; it keeps fluorescing"
+                )
+        models.KindBehaviour.objects.filter(pk__in=stale).delete()
+    models.KindBehaviour.objects.bulk_create(
+        [
+            models.KindBehaviour(
+                kind=kind, type=t, target_id=target, excitation=ex, emission=em
+            )
+            for t, target, ex, em in wanted - set(have)
+        ]
     )
 
 
@@ -168,9 +227,13 @@ def create_entity(
     frame: str | None = None,
     reference: str | None = None,
     description: str | None = None,
+    attributes: dict | None = None,
 ) -> models.Entity:
-    """A new entity, or the one already holding ``reference`` (whose kind must agree)."""
+    """A new entity, or the one already holding ``reference`` (whose kind must agree; given attributes fill, never overwrite)."""
     ctx = CreationContext.from_info(info)
+    values = checked_values(
+        attributes or {}, kind.attributes, f"The kind {kind.key}", noun="attribute"
+    )
     parent = get_for_org(models.Entity, info, pk=part_of) if part_of else None
     space = get_for_org(core_models.CoordinateSystem, info, pk=frame) if frame else None
     fields = dict(
@@ -180,6 +243,7 @@ def create_entity(
         description=description,
         part_of=parent,
         frame=space,
+        attributes=values,
         creator=ctx.user,
     )
     if reference is None:
@@ -202,7 +266,63 @@ def create_entity(
         raise ValueError(
             f"Entity {existing.pk} holds the reference {reference!r} as a {existing.kind.key}, not a {kind.key}"
         )
+    clash = sorted(k for k, v in values.items() if existing.attributes.get(k, v) != v)
+    if clash:
+        raise ValueError(
+            f"'{existing.name}' already has another {', '.join(clash)}; change it with `updateEntity`"
+        )
+    missing = {k: v for k, v in values.items() if k not in existing.attributes}
+    if missing:
+        existing.attributes = {**existing.attributes, **missing}
+        existing.save(update_fields=["attributes"])
     return existing
+
+
+def set_attributes(entity: models.Entity, given: dict) -> None:
+    """Merge the given values in; null removes one, even one its kind no longer declares."""
+    kind = entity.kind
+    values = checked_values(
+        {k: v for k, v in given.items() if v is not None},
+        kind.attributes,
+        f"The kind {kind.key}",
+        noun="attribute",
+    )
+    merged = {**entity.attributes, **values}
+    entity.attributes = {k: v for k, v in merged.items() if given.get(k, v) is not None}
+
+
+def set_kind_attributes(
+    kind: models.EntityKind, declared: list[dict], *, fill_only: bool
+) -> None:
+    """Declare what a kind's entities record. A held value keeps its key's type, unit and choice; a dropped key's values stay."""
+    check_fields(declared, "attribute")
+    if declared == kind.attributes:
+        return
+    if fill_only and kind.attributes:
+        raise ValueError(
+            f"The kind {kind.key} already declares other attributes; change them with `updateEntityKind`"
+        )
+    new = {spec["key"]: spec for spec in declared}
+    for old in kind.attributes:
+        key = old["key"]
+        held = models.Entity.objects.filter(kind=kind, attributes__has_key=key)
+        if key not in new or not held.exists():
+            continue
+        for field in ("type", "unit"):
+            if new[key].get(field) != old.get(field):
+                raise ValueError(
+                    f"Entities of {kind.key} hold `{key}` as a {old['type']}{' in ' + old['unit'] if old.get('unit') else ''}; its {field} stays"
+                )
+        dropped = set(old.get("choices") or []) - set(new[key].get("choices") or [])
+        in_use = sorted(
+            c for c in dropped if held.filter(attributes__contains={key: c}).exists()
+        )
+        if in_use:
+            raise ValueError(
+                f"Entities of {kind.key} hold `{key}` = {', '.join(in_use)}; keep those choices"
+            )
+    kind.attributes = declared
+    kind.save(update_fields=["attributes"])
 
 
 # --- the part_of tree -----------------------------------------------------------------------
@@ -249,23 +369,58 @@ def current_events(
     return queryset.filter(superseded_by__isnull=True, retracts=False)
 
 
-def _check_values(values: dict, declared: list[dict], what: str) -> None:
+def check_fields(declared: list[dict], what: str) -> None:
+    """Keys once each; a CHOICE with its choices, nothing else with any."""
+    keys = [spec["key"] for spec in declared]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"Each {what} key is declared once: {keys}")
+    for spec in declared:
+        choices = spec.get("choices") or []
+        if spec["type"] == "CHOICE":
+            if not choices or len(choices) != len(set(choices)) or not all(choices):
+                raise ValueError(
+                    f"The {what} `{spec['key']}` is a CHOICE: give its distinct `choices`"
+                )
+        elif choices:
+            raise ValueError(
+                f"Only a CHOICE takes `choices`; the {what} `{spec['key']}` is a {spec['type']}"
+            )
+
+
+def checked_values(
+    values: dict, declared: list[dict], what: str, noun: str = "parameter"
+) -> dict:
+    """The values as stored: each declared and of its type; a DATE as `YYYY-MM-DD`."""
     by_key = {spec["key"]: spec for spec in declared}
     unknown = sorted(set(values) - set(by_key))
     if unknown:
         raise ValueError(
-            f"{what} declares no parameter {', '.join(unknown)}; it takes {sorted(by_key) or 'none'}"
+            f"{what} declares no {noun} {', '.join(unknown)}; it takes {sorted(by_key) or 'none'}"
         )
+    out = {}
     for key, value in values.items():
-        expected = _PARAMETER_TYPES[by_key[key]["type"]]
+        spec = by_key[key]
+        type_ = spec["type"]
+        expected = _PARAMETER_TYPES[type_]
         if isinstance(value, bool) and bool not in expected:
-            raise ValueError(
-                f"{what}: `{key}` is a {by_key[key]['type']}, not a boolean"
-            )
+            raise ValueError(f"{what}: `{key}` is a {type_}, not a boolean")
         if not isinstance(value, expected):
             raise ValueError(
-                f"{what}: `{key}` is a {by_key[key]['type']}{' in ' + by_key[key]['unit'] if by_key[key].get('unit') else ''}, not {value!r}"
+                f"{what}: `{key}` is a {type_}{' in ' + spec['unit'] if spec.get('unit') else ''}, not {value!r}"
             )
+        if type_ == "CHOICE" and value not in (spec.get("choices") or []):
+            raise ValueError(
+                f"{what}: `{key}` is one of {spec.get('choices')}, not {value!r}"
+            )
+        if type_ == "DATE":
+            try:
+                value = datetime.date.fromisoformat(value).isoformat()
+            except ValueError:
+                raise ValueError(
+                    f"{what}: `{key}` is a date (2026-12-08), not {value!r}"
+                ) from None
+        out[key] = value
+    return out
 
 
 #: The largest written procedure, as JSON.
@@ -322,27 +477,28 @@ def version_number(row: object) -> int:
     ).count()
 
 
-def _check_declarations(
-    info: Info,
-    roles: list[dict],
-    parameters: list[dict],
-    participant_parameters: list[dict],
-) -> None:
-    for declared, what in (
-        (roles, "role"),
-        (parameters, "parameter"),
-        (participant_parameters, "participant parameter"),
-    ):
-        keys = [spec["key"] for spec in declared]
-        if len(keys) != len(set(keys)):
-            raise ValueError(f"Each {what} key is declared once: {keys}")
+def _check_declarations(info: Info, roles: list[dict], parameters: list[dict]) -> None:
+    keys = [role["key"] for role in roles]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"Each role key is declared once: {keys}")
+    check_fields(parameters, "parameter")
     for role in roles:
+        check_fields(role.get("parameters") or [], f"role `{role['key']}` parameter")
         for key in role.get("kinds") or []:
             ensure_kind(info, key)
         if role.get("max") is not None and role["max"] < (role.get("min") or 0):
             raise ValueError(
                 f"Role `{role['key']}` takes at most {role['max']} but at least {role['min']}"
             )
+
+
+def _comparable(value: object) -> object:
+    """Declarations without unset fields: a save that only drops a null or an empty list changes nothing."""
+    if isinstance(value, list):
+        return [_comparable(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _comparable(v) for k, v in value.items() if v not in (None, [])}
+    return value
 
 
 def update_protocol(
@@ -354,7 +510,6 @@ def update_protocol(
     document: list | None = None,
     roles: list[dict] | None = None,
     parameters: list[dict] | None = None,
-    participant_parameters: list[dict] | None = None,
     action: str | None = None,
     change: str | None = None,
 ) -> models.Protocol:
@@ -366,10 +521,9 @@ def update_protocol(
         "document",
         "roles",
         "parameters",
-        "participant_parameters",
         "action",
     )
-    before = [getattr(protocol, field) for field in tracked]
+    before = [_comparable(getattr(protocol, field)) for field in tracked]
     if name is not None:
         protocol.name = name
     if description is not None or document is not None:
@@ -378,16 +532,14 @@ def update_protocol(
         protocol.roles = roles
     if parameters is not None:
         protocol.parameters = parameters
-    if participant_parameters is not None:
-        protocol.participant_parameters = participant_parameters
     if action is not None:
         protocol.action = action or None
-    _check_declarations(
-        info, protocol.roles, protocol.parameters, protocol.participant_parameters
-    )
+    _check_declarations(info, protocol.roles, protocol.parameters)
     if change is not None and len(change) > 100:
         raise ValueError("Say what changed in at most 100 characters")
-    if change is None and before == [getattr(protocol, field) for field in tracked]:
+    if change is None and before == [
+        _comparable(getattr(protocol, f)) for f in tracked
+    ]:
         return protocol  # nothing changed: no new version
     protocol._change_reason = change  # pyright: ignore[reportAttributeAccessIssue]
     protocol.save()
@@ -400,13 +552,12 @@ def create_protocol(
     name: str,
     roles: list[dict],
     parameters: list[dict],
-    participant_parameters: list[dict],
     description: str | None = None,
     document: list | None = None,
     action: str | None = None,
 ) -> models.Protocol:
     description, document = described(description, document)
-    _check_declarations(info, roles, parameters, participant_parameters)
+    _check_declarations(info, roles, parameters)
     ctx = CreationContext.from_info(info)
     return models.Protocol.objects.create(
         organization=ctx.organization,
@@ -415,7 +566,6 @@ def create_protocol(
         document=document,
         roles=roles,
         parameters=parameters,
-        participant_parameters=participant_parameters,
         action=action,
         creator=ctx.user,
     )
@@ -474,10 +624,13 @@ def record_event(
                 "A retraction records nothing itself: no participants, no parameters"
             )
     else:
-        _check_values(parameters, pinned.parameters, f"Protocol '{proto.name}'")
+        parameters = checked_values(
+            parameters, pinned.parameters, f"Protocol '{proto.name}'"
+        )
 
     roles = roles_of(pinned.roles)
     counts: dict[str, int] = {key: 0 for key in roles}
+    values: list[dict] = []
     for spec in participants:
         role = roles.get(spec.role)
         if role is None:
@@ -492,8 +645,10 @@ def record_event(
             raise ValueError(
                 f"Only an OUT role brings out a new entity; `{spec.role}` is IN"
             )
-        _check_values(
-            spec.parameters, pinned.participant_parameters, f"Role `{spec.role}`"
+        values.append(
+            checked_values(
+                spec.parameters, role.get("parameters") or [], f"Role `{spec.role}`"
+            )
         )
         counts[spec.role] += 1
     if not retracts:
@@ -517,7 +672,7 @@ def record_event(
             retracts=retracts,
             creator=ctx.user,
         )
-        for spec in participants:
+        for spec, own in zip(participants, values, strict=True):
             role = roles[spec.role]
             if spec.entity is not None:
                 entity = get_for_org(models.Entity, info, pk=spec.entity)
@@ -551,7 +706,7 @@ def record_event(
                 event=event,
                 entity=entity,
                 role=spec.role,
-                parameters=spec.parameters,
+                parameters=own,
             )
     return event
 
@@ -807,9 +962,9 @@ def create_class_mention(
         raise ValueError(
             "That anchor records no segmentation: give it a Segmentation spoke first"
         )
-    if verb == "DETECTS" and kind.emission_peak is None:
+    if verb == "DETECTS" and not fluoresces(kind):
         raise ValueError(
-            f"{kind.key} has no emission peak: a channel detects a fluorophore (AF488, DAPI), not the reagent carrying it"
+            f"{kind.key} does not fluoresce: a channel detects a fluorophore (AF488, DAPI), not the reagent carrying it"
         )
     if verb == "CLASSIFIES":
         marked = (
@@ -1057,7 +1212,9 @@ def record_measurement(
             if same and old is not None and old.protocol_version is not None
             else current_version(recipe)
         )
-        _check_values(parameters, version.parameters, f"Protocol '{recipe.name}'")
+        parameters = checked_values(
+            parameters, version.parameters, f"Protocol '{recipe.name}'"
+        )
     elif parameters:
         raise ValueError("Parameters are checked against a `protocol`; name one")
 

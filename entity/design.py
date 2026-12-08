@@ -27,11 +27,22 @@ KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 
 
 def check_rule(info: Info, rule: dict, what: str) -> None:
-    """Refuse a rule naming a protocol, role, parameter, kind or entity that does not exist."""
+    """Refuse a rule naming a protocol, role, parameter, attribute, kind or entity that does not exist."""
     from entity import blinding
 
+    view = blinding.view_of(info)
+    _check_has(info, rule.get("has") or [], what, view.attribute_keys)
+    if not rule.get("protocol"):
+        if not rule.get("has"):
+            raise ValueError(f"{what}: a rule names a protocol, attributes, or both")
+        events = ("role", "where", "with", "after", "before")
+        if any(rule.get(name) for name in events):
+            raise ValueError(
+                f"{what}: a role, values, partners and times are of a protocol's events; name the protocol"
+            )
+        return
     protocol = get_for_org(models.Protocol, info, pk=rule["protocol"])
-    if str(protocol.pk) in blinding.view_of(info).protocols:
+    if str(protocol.pk) in view.protocols:
         raise ValueError(
             f"{what}: you are blind to the groups '{protocol.name}' decides"
         )
@@ -40,9 +51,13 @@ def check_rule(info: Info, rule: dict, what: str) -> None:
         raise ValueError(
             f"{what}: '{protocol.name}' has no role `{rule['role']}`; it has {sorted(roles)}"
         )
+    picked = [roles[rule["role"]]] if rule.get("role") else roles.values()
     declared = {
         spec["key"]: spec.get("type")
-        for spec in [*protocol.parameters, *protocol.participant_parameters]
+        for spec in [
+            *protocol.parameters,
+            *(p for role in picked for p in role.get("parameters") or []),
+        ]
     }
     for condition in rule.get("where") or []:
         if condition["parameter"] not in declared:
@@ -62,6 +77,31 @@ def check_rule(info: Info, rule: dict, what: str) -> None:
         get_for_org(models.Entity, info, pk=with_["entity"])
 
 
+def _check_has(
+    info: Info, conditions: list[dict], what: str, blind: frozenset[str]
+) -> None:
+    """Each attribute some kind declares, not one the user is blind to; its value typed as stored."""
+    for condition in conditions:
+        key = condition["attribute"]
+        if key in blind:
+            raise ValueError(f"{what}: you are blind to `{key}`")
+        spec = next(
+            (
+                a
+                for kind in models.EntityKind.objects.filter(
+                    organization_id=info.context.request.organization.id,
+                    attributes__contains=[{"key": key}],
+                ).only("attributes")
+                for a in kind.attributes
+                if a["key"] == key
+            ),
+            None,
+        )
+        if spec is None:
+            raise ValueError(f"{what}: no kind declares the attribute `{key}`")
+        condition["equals"] = _typed(condition["equals"], spec["type"], what)
+
+
 def _typed(value: object, type_: str | None, what: str) -> object:
     """A rule's value as events store it, so `"2"` finds the 2 a FLOAT parameter holds."""
     if not isinstance(value, str):
@@ -74,6 +114,8 @@ def _typed(value: object, type_: str | None, what: str) -> object:
                 return float(value)
             case "BOOL":
                 return {"true": True, "false": False}[value.strip().lower()]
+            case "DATE":
+                return datetime.date.fromisoformat(value).isoformat()
     except (ValueError, KeyError):
         raise ValueError(
             f"{what}: `{value}` is not a {(type_ or 'value').lower()}"
@@ -88,7 +130,16 @@ def _when(value: object) -> datetime.datetime | None:
 
 
 def matching(organization: int, rule: dict) -> set[int]:
-    """The entities that took part in a current event the rule describes (not their parts)."""
+    """The entities a rule picks (not their parts): those in a current event it describes, holding its `has`."""
+    holding = Q()
+    for condition in rule.get("has") or []:
+        holding &= Q(attributes__contains={condition["attribute"]: condition["equals"]})
+    if not rule.get("protocol"):
+        return set(
+            models.Entity.objects.filter(
+                holding, organization_id=organization
+            ).values_list("pk", flat=True)
+        )
     events: QuerySet = current_events(
         models.ProtocolEvent.objects.filter(
             organization_id=organization, protocol_id=rule["protocol"]
@@ -116,6 +167,10 @@ def matching(organization: int, rule: dict) -> set[int]:
         ).exclude(pk__in=partners.values("pk"))
     if rule.get("role"):
         participations = participations.filter(role=rule["role"])
+    if rule.get("has"):
+        participations = participations.filter(
+            entity__in=models.Entity.objects.filter(holding)
+        )
     return set(participations.values_list("entity_id", flat=True))
 
 
@@ -275,6 +330,22 @@ def check_members_fit(project: models.Project, layout: list[dict]) -> None:
 
 
 # --- blinding --------------------------------------------------------------------------------
+
+
+def check_blind_attributes(info: Info, specs: list[dict]) -> None:
+    """Each kind once, and only attributes it declares."""
+    seen: set[str] = set()
+    for spec in specs:
+        kind = _kind(info, spec["kind"])
+        if kind.key in seen:
+            raise ValueError(f"The kind {kind.key} is blinded once")
+        seen.add(kind.key)
+        declared = {a["key"] for a in kind.attributes}
+        unknown = sorted(set(spec["attributes"]) - declared)
+        if unknown or not spec["attributes"]:
+            raise ValueError(
+                f"{kind.key} declares no attribute {', '.join(unknown) or '(none named)'}; it has {sorted(declared)}"
+            )
 
 
 def check_blind_to(info: Info, specs: list[dict]) -> None:

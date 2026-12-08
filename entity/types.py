@@ -1,3 +1,4 @@
+import dataclasses
 import datetime
 from typing import cast
 
@@ -12,14 +13,77 @@ from core import types as core_types
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Client, Task, User
 from core.types.lineage import MeasuredNode
-from entity import blinding, design, enums, filters, labelling, logic, models, order
+from entity import (
+    blinding,
+    design,
+    enums,
+    filters,
+    labelling,
+    logic,
+    lookups,
+    models,
+    order,
+)
 from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
 
 
+@strawberry.type(description="A kind's entry in a public database")
+class KindIdentifier:
+    source: enums.KindSource
+    accession: str = strawberry.field(
+        description="The entry: a PubChem CID, a UniProt accession, an FPbase slug, an RRID number"
+    )
+
+    @strawberry.field(description="The entry's page")
+    def url(self) -> str:
+        return lookups.url_of(self.source, self.accession)
+
+
+@strawberry.type(
+    description="A declared value: a protocol's or role's parameter, a kind's attribute"
+)
+class Parameter:
+    key: str
+    type: enums.ParameterType
+    unit: str | None
+    choices: list[str] | None = strawberry.field(
+        description="A CHOICE's choices", default=None
+    )
+
+
+def _parameters(specs: list[dict]) -> list[Parameter]:
+    return [
+        Parameter(
+            key=s["key"],
+            type=enums.ParameterType(s["type"]),
+            unit=s.get("unit"),
+            choices=s.get("choices"),
+        )
+        for s in specs
+    ]
+
+
 def _bonded(kind: object, verb: str) -> list:
-    bonds = models.KindBond.objects.filter(subject=kind, verb=verb)
-    return [b.object for b in bonds.select_related("object").order_by("object__key")]
+    rows = models.KindBehaviour.objects.filter(kind=kind, type=verb)
+    return [b.target for b in rows.select_related("target").order_by("target__key")]
+
+
+@strawberry.type(
+    description="One thing a kind does: FLUORESCES (its peaks), BINDS or BEARS a `target` kind"
+)
+class KindBehaviour:
+    id: strawberry.ID
+    type: enums.BehaviourType
+    target: "EntityKind | None" = strawberry.field(
+        description="BINDS, BEARS: the kind it binds or bears"
+    )
+    excitation: kanne_scalars.Length | None = strawberry.field(
+        description="FLUORESCES: its excitation peak"
+    )
+    emission: kanne_scalars.Length | None = strawberry.field(
+        description="FLUORESCES: its emission peak"
+    )
 
 
 @kante.django_type(
@@ -43,23 +107,56 @@ class EntityKind(OrgScoped):
     )
 
     @kante.django_field(
-        description="What it binds by affinity: an antigen, a species' IgG, DNA"
+        description="What it does: fluoresces, binds a kind, bears a kind. Channel labelling walks these"
+    )
+    def behaviours(self, info: Info) -> list[KindBehaviour]:
+        rows = models.KindBehaviour.objects.filter(kind=self).select_related("target")
+        return [
+            KindBehaviour(
+                id=strawberry.ID(str(r.pk)),
+                type=enums.BehaviourType(r.type),
+                target=cast("EntityKind | None", r.target),
+                excitation=r.excitation,
+                emission=r.emission,
+            )
+            for r in rows.order_by("type", "target__key", "emission")
+        ]
+
+    @kante.django_field(
+        description="What it binds by affinity (its BINDS behaviours): an antigen, a species' IgG, DNA"
     )
     def binds(self, info: Info) -> list["EntityKind"]:
         return _bonded(self, "BINDS")
 
     @kante.django_field(
-        description="What it bears covalently: a conjugate's dye, an antibody's IgG"
+        description="What it bears covalently (its BEARS behaviours): a conjugate's dye, an antibody's IgG"
     )
     def bears(self, info: Info) -> list["EntityKind"]:
         return _bonded(self, "BEARS")
 
-    excitation_peak: kanne_scalars.Length | None = kante.django_field(
-        description="Its excitation peak"
+    smiles: str | None = kante.django_field(
+        description="Its structure as SMILES, for a small molecule; formula and weight follow from it"
     )
-    emission_peak: kanne_scalars.Length | None = kante.django_field(
-        description="Its emission peak: set, the kind is a fluorophore"
+
+    @kante.django_field(
+        description="Its entries in public databases: PubChem, UniProt, FPbase, Antibody Registry"
     )
+    def identifiers(self, info: Info) -> list[KindIdentifier]:
+        rows = models.KindIdentifier.objects.filter(kind=self).order_by("source")
+        return [
+            KindIdentifier(source=enums.KindSource(r.source), accession=r.accession)
+            for r in rows
+        ]
+
+    @kante.django_field(description="Whether it fluoresces: a channel can detect it")
+    def fluoresces(self, info: Info) -> bool:
+        return logic.fluoresces(cast(models.EntityKind, self))
+
+    @kante.django_field(
+        only=["attributes"], description="What its entities record: genotype, sex"
+    )
+    def attributes(self, info: Info) -> list[Parameter]:
+        return _parameters(cast(models.EntityKind, self).attributes)
 
     @kante.django_field(
         description="Its class mentions: channels showing it, shapes and mask labels classified as one"
@@ -107,6 +204,41 @@ class Entity(OrgScoped):
     )
     def blinded(self, info: Info) -> bool:
         return cast(models.Entity, self).pk in blinding.view_of(info).codes
+
+    @kante.django_field(
+        only=["attributes"],
+        description="Its values of what its kind declares; those you are blind to left out",
+    )
+    def attributes(self, info: Info) -> JSON:
+        entity = cast(models.Entity, self)
+        return cast(JSON, blinding.visible(info, entity.pk, entity.attributes))
+
+    @kante.django_field(
+        description="The attributes you are blind to: kept from you by a project it is in"
+    )
+    def withheld_attributes(self, info: Info) -> list[str]:
+        entity = cast(models.Entity, self)
+        return sorted(blinding.view_of(info).attributes.get(entity.pk, ()))
+
+    @kante.django_field(
+        description="Each change of its attributes, oldest first: who set what, when"
+    )
+    def attribute_history(self, info: Info) -> list["AttributeChange"]:
+        entity = cast(models.Entity, self)
+        rows = entity.provenance_entries.select_related("history_user").order_by(  # pyright: ignore[reportAttributeAccessIssue]
+            "history_date", "history_id"
+        )
+        out, last = [], {}
+        for row in rows:
+            values = blinding.visible(info, entity.pk, row.attributes or {})
+            if values != last:
+                out.append(
+                    AttributeChange(
+                        date=row.history_date, user=row.history_user, attributes=values
+                    )
+                )
+                last = values
+        return out
 
     created_at: datetime.datetime
     kind: EntityKind
@@ -225,6 +357,13 @@ class Entity(OrgScoped):
         ]
 
 
+@strawberry.type(description="An entity's attributes as one save left them")
+class AttributeChange:
+    date: datetime.datetime
+    user: User | None
+    attributes: JSON
+
+
 @kante.django_type(
     models.InstanceMention,
     filters=filters.InstanceMentionFilter,
@@ -302,26 +441,13 @@ class ProtocolRole:
     categories: list[enums.KindCategory]
     min: int
     max: int | None
+    parameters: list[Parameter] = strawberry.field(
+        description="What each of its participants carries (a volume)"
+    )
     implicit: bool = strawberry.field(
         default=False,
         description="Every protocol has it without declaring it: `reagent`, the reagents used",
     )
-
-
-@strawberry.type(description="A parameter a protocol's events (or participants) carry")
-class ProtocolParameter:
-    key: str
-    type: enums.ParameterType
-    unit: str | None
-
-
-def _parameters(specs: list[dict]) -> list[ProtocolParameter]:
-    return [
-        ProtocolParameter(
-            key=s["key"], type=enums.ParameterType(s["type"]), unit=s.get("unit")
-        )
-        for s in specs
-    ]
 
 
 def _roles(specs: list[dict]) -> list[ProtocolRole]:
@@ -334,6 +460,7 @@ def _roles(specs: list[dict]) -> list[ProtocolRole]:
             categories=[enums.KindCategory(c) for c in r.get("categories") or []],
             min=r.get("min") or 0,
             max=r.get("max"),
+            parameters=_parameters(r.get("parameters") or []),
             implicit=r is logic.REAGENT_ROLE,
         )
         for r in logic.roles_of(specs).values()
@@ -358,8 +485,7 @@ class ProtocolVersion:
     document: JSON | None
     action: str | None
     roles: list[ProtocolRole]
-    parameters: list[ProtocolParameter]
-    participant_parameters: list[ProtocolParameter]
+    parameters: list[Parameter]
 
     @classmethod
     def of(cls, row: object, number: int) -> "ProtocolVersion":
@@ -378,7 +504,6 @@ class ProtocolVersion:
             action=r.action,  # type: ignore[attr-defined]
             roles=_roles(r.roles),  # type: ignore[attr-defined]
             parameters=_parameters(r.parameters),  # type: ignore[attr-defined]
-            participant_parameters=_parameters(r.participant_parameters),  # type: ignore[attr-defined]
         )
 
 
@@ -421,12 +546,8 @@ class Protocol(OrgScoped):
         return _roles(self.roles)
 
     @kante.django_field(description="The parameters each event carries")
-    def parameters(self, info: Info) -> list[ProtocolParameter]:
+    def parameters(self, info: Info) -> list[Parameter]:
         return _parameters(self.parameters)
-
-    @kante.django_field(description="The parameters each participant carries")
-    def participant_parameters(self, info: Info) -> list[ProtocolParameter]:
-        return _parameters(self.participant_parameters)
 
     events: list["ProtocolEvent"] = kante.django_field(
         description="Its events, every version followed"
@@ -553,13 +674,24 @@ class RuleCondition:
     equals: JSON
 
 
+@strawberry.type(description="An attribute a rule's entities hold: this value")
+class AttributeCondition:
+    attribute: str
+    equals: JSON
+
+
 @strawberry.type(
-    description="Which events a rule picks: of a protocol, in a role, with a value, alongside a kind or an entity, in a time window"
+    description="Whom a rule picks: who took part in a protocol's events (in a role, with a value, alongside a kind or an entity, in a time window), and who holds `has`"
 )
 class EventRule:
-    protocol: strawberry.ID
+    protocol: strawberry.ID | None = strawberry.field(
+        description="Null: the rule picks by `has` alone"
+    )
     role: str | None
     where: list[RuleCondition]
+    has: list[AttributeCondition] = strawberry.field(
+        description="Attributes its entities hold: genotype = KO"
+    )
     with_kind: str | None = strawberry.field(
         description="Another participant of that event is of this kind (a reagent's)"
     )
@@ -573,11 +705,17 @@ class EventRule:
     def of(cls, rule: dict) -> "EventRule":
         with_ = rule.get("with") or {}
         return cls(
-            protocol=strawberry.ID(str(rule["protocol"])),
+            protocol=strawberry.ID(str(rule["protocol"]))
+            if rule.get("protocol")
+            else None,
             role=rule.get("role"),
             where=[
                 RuleCondition(parameter=c["parameter"], equals=c["equals"])
                 for c in rule.get("where") or []
+            ],
+            has=[
+                AttributeCondition(attribute=c["attribute"], equals=c["equals"])
+                for c in rule.get("has") or []
             ],
             with_kind=with_.get("kind"),
             with_entity=strawberry.ID(str(with_["entity"]))
@@ -636,6 +774,14 @@ class BlindTo:
     protocol: Protocol
     hide: enums.BlindHide
     roles: list[str]
+
+
+@strawberry.type(
+    description="Attributes of a kind blinded users are kept from, on the project's members and their parts"
+)
+class BlindAttributes:
+    kind: EntityKind
+    attributes: list[str]
 
 
 @strawberry.type(
@@ -780,6 +926,24 @@ class Project(OrgScoped):
             )
             for s in specs
             if int(s["protocol"]) in protocols
+        ]
+
+    @kante.django_field(description="The attributes its blinded users are kept from")
+    def blind_attributes(self, info: Info) -> list[BlindAttributes]:
+        specs = cast(models.Project, self).blind_attributes or []
+        kinds = {
+            k.key: k
+            for k in models.EntityKind.objects.filter(
+                organization=cast(models.Project, self).organization,
+                key__in=[s["kind"] for s in specs],
+            )
+        }
+        return [
+            BlindAttributes(
+                kind=cast(EntityKind, kinds[s["kind"]]), attributes=s["attributes"]
+            )
+            for s in specs
+            if s["kind"] in kinds
         ]
 
     code_names: bool = kante.django_field(
@@ -971,3 +1135,48 @@ class ChannelLabelling:
 def channel_labelling(info: Info, dataset: strawberry.ID) -> ChannelLabelling:
     """What each channel of a dataset shows: its fluorophore, and where its bonds lead."""
     return cast(ChannelLabelling, labelling.channel_labelling(info, dataset))
+
+
+# --- public database lookups ----------------------------------------------------------------
+
+
+@strawberry.type(
+    description="An entry found in a public database: what a kind could be named by, and the facts it brings"
+)
+class KindCandidate:
+    source: enums.KindSource
+    accession: str
+    label: str
+    description: str | None
+    url: str
+    smiles: str | None = strawberry.field(description="PubChem: its structure")
+    formula: str | None = strawberry.field(description="PubChem: its molecular formula")
+    molecular_weight: float | None = strawberry.field(
+        description="PubChem: its molecular weight (g/mol)"
+    )
+    excitation_peak: kanne_scalars.Length | None = strawberry.field(
+        description="FPbase: its excitation peak"
+    )
+    emission_peak: kanne_scalars.Length | None = strawberry.field(
+        description="FPbase: its emission peak"
+    )
+    organism: str | None = strawberry.field(description="UniProt: the organism")
+    host: str | None = strawberry.field(
+        description="Antibody Registry: the species it was raised in"
+    )
+    target: str | None = strawberry.field(description="Antibody Registry: its target")
+    conjugate: str | None = strawberry.field(
+        description="Antibody Registry: what it is conjugated to"
+    )
+
+
+async def lookup_kinds(
+    info: Info, database: enums.KindSource, search: str, limit: int = 8
+) -> list[KindCandidate]:
+    """Search a public database for entries to name a kind by. Nothing is stored."""
+    # Not `source`: the auth extension's resolver takes that name itself.
+    found = await lookups.lookup(database, search, limit)
+    return [
+        KindCandidate(**dataclasses.asdict(c), url=c.url)  # pyright: ignore[reportCallIssue]
+        for c in found
+    ]

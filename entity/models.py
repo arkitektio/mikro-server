@@ -37,14 +37,15 @@ class EntityKind(Described, Made):
         default=enums.KindCategoryChoices.OTHER,
         help_text="What its entities are: subjects, specimens, structures, regions",
     )
-    excitation_peak = QuantityField(
-        base_unit="picometer", null=True, blank=True, help_text="Its excitation peak"
-    )
-    emission_peak = QuantityField(
-        base_unit="picometer",
+    smiles = models.TextField(
         null=True,
         blank=True,
-        help_text="Its emission peak: set, the kind is a fluorophore",
+        help_text="Its structure as SMILES, for a small molecule (a dye, a drug); formula and weight follow from it",
+    )
+    attributes = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="What its entities record: `[{key, type, unit, choices}]`, as protocol parameters",
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -61,25 +62,78 @@ class EntityKind(Described, Made):
         return self.key
 
 
-class KindBond(models.Model):
-    """One kind binds another (affinity) or bears it (covalently, as part of itself). Labelling walks these."""
+class KindBehaviour(models.Model):
+    """What a kind does: fluoresces (its peaks), binds a kind, bears a kind. Labelling walks these; the types are fixed in code."""
 
-    subject = models.ForeignKey(
-        EntityKind, on_delete=models.CASCADE, related_name="bonds"
+    kind = models.ForeignKey(
+        EntityKind, on_delete=models.CASCADE, related_name="behaviours"
     )
-    object = models.ForeignKey(
-        EntityKind, on_delete=models.PROTECT, related_name="bonded_by"
+    type = TextChoicesField(choices_enum=enums.BehaviourTypeChoices)  # pyright: ignore[reportCallIssue]
+    target = models.ForeignKey(
+        EntityKind,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="targeted_by",
+        help_text="BINDS, BEARS: the kind it binds or bears",
     )
-    verb = TextChoicesField(choices_enum=enums.BondVerbChoices)  # pyright: ignore[reportCallIssue]
+    excitation = QuantityField(
+        base_unit="picometer",
+        null=True,
+        blank=True,
+        help_text="FLUORESCES: its excitation peak",
+    )
+    emission = QuantityField(
+        base_unit="picometer",
+        null=True,
+        blank=True,
+        help_text="FLUORESCES: its emission peak",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=~Q(type="FLUORESCES")
+                | Q(emission__isnull=False, target__isnull=True),
+                name="fluoresces_has_emission",
+            ),
+            models.CheckConstraint(
+                condition=Q(type="FLUORESCES")
+                | Q(
+                    target__isnull=False, emission__isnull=True, excitation__isnull=True
+                ),
+                name="a_bond_has_a_target",
+            ),
+            models.CheckConstraint(
+                condition=~Q(target=models.F("kind")), name="behaviour_not_to_itself"
+            ),
+            models.UniqueConstraint(
+                fields=["kind", "type", "target", "excitation", "emission"],
+                nulls_distinct=False,
+                name="one_behaviour_each",
+            ),
+        ]
+
+
+class KindIdentifier(models.Model):
+    """A kind's entry in a public database: PubChem CID 2954 is DAPI."""
+
+    kind = models.ForeignKey(
+        EntityKind, on_delete=models.CASCADE, related_name="identifiers"
+    )
+    source = TextChoicesField(choices_enum=enums.KindSourceChoices)  # pyright: ignore[reportCallIssue]
+    accession = models.CharField(max_length=200)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
-                fields=["subject", "object", "verb"], name="one_bond_per_verb"
+                fields=["kind", "source", "accession"], name="one_identifier_per_entry"
             ),
-            models.CheckConstraint(
-                condition=~Q(subject=models.F("object")), name="bond_not_to_itself"
-            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["source", "accession"], name="kind_identifier_entry_idx"
+            )
         ]
 
 
@@ -114,12 +168,24 @@ class Entity(Described, Made):
         help_text="Get-or-create identity: a URI is global per organization, a plain key the calling app's",
     )
     reference_app = models.CharField(max_length=2000, null=True, blank=True)
+    attributes = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Its values of what its kind declares: `{genotype: 'KO'}`",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
+
+    provenance = ProvenanceField()
 
     class Meta(Described.Meta, Made.Meta):
         ordering = ["-created_at"]
         indexes = [
             _desc_gin("entity_desc_gin"),
+            GinIndex(
+                fields=["attributes"],
+                name="entity_attributes_gin",
+                opclasses=["jsonb_path_ops"],
+            ),
             models.Index(fields=["organization", "kind"], name="entity_org_kind_idx"),
         ]
         constraints = [
@@ -251,6 +317,11 @@ class Project(Described, Made):
         default=list,
         blank=True,
         help_text="What blinded users do not see: `{protocol, hide: USED|ALL, roles}`; USED hides values and reagents, ALL the events",
+    )
+    blind_attributes = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Attributes blinded users do not see: `{kind, attributes}`, on its members and their parts",
     )
     code_names = models.BooleanField(
         default=True, help_text="Whether blinded users see its members by code"
@@ -472,13 +543,10 @@ class Protocol(Described, Made):
     )
     roles = models.JSONField(
         default=list,
-        help_text="[{key, direction: IN|OUT, kinds: [EntityKind key], min, max}]",
+        help_text="[{key, direction: IN|OUT, kinds, categories, min, max, parameters}]; a role's parameters each of its participants carries",
     )
     parameters = models.JSONField(
-        default=list, help_text="[{key, type: FLOAT|INT|STRING|BOOL, unit}]"
-    )
-    participant_parameters = models.JSONField(
-        default=list, help_text="As `parameters`, per participant"
+        default=list, help_text="[{key, type, unit, choices}]"
     )
     action = models.CharField(
         max_length=2000,

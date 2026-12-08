@@ -1,8 +1,8 @@
-"""Blinding: a user kept from a project's groups, and from what its `blind_to` protocols used.
+"""Blinding: a user kept from a project's groups, what its `blind_to` protocols used, and its `blind_attributes`.
 
 Worked out once per request (:func:`view_of`) and applied where entities and events are read:
 names become codes (`code_names`); a USED protocol's events show without parameters or reagents,
-an ALL protocol's not at all. Data and measurements stay visible: they are what is scored.
+an ALL protocol's not at all; blinded attributes are left out. Data and measurements stay visible.
 """
 
 import dataclasses
@@ -29,12 +29,22 @@ class View:
     projects: frozenset[int]
     #: Protocols no rule of this user may name: those groups are decided by, and those blinded.
     protocols: frozenset[str] = frozenset()
+    #: Attributes withheld: entity id → keys.
+    attributes: dict[int, frozenset[str]] = dataclasses.field(default_factory=dict)
+    #: Attribute keys no rule or filter of this user may name: blinded, or deciding groups.
+    attribute_keys: frozenset[str] = frozenset()
 
     def shows(self, event: int, role: str) -> bool:
         """Whether a participation is visible: its event is, and its role is not withheld."""
         return event not in self.hidden_events and role not in self.withheld.get(
             event, ()
         )
+
+
+def visible(info: Info, entity: int, values: dict) -> dict:
+    """An entity's attributes without those the user is blind to."""
+    hidden = view_of(info).attributes.get(entity)
+    return {k: v for k, v in values.items() if k not in hidden} if hidden else values
 
 
 def withheld_q(view: View) -> Q:
@@ -100,6 +110,8 @@ def _compute(info: Info) -> View:
     projects: set[int] = set()
     hidden: set[int] = set()
     withheld: dict[int, frozenset[str]] = {}
+    attributes: dict[int, frozenset[str]] = {}
+    attribute_keys: set[str] = set()
     for blinding in blindings:
         project = blinding.project
         projects.add(project.pk)
@@ -109,7 +121,19 @@ def _compute(info: Info) -> View:
         subjects = _with_parts(assign_codes(project, top))
         if project.code_names:
             codes |= subjects
-        protocols |= {str(group["rule"]["protocol"]) for group in project.groups or []}
+        for group in project.groups or []:
+            rule = group["rule"]
+            if rule.get("protocol"):
+                protocols.add(str(rule["protocol"]))
+            attribute_keys.update(c["attribute"] for c in rule.get("has") or [])
+        for spec in project.blind_attributes or []:
+            keys = frozenset(spec["attributes"])
+            attribute_keys.update(keys)
+            of_kind = models.Entity.objects.filter(
+                pk__in=list(subjects), kind__key=spec["kind"]
+            ).values_list("pk", flat=True)
+            for pk in of_kind:
+                attributes[pk] = attributes.get(pk, frozenset()) | keys
         for spec in project.blind_to or []:
             protocols.add(str(spec["protocol"]))
             events = models.ProtocolEvent.objects.filter(
@@ -129,6 +153,8 @@ def _compute(info: Info) -> View:
         withheld={pk: roles for pk, roles in withheld.items() if pk not in hidden},
         projects=frozenset(projects),
         protocols=frozenset(protocols),
+        attributes=attributes,
+        attribute_keys=frozenset(attribute_keys),
     )
 
 
