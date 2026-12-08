@@ -1546,3 +1546,25 @@ _describe(
     SPLIT="One of several shapes cut out of the source. Its siblings name the same source",
     MERGED="One shape joined from several sources. Every source is named, each as MERGED, and there are at least two",
 )
+
+
+@strawberry.enum(
+    description="A kind of fact pinned to a coordinate anchor: what `CoordinateAnchorFilter.spokes` asks for"
+)
+class AnchorSpoke(str, Enum):
+    """A spoke an anchor can carry."""
+
+    MICROSCOPE = "MICROSCOPE"
+    RIG = "RIG"
+    MR = "MR"
+    CT = "CT"
+    ACQUISITION_WINDOW = "ACQUISITION_WINDOW"
+    ACQUISITION_METADATA = "ACQUISITION_METADATA"
+    OME_METADATA = "OME_METADATA"
+    VALUE_HISTOGRAM = "VALUE_HISTOGRAM"
+    CHANNEL_LABEL = "CHANNEL_LABEL"
+    POSITION_LABEL = "POSITION_LABEL"
+    SEGMENTATION = "SEGMENTATION"
+    DEFAULT_DISPLAY = "DEFAULT_DISPLAY"
+    PHASOR_HISTOGRAM = "PHASOR_HISTOGRAM"
+    PHASOR_CALIBRATION = "PHASOR_CALIBRATION"

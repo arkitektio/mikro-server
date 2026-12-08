@@ -2,6 +2,7 @@
 
 from authentikate.models import Organization
 from django.contrib.auth.models import AbstractBaseUser
+from django.db.models import QuerySet
 
 from core import models
 from lightpath.objects.models import LightpathGraphModel, instrument_ref
@@ -50,3 +51,12 @@ def resolve_state(
     if resolved.instrument is None:
         return resolved
     return resolved.against(instrument_graph(organization, resolved.instrument))
+
+
+def acquired_dataset_ids(instrument: models.Instrument) -> QuerySet:
+    """The ids of the array datasets with a state naming this instrument, as a subquery."""
+    return models.OptikitState.objects.filter(
+        anchor__organization_id=instrument.organization_id,
+        anchor__dataset__isnull=False,
+        state__instrument=instrument.ref,
+    ).values("anchor__dataset_id")

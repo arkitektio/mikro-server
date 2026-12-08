@@ -1474,6 +1474,10 @@ class Mutation:
         resolver=mutations.ensure_instrument,
         description="Store an instrument -- a microscope's optics, alternatives included -- by its content: the existing one when the same optics were stored before. Name it from an optikit state by its `ref`",
     )
+    update_instrument = mutation(
+        resolver=mutations.update_instrument,
+        description="Name an instrument, e.g. 'LSM 980, room 2.14'. The name is a label: its ref and optics stay",
+    )
     create_fixture = mutation(
         resolver=mutations.create_fixture,
         description="Register a fixture -- a coverslip, a dish, a holder -- from an uploaded binary glTF, in a unit-carrying coordinate system of its own",

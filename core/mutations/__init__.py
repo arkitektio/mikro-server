@@ -57,7 +57,7 @@ from .folder import (
     revert_folder,
     update_folder,
 )
-from .instrument import ensure_instrument
+from .instrument import ensure_instrument, update_instrument
 from .layer import (
     create_intensity_layer,
     create_label_layer,

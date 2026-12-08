@@ -9,6 +9,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Q
+from django.db.models.fields.json import KeyTransform
 from django_choices_field import TextChoicesField
 from koherent.fields import ProvenanceField
 from polymorphic.managers import PolymorphicManager
@@ -492,6 +493,14 @@ class OptikitState(models.Model):
     )
     state = models.JSONField(default=dict)
 
+    class Meta:
+        # `Instrument.datasets` and `ArrayDatasetFilter.instrument` look states up by ref.
+        indexes = [
+            models.Index(
+                KeyTransform("instrument", "state"), name="optikit_state_instrument"
+            )
+        ]
+
 
 class RigState(models.Model):
     """1:1 Spoke (Hardware Truth): the electrophysiology rig -- see :mod:`rigkit`."""
@@ -720,8 +729,8 @@ class PositionLabel(models.Model):
 class Instrument(models.Model):
     """A microscope's optics, stored once by content (see :mod:`lightpath`).
 
-    Immutable: a changed microscope is a new instrument. An optikit state names one by
-    ``ref`` and says how it was set.
+    The optics are immutable: changed optics are a new instrument. ``name`` is a label,
+    not content. An optikit state names one by ``ref`` and says how it was set.
     """
 
     organization = models.ForeignKey(
@@ -734,6 +743,12 @@ class Instrument(models.Model):
         help_text="`sha256:` and the hex digest of the instrument's canonical JSON",
     )
     graph = models.JSONField(help_text="The instrument's elements, edges and groups")
+    name = models.CharField(
+        max_length=1000,
+        null=True,
+        blank=True,
+        help_text="What the facility calls it, e.g. 'LSM 980, room 2.14'. Not hashed",
+    )
     creator = models.ForeignKey(
         get_user_model(),
         on_delete=models.SET_NULL,

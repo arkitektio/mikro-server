@@ -14,6 +14,7 @@ from core.inputs.coords import (
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import descriptor_filter
+from core.logic import instrument as instrument_logic
 from core.logic.descriptor_filter import DescriptorConstraintInput, FitsConstraintInput
 from core.scoping import for_org
 from core.types.lineage import LineageNodeKind
@@ -35,6 +36,7 @@ from django.db.models import (
     Exists,
     ExpressionWrapper,
     F,
+    Model,
     OuterRef,
     Q,
     QuerySet,
@@ -720,6 +722,17 @@ class ArrayDatasetFilter(
         prefix: str,
     ) -> tuple[QuerySet, Q]:
         return descriptor_filter.requires(models.ArrayDataset, queryset, value, prefix)
+
+    @kante.filter_field(
+        description="Only the datasets acquired on this instrument: a microscope state at one of their anchors names it"
+    )
+    def instrument(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        instrument = for_org(models.Instrument, info).filter(pk=value).first()
+        if instrument is None:
+            return Q(**{f"{prefix}pk__in": []})
+        return Q(
+            **{f"{prefix}id__in": instrument_logic.acquired_dataset_ids(instrument)}
+        )
 
     @kante.filter_field(
         description="Only objects at least one of these implementations can handle: their `Fits` as `Implementation.fits.compiledPath`, with their agent's hardware."
@@ -1643,6 +1656,25 @@ class LayerFilter(CreatedWithAppFilterMixin, IdsFilterMixin, SharingFilterMixin)
         return Q(**{f"{prefix}lens_id": value})
 
 
+#: The model behind each spoke; FK spokes (phasor) included, hence ids, not joins.
+ANCHOR_SPOKE_MODELS: dict[enums.AnchorSpoke, type[Model]] = {
+    enums.AnchorSpoke.MICROSCOPE: models.OptikitState,
+    enums.AnchorSpoke.RIG: models.RigState,
+    enums.AnchorSpoke.MR: models.MrState,
+    enums.AnchorSpoke.CT: models.CtState,
+    enums.AnchorSpoke.ACQUISITION_WINDOW: models.AcquisitionWindow,
+    enums.AnchorSpoke.ACQUISITION_METADATA: models.AcquisitionMetadata,
+    enums.AnchorSpoke.OME_METADATA: models.OmeMetadata,
+    enums.AnchorSpoke.VALUE_HISTOGRAM: models.ValueHistogram,
+    enums.AnchorSpoke.CHANNEL_LABEL: models.ChannelLabel,
+    enums.AnchorSpoke.POSITION_LABEL: models.PositionLabel,
+    enums.AnchorSpoke.SEGMENTATION: models.Segmentation,
+    enums.AnchorSpoke.DEFAULT_DISPLAY: models.DefaultDisplay,
+    enums.AnchorSpoke.PHASOR_HISTOGRAM: models.PhasorHistogram,
+    enums.AnchorSpoke.PHASOR_CALIBRATION: models.PhasorCalibration,
+}
+
+
 @kante.filter_type(models.CoordinateAnchor)
 class CoordinateAnchorFilter(IdsFilterMixin, SharingFilterMixin):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
@@ -1656,6 +1688,21 @@ class CoordinateAnchorFilter(IdsFilterMixin, SharingFilterMixin):
         return descriptor_filter.requires(
             models.CoordinateAnchor, queryset, value, prefix
         )
+
+    @kante.filter_field(
+        description="Only anchors carrying at least one of these spokes, e.g. those that say how the data was acquired"
+    )
+    def spokes(self, info: Info, value: list[enums.AnchorSpoke], prefix: str) -> Q:
+        q = Q(**{f"{prefix}pk__in": []})
+        for spoke in value:
+            q |= Q(
+                **{
+                    f"{prefix}id__in": ANCHOR_SPOKE_MODELS[spoke].objects.values(
+                        "anchor_id"
+                    )
+                }
+            )
+        return q
 
     id: auto
     dataset: FilterLookup[strawberry.ID] | None
@@ -1896,6 +1943,17 @@ class MeshCollectionFilter(
     def dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(
             **{f"{prefix}coordinate_system__in": _systems_derived_from_dataset(value)}
+        )
+
+
+@kante.filter_type(models.Instrument)
+class InstrumentFilter(IdsFilterMixin):
+    @kante.filter_field(
+        description="Search by name or ref (case-insensitive substring)"
+    )
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}name__icontains": value}) | Q(
+            **{f"{prefix}ref__icontains": value}
         )
 
 

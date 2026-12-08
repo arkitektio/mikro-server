@@ -22,6 +22,7 @@ from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import file_link as file_link_logic
 from core.logic import graph as graph_logic
+from core.logic import instrument as instrument_logic
 from core.logic import phasor as phasor_logic
 from core.logic import scene as scene_logic
 from core.logic.sizes import array_dataset_size_bytes
@@ -744,8 +745,10 @@ class ValueHistogram:
 
 @kante.django_type(
     models.Instrument,
+    filters=filters.InstrumentFilter,
+    ordering=order.InstrumentOrder,
     pagination=True,
-    description="A microscope's optics, stored once by content: every element it has (alternatives included), the edges light can take, and the groups of which one is engaged at a time. Immutable; an optikit state names it by `ref` and says how it was set",
+    description="A microscope's optics, stored once by content: every element it has (alternatives included), the edges light can take, and the groups of which one is engaged at a time. The optics are immutable, the name is a label; an optikit state names it by `ref` and says how it was set",
 )
 class Instrument(OrgScoped):
     """A microscope's optics, stored once by content."""
@@ -754,6 +757,9 @@ class Instrument(OrgScoped):
     ref: str = kante.django_field(
         description="`sha256:` of its canonical JSON: the same optics always get the same ref"
     )
+    name: str | None = kante.django_field(
+        description="What the facility calls it (`updateInstrument`). Not part of its content"
+    )
     created_at: datetime.datetime = kante.django_field(
         description="When it was first stored"
     )
@@ -761,6 +767,34 @@ class Instrument(OrgScoped):
     @kante.django_field(description="Its elements, edges and groups")
     def graph(self, info: Info) -> LightpathGraph:
         return LightpathGraphModel(**self.graph)
+
+    @kante.django_field(
+        description="The array datasets acquired on it: a microscope state at one of their anchors names it. Newest first"
+    )
+    def datasets(
+        self, info: Info, pagination: OffsetPaginationInput | None = None
+    ) -> list[ArrayDataset]:
+        datasets = (
+            for_org(models.ArrayDataset, info)
+            .filter(id__in=instrument_logic.acquired_dataset_ids(self))
+            .order_by("-created_at", "-id")
+        )
+        if pagination is not None:
+            offset = pagination.offset or 0
+            datasets = (
+                datasets[offset:]
+                if pagination.limit is None or pagination.limit < 0
+                else datasets[offset : offset + pagination.limit]
+            )
+        return list(datasets)
+
+    @kante.django_field(description="How many datasets `datasets` lists")
+    def dataset_count(self, info: Info) -> int:
+        return (
+            for_org(models.ArrayDataset, info)
+            .filter(id__in=instrument_logic.acquired_dataset_ids(self))
+            .count()
+        )
 
     @kante.django_field(
         description="The uploaded models the elements name as `asset`, one per ref. A ref nothing matches yet is absent"
