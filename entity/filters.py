@@ -40,6 +40,15 @@ class PartOfInput:
     depth: int = logic.MAX_TREE_DEPTH
 
 
+@strawberry.input(
+    description="What a protocol role admits: entities of these kinds, of kinds in these categories, or of kinds carrying these tags. None given, anything"
+)
+class AdmittedByInput:
+    kinds: list[strawberry.ID] | None = None
+    categories: list[enums.KindCategory] | None = None
+    tags: list[str] | None = None
+
+
 @strawberry.input(description="The subjects one group of a project sorted in")
 class InGroupInput:
     project: strawberry.ID
@@ -139,6 +148,19 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
             Q(**{f"{prefix}name__icontains": value})
             & ~Q(**{f"{prefix}pk__in": list(codes)})
         ) | Q(**{f"{prefix}pk__in": hits})
+
+    @kante.filter_field(
+        description="Only entities a role admitting this can take: what recording an event offers for it"
+    )
+    def admitted_by(self, info: Info, value: AdmittedByInput, prefix: str) -> Q:
+        q = Q()
+        if value.kinds:
+            q |= Q(**{f"{prefix}kind_id__in": [str(k) for k in value.kinds]})
+        if value.categories:
+            q |= Q(**{f"{prefix}kind__category__in": [c.value for c in value.categories]})
+        if value.tags:
+            q |= Q(**{f"{prefix}kind__tags__overlap": kind_tags.normalized(value.tags)})
+        return q
 
     @kante.filter_field(description="Only the subjects a project's group sorted in")
     def in_group(self, info: Info, value: InGroupInput, prefix: str) -> Q:

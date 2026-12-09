@@ -914,3 +914,24 @@ async def test_the_steps_name_only_declared_participants(
         {"input": {"name": "Take", "roles": [], "parameters": [], "document": [mention]}},
     )
     assert "name @mouse, which is not one of its participants" in refused
+
+
+async def test_an_entity_search_offers_what_a_role_admits(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    ensure = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id } }"
+    gfp = (await run(ctx, ensure, {"input": {"key": "AntiGFP", "category": "REAGENT", "tags": ["antibody"]}}))["ensureEntityKind"]["id"]
+    pfa = (await run(ctx, ensure, {"input": {"key": "PFA", "category": "REAGENT"}}))["ensureEntityKind"]["id"]
+    mouse = (await run(ctx, ensure, {"input": {"key": "Mouse", "category": "SUBJECT"}}))["ensureEntityKind"]["id"]
+    for kind, name in [(gfp, "anti-GFP lot 2"), (pfa, "PFA 4%"), (mouse, "Mouse 7")]:
+        await run(ctx, ENTITY, {"input": {"kind": kind, "name": name}})
+
+    async def names(admits: dict) -> list[str]:
+        query = "query E($a: AdmittedByInput!) { entities(filters: {admittedBy: $a}) { name } }"
+        return sorted(e["name"] for e in (await run(ctx, query, {"a": admits}))["entities"])
+
+    assert await names({"tags": ["Antibody"]}) == ["anti-GFP lot 2"]
+    assert await names({"tags": ["antibody"], "kinds": [mouse]}) == ["Mouse 7", "anti-GFP lot 2"]
+    assert await names({"categories": ["REAGENT"]}) == ["PFA 4%", "anti-GFP lot 2"]
+    assert len(await names({})) == 3
