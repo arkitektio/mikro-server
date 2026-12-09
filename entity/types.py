@@ -10,6 +10,7 @@ from strawberry import auto
 from strawberry.scalars import JSON
 
 from core import types as core_types
+from core.logic.descriptor_filter import DescriptorOperator
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Client, Task, User
 from core.types.lineage import MeasuredNode
@@ -17,6 +18,7 @@ from entity import (
     blinding,
     design,
     enums,
+    features,
     filters,
     labelling,
     logic,
@@ -61,6 +63,74 @@ def _parameters(specs: list[dict]) -> list[Parameter]:
             choices=s.get("choices"),
         )
         for s in specs
+    ]
+
+
+@strawberry.type(
+    description="One constraint a linkable's descriptors meet, as a rekuest port states its `requires`"
+)
+class FeatureRequirement:
+    key: str
+    operator: DescriptorOperator
+    value: JSON | None
+
+
+@strawberry.type(
+    description="What may be a feature: a structure (`@mikro/annotation`), and what its descriptors must say"
+)
+class FeatureLinkable:
+    identifier: str
+    requires: list[FeatureRequirement]
+
+
+@strawberry.type(
+    description="A named part of a kind a link points at: `general` (the whole thing), `soma`, `ais.start`"
+)
+class KindFeature:
+    key: str = strawberry.field(description="Dotted under its parent: `ais.start`")
+    label: str | None
+    description: str | None = strawberry.field(
+        description="What it is, for whoever links something to it: its definition"
+    )
+    cardinality: enums.FeatureCardinality = strawberry.field(
+        description="How many places may be one entity's feature"
+    )
+    linkables: list[FeatureLinkable] = strawberry.field(
+        description="What may be it; empty takes anything. Data about the feature needs none of these"
+    )
+
+    @strawberry.field(description="The feature it is part of, by key")
+    def parent(self) -> str | None:
+        return self.key.rpartition(".")[0] or None
+
+    @strawberry.field(description="Whether it is the implicit whole thing")
+    def general(self) -> bool:
+        return self.key == features.GENERAL
+
+
+def kind_features(kind: models.EntityKind) -> list[KindFeature]:
+    return [
+        KindFeature(
+            key=f["key"],
+            label=f.get("label"),
+            description=f.get("description"),
+            cardinality=enums.FeatureCardinality(f.get("cardinality") or "MANY"),
+            linkables=[
+                FeatureLinkable(
+                    identifier=linkable["identifier"],
+                    requires=[
+                        FeatureRequirement(
+                            key=r["key"],
+                            operator=DescriptorOperator(r["operator"]),
+                            value=r.get("value"),
+                        )
+                        for r in linkable.get("requires") or []
+                    ],
+                )
+                for linkable in f.get("linkables") or []
+            ],
+        )
+        for f in features.declared(kind)
     ]
 
 
@@ -159,13 +229,27 @@ class EntityKind(OrgScoped):
         return _parameters(cast(models.EntityKind, self).attributes)
 
     @kante.django_field(
+        only=["features"],
+        description="Its features, `general` (the whole thing) first: the parts a link names, `soma`, `ais.start`",
+    )
+    def features(self, info: Info) -> list[KindFeature]:
+        return kind_features(cast(models.EntityKind, self))
+
+    @kante.django_field(
         description="Its class mentions: channels showing it, shapes and mask labels classified as one"
     )
     def mentions(
-        self, info: Info, verb: enums.ClassVerb | None = None
+        self,
+        info: Info,
+        verb: enums.ClassVerb | None = None,
+        feature: str | None = None,
     ) -> list["ClassMention"]:
         mentions = self.mentions.all()
-        return list(mentions.filter(verb=verb.value) if verb else mentions)
+        if verb:
+            mentions = mentions.filter(verb=verb.value)
+        if feature is not None:
+            mentions = mentions.filter(feature=feature)
+        return list(mentions)
 
 
 @kante.django_type(
@@ -268,10 +352,43 @@ class Entity(OrgScoped):
         description="The data mentioning it: MEASURES (about it) and MARKS (where it is)"
     )
     def mentions(
-        self, info: Info, verb: enums.InstanceVerb | None = None
+        self,
+        info: Info,
+        verb: enums.InstanceVerb | None = None,
+        feature: str | None = None,
     ) -> list["InstanceMention"]:
         mentions = self.mentions.all()
-        return list(mentions.filter(verb=verb.value) if verb else mentions)
+        if verb:
+            mentions = mentions.filter(verb=verb.value)
+        if feature is not None:
+            mentions = mentions.filter(feature=feature)
+        return list(mentions)
+
+    @kante.django_field(
+        description="Each feature its kind declares, `general` first, with the places that are it (MARKS) and the data about it (MEASURES)"
+    )
+    def features(self, info: Info) -> list["EntityFeature"]:
+        entity = cast(models.Entity, self)
+        by_feature: dict[str, list[models.InstanceMention]] = {}
+        mentions = models.InstanceMention.objects.filter(entity=entity)
+        for mention in mentions.order_by("created_at"):
+            by_feature.setdefault(mention.feature, []).append(mention)
+        return [
+            EntityFeature(
+                feature=feature,
+                marks=[
+                    cast("InstanceMention", m)
+                    for m in by_feature.get(feature.key, [])
+                    if m.verb == enums.InstanceVerbChoices.MARKS.value
+                ],
+                measures=[
+                    cast("InstanceMention", m)
+                    for m in by_feature.get(feature.key, [])
+                    if m.verb == enums.InstanceVerbChoices.MEASURES.value
+                ],
+            )
+            for feature in kind_features(entity.kind)
+        ]
 
     @kante.django_field(
         description="Its protocol events in time order, current versions only; `inherited` adds those of what it is part of"
@@ -384,6 +501,9 @@ class InstanceMention(OrgScoped):
     region: EntityKind | None = kante.django_field(
         description="(MEASURES) Where in the entity the data was taken: a REGION kind"
     )
+    feature: str = kante.django_field(
+        description="Which feature of the entity: `general` (the whole thing), `soma`, `ais.start`"
+    )
     created_at: datetime.datetime
 
     @kante.django_field(
@@ -430,7 +550,23 @@ class ClassMention(OrgScoped):
     annotation: core_types.Annotation | None
     segmentation: core_types.CoordinateAnchor | None
     label: int | None
+    feature: str = kante.django_field(
+        description="Which feature of the kind: `general` (one of it), `soma` (a soma of one)"
+    )
     created_at: datetime.datetime
+
+
+@strawberry.type(
+    description="One feature of an entity: the places that are it, and the data about it"
+)
+class EntityFeature:
+    feature: KindFeature
+    marks: list[InstanceMention] = strawberry.field(
+        description="The shapes and mask labels that are it"
+    )
+    measures: list[InstanceMention] = strawberry.field(
+        description="The data said to be about it"
+    )
 
 
 @strawberry.type(description="A role a protocol's events fill")

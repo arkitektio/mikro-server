@@ -56,7 +56,7 @@ from grid import types as grid_types
 from kanne_server import scalars as kanne_scalars
 from lightpath.constants import interface_types
 from lightpath.inputs.types import element_union_types
-from mikro_server.contract import ANNOTATOR, DELETE_OWN, EDITOR
+from mikro_server.contract import ANNOTATOR, CURATOR, DELETE_OWN, EDITOR
 from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
 from visualization import mutations as visualization_mutations
@@ -1296,6 +1296,11 @@ class Mutation:
     update_entity_kind = mutation(
         resolver=entity_mutations.update_entity_kind,
         description="Relabel, redescribe or recategorize a kind",
+    )
+    set_kind_features = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.set_kind_features,
+        description="Declare a kind's features (curators): the parts links name, what may be each, and how many",
     )
     delete_entity_kind = mutation(
         scope=DELETE_OWN,

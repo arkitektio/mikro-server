@@ -10,9 +10,10 @@ from pydantic import BaseModel, Field
 
 from core.creation import CreationContext
 from core.input_unions import prose_errors
+from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.mutations._generic import assert_app_may_delete
 from core.scoping import get_for_org
-from entity import enums, logic, models, types
+from entity import enums, features, logic, models, types
 from entity.inputs import KindIdentifierInput
 from kanne_server import scalars as kanne_scalars
 
@@ -391,6 +392,10 @@ class CreateInstanceMentionInput:
     region_key: str | None = strawberry.field(
         default=None, description="As `region`, by key (made as a REGION on first ask)"
     )
+    feature: str = strawberry.field(
+        default="general",
+        description="Which feature: `general` (the whole thing), or one the kind declares (`soma`, `ais.start`)",
+    )
 
 
 def create_instance_mention(
@@ -408,6 +413,7 @@ def create_instance_mention(
         source=input.source.spec(),
         event=event,
         region=logic.resolve_region(info, id=input.region, key=input.region_key),
+        feature=input.feature,
     )
     return cast(types.InstanceMention, mention)
 
@@ -420,6 +426,10 @@ class CreateClassMentionInput:
     source: MentionSourceInput
     kind: strawberry.ID | None = None
     kind_key: str | None = None
+    feature: str = strawberry.field(
+        default="general",
+        description="Which feature: `general` (the whole thing), or one the kind declares (`soma`, `ais.start`)",
+    )
 
 
 def create_class_mention(
@@ -430,6 +440,7 @@ def create_class_mention(
         verb=input.verb.value,
         kind=logic.resolve_kind(info, id=input.kind, key=input.kind_key),
         source=input.source.spec(),
+        feature=input.feature,
     )
     return cast(types.ClassMention, mention)
 
@@ -453,6 +464,10 @@ class MentionLabelsInput:
     )
     instances: list[LabelInstanceInput] | None = None
     classes: list[LabelClassInput] | None = None
+    feature: str = strawberry.field(
+        default="general",
+        description="The feature every label is (`general`, `soma`): stated once for the whole mask",
+    )
 
 
 @strawberry.type(description="The mentions a mask's labels made")
@@ -469,8 +484,80 @@ def mention_labels(info: Info, input: MentionLabelsInput) -> LabelMentions:
         classes=[
             (c.label, logic.ensure_kind(info, c.kind_key)) for c in input.classes or []
         ],
+        feature=input.feature,
     )
     return LabelMentions(instances=marked, classes=classified)  # type: ignore[arg-type]
+
+
+@strawberry.input(
+    description="What may be a feature: a structure identifier and, for one of mikro's own, what its descriptors must say"
+)
+class FeatureLinkableInput:
+    identifier: str = strawberry.field(
+        description="`@mikro/annotation`, `@mikro/masklabel`, `@mikro/arraydataset`, or another service's (`@elektro/trace`)"
+    )
+    requires: list[DescriptorConstraintInput] | None = strawberry.field(
+        default=None,
+        description="What its descriptors must say, as a port's `requires`: `@mikro/annotation_kind` IN [POINT]. Only mikro's own structures take any",
+    )
+
+
+@strawberry.input(description="One feature a kind declares")
+class KindFeatureInput:
+    key: str = strawberry.field(
+        description="A lowercase word, or dotted under a feature declared before it: `soma`, `ais.start`. `general` narrows the whole thing"
+    )
+    label: str | None = None
+    description: str | None = strawberry.field(
+        default=None,
+        description="What it is, shown to whoever links something to it: its definition",
+    )
+    cardinality: enums.FeatureCardinality = strawberry.field(
+        default=enums.FeatureCardinality.MANY,
+        description="ONE: at most one place is it per entity",
+    )
+    linkables: list[FeatureLinkableInput] | None = strawberry.field(
+        default=None, description="What may be it; none takes anything"
+    )
+
+
+@strawberry.input(
+    description="Declare a kind's features, replacing the list. A feature links name stays; the links it holds keep fitting it"
+)
+class SetKindFeaturesInput:
+    kind: strawberry.ID
+    features: list[KindFeatureInput]
+
+
+def set_kind_features(info: Info, input: SetKindFeaturesInput) -> types.EntityKind:
+    kind = get_for_org(models.EntityKind, info, pk=input.kind)
+    features.set_kind_features(
+        kind,
+        [
+            {
+                "key": f.key,
+                "label": f.label,
+                "description": f.description,
+                "cardinality": f.cardinality.value,
+                "linkables": [
+                    {
+                        "identifier": linkable.identifier,
+                        "requires": [
+                            {
+                                "key": r.key,
+                                "operator": r.operator.value,
+                                "value": r.value,
+                            }
+                            for r in linkable.requires or []
+                        ],
+                    }
+                    for linkable in f.linkables or []
+                ],
+            }
+            for f in input.features
+        ],
+    )
+    return cast(types.EntityKind, kind)
 
 
 @strawberry.input(description="Delete a mention by id")

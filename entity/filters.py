@@ -240,6 +240,12 @@ class InstanceMentionFilter(IdsFilterMixin):
         return Q(**{f"{prefix}entity_id": value})
 
     @kante.filter_field(
+        description="Only links to this feature (`general`, `soma`, `ais.start`)"
+    )
+    def feature(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}feature": value})
+
+    @kante.filter_field(
         description="Only mentions of this entity or anything it is made of: all data of Mouse 7, its slices and cells"
     )
     def within(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
@@ -333,6 +339,12 @@ class ClassMentionFilter(IdsFilterMixin):
     @kante.filter_field(description="Only mentions of this kind (its key)")
     def kind_key(self, info: Info, value: str, prefix: str) -> Q:
         return Q(**{f"{prefix}kind__key": value})
+
+    @kante.filter_field(
+        description="Only links to this feature of the kind (`general`, `soma`)"
+    )
+    def feature(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}feature": value})
 
     @kante.filter_field(
         description="Only mentions from this array dataset: its anchors and its mask labels"

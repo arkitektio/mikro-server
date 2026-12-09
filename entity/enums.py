@@ -149,6 +149,22 @@ class ParameterType(str, Enum):
 
 
 #: Which source each verb takes.
+#: The feature every kind has: the whole thing. Implicit, never removed; a kind may narrow it.
+GENERAL_FEATURE = "general"
+
+#: A feature key: one lowercase word, or a dotted path of them under a declared parent (`ais.start`).
+FEATURE_KEY_PATTERN = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$"
+
+#: The verbs that say a place *is* the feature (a shape, a mask label): its linkables and
+#: cardinality hold them. Data *about* a feature (MEASURES, LABELS) only names a declared one.
+IS_VERBS = frozenset({"MARKS", "CLASSIFIES"})
+
+
+class FeatureCardinalityChoices(models.TextChoices):
+    ONE = "ONE", "At most one place is it, per entity: a start, a soma"
+    MANY = "MANY", "Any number of places are it: widths, puncta"
+
+
 INSTANCE_SOURCES = {
     "MEASURES": {"anchor", "scalar"},
     "MARKS": {"annotation", "segmentation"},
@@ -171,3 +187,11 @@ class AllocationStatus(str, Enum):
 class BlindHide(str, Enum):
     USED = "USED"
     ALL = "ALL"
+
+
+@strawberry.enum(
+    description="How many places may be one entity's feature: ONE (a start, a soma) or MANY (widths, puncta)"
+)
+class FeatureCardinality(str, Enum):
+    ONE = "ONE"
+    MANY = "MANY"

@@ -16,7 +16,7 @@ from core import models as core_models
 from core.creation import CreationContext
 from core.logic import coordinate_system as coordinate_system_logic
 from core.scoping import for_org, get_for_org
-from entity import enums, models
+from entity import enums, features, models
 
 #: A kind key: one word.
 KIND_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -900,10 +900,12 @@ def _segmentation_kind(anchor: core_models.CoordinateAnchor) -> str | None:
     return spoke.kind if spoke is not None else None
 
 
-def _same_place(fields: dict) -> Q:
+def _same_place(fields: dict, feature: str) -> Q:
     if "annotation" in fields:
-        return Q(annotation=fields["annotation"])
-    return Q(segmentation=fields["segmentation"], label=fields["label"])
+        return Q(annotation=fields["annotation"], feature=feature)
+    return Q(
+        segmentation=fields["segmentation"], label=fields["label"], feature=feature
+    )
 
 
 def create_instance_mention(
@@ -914,6 +916,7 @@ def create_instance_mention(
     source: SourceSpec,
     event: models.MeasurementEvent | None = None,
     region: models.EntityKind | None = None,
+    feature: str = features.GENERAL,
 ) -> models.InstanceMention:
     name, fields = _source_fields(info, source)
     if (event is not None or region is not None) and (
@@ -935,9 +938,17 @@ def create_instance_mention(
             "Only an INSTANCE mask's label marks one thing; a SEMANTIC mask's label CLASSIFIES a kind"
         )
     thing = get_for_org(models.Entity, info, pk=entity)
+    features.check_link(
+        kind=thing.kind,
+        feature=feature,
+        verb=verb,
+        name=name,
+        fields=fields,
+        entity=thing,
+    )
     if verb == "MARKS":
         classified = (
-            models.ClassMention.objects.filter(_same_place(fields))
+            models.ClassMention.objects.filter(_same_place(fields, feature))
             .select_related("kind")
             .first()
         )
@@ -947,7 +958,7 @@ def create_instance_mention(
             )
     if verb == "MEASURES" and name == "anchor":
         said = models.InstanceMention.objects.filter(
-            anchor=fields["anchor"], entity=thing, verb=verb
+            anchor=fields["anchor"], entity=thing, verb=verb, feature=feature
         ).first()
         if said is not None:
             return _adopt(said, event, region)
@@ -958,6 +969,7 @@ def create_instance_mention(
         entity=thing,
         event=event,
         region=region,
+        feature=feature,
         creator=ctx.user,
         **fields,
     )
@@ -985,7 +997,12 @@ def _adopt(
 
 
 def create_class_mention(
-    info: Info, *, verb: str, kind: models.EntityKind, source: SourceSpec
+    info: Info,
+    *,
+    verb: str,
+    kind: models.EntityKind,
+    source: SourceSpec,
+    feature: str = features.GENERAL,
 ) -> models.ClassMention:
     name, fields = _source_fields(info, source)
     if name not in enums.CLASS_SOURCES[verb]:
@@ -1000,9 +1017,10 @@ def create_class_mention(
         raise ValueError(
             f"{kind.key} does not fluoresce: a channel detects a fluorophore (AF488, DAPI), not the reagent carrying it"
         )
+    features.check_link(kind=kind, feature=feature, verb=verb, name=name, fields=fields)
     if verb == "CLASSIFIES":
         marked = (
-            models.InstanceMention.objects.filter(_same_place(fields))
+            models.InstanceMention.objects.filter(_same_place(fields, feature))
             .select_related("entity__kind")
             .first()
         )
@@ -1012,7 +1030,12 @@ def create_class_mention(
             )
     ctx = CreationContext.from_info(info)
     return models.ClassMention.objects.create(
-        organization=ctx.organization, verb=verb, kind=kind, creator=ctx.user, **fields
+        organization=ctx.organization,
+        verb=verb,
+        kind=kind,
+        feature=feature,
+        creator=ctx.user,
+        **fields,
     )
 
 
@@ -1022,8 +1045,9 @@ def mention_labels(
     segmentation: str,
     instances: Sequence[tuple[int, str]],
     classes: Sequence[tuple[int, models.EntityKind]],
+    feature: str = features.GENERAL,
 ) -> tuple[list[models.InstanceMention], list[models.ClassMention]]:
-    """A whole mask's labels in one transaction: instance labels MARK entities, semantic ones CLASSIFY kinds."""
+    """A whole mask's labels in one transaction: instance labels MARK entities, semantic ones CLASSIFY kinds, every one as ``feature``."""
     with transaction.atomic():
         marked = [
             create_instance_mention(
@@ -1031,6 +1055,7 @@ def mention_labels(
                 verb="MARKS",
                 entity=entity,
                 source=SourceSpec(segmentation=segmentation, label=label),
+                feature=feature,
             )
             for label, entity in instances
         ]
@@ -1040,6 +1065,7 @@ def mention_labels(
                 verb="CLASSIFIES",
                 kind=kind,
                 source=SourceSpec(segmentation=segmentation, label=label),
+                feature=feature,
             )
             for label, kind in classes
         ]

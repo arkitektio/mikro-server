@@ -1,0 +1,296 @@
+"""Features: every link names one (`general` unless it says), a kind's curators declare the rest, and only a place said to *be* a feature is held to what it takes and how many."""
+
+import pytest
+from kante.context import HttpContext
+
+from core import models as core_models
+from mikro_server.schema import schema
+from tests import seed
+
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
+
+
+async def run(ctx: HttpContext, query: str, variables: dict) -> dict:
+    result = await schema.execute(query, context_value=ctx, variable_values=variables)
+    assert not result.errors, result.errors
+    assert result.data is not None
+    return result.data
+
+
+async def refused(ctx: HttpContext, query: str, variables: dict) -> str:
+    result = await schema.execute(query, context_value=ctx, variable_values=variables)
+    assert result.errors, result.data
+    return result.errors[0].message
+
+
+ENTITY = "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id kind { id } } }"
+FEATURES = """
+mutation F($input: SetKindFeaturesInput!) {
+  setKindFeatures(input: $input) { features { key cardinality parent general linkables { identifier } } }
+}
+"""
+MENTION = """
+mutation M($input: CreateInstanceMentionInput!) { createInstanceMention(input: $input) { id verb feature } }
+"""
+CLASSIFY = """
+mutation C($input: CreateClassMentionInput!) { createClassMention(input: $input) { id feature } }
+"""
+DRAW = "mutation D($input: CreateAnnotationInput!) { createAnnotation(input: $input) { id } }"
+ENTITY_FEATURES = """
+query Q($id: ID!) { entity(id: $id) { features { feature { key } marks { id } measures { id } } } }
+"""
+
+POINT_ONLY = {
+    "identifier": "@mikro/annotation",
+    "requires": [
+        {"key": "@mikro/annotation_kind", "operator": "IN", "value": ["POINT"]}
+    ],
+}
+OUTLINE = {
+    "identifier": "@mikro/annotation",
+    "requires": [
+        {
+            "key": "@mikro/annotation_kind",
+            "operator": "IN",
+            "value": ["POLYGON", "ELLIPSE"],
+        }
+    ],
+}
+NEURON_FEATURES = [
+    {"key": "soma", "cardinality": "ONE", "linkables": [OUTLINE]},
+    {"key": "ais", "description": "The axon initial segment"},
+    {
+        "key": "ais.start",
+        "cardinality": "ONE",
+        "description": "Where AnkG first rises above half its maximum",
+        "linkables": [POINT_ONLY],
+    },
+]
+
+
+async def neuron(ctx: HttpContext, name: str = "Neuron 7") -> tuple[str, str]:
+    data = await run(ctx, ENTITY, {"input": {"kindKey": "Neuron", "name": name}})
+    return data["createEntity"]["id"], data["createEntity"]["kind"]["id"]
+
+
+async def draw(ctx: HttpContext, scene: str, kind: str, vectors: list) -> str:
+    data = await run(
+        ctx, DRAW, {"input": {"scene": scene, "kind": kind, "vectors": vectors}}
+    )
+    return data["createAnnotation"]["id"]
+
+
+async def test_a_link_that_names_no_feature_is_to_the_whole_thing(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    cell, _ = await neuron(ctx)
+    scene = str((await seed.create_scene(ctx)).pk)
+    point = await draw(ctx, scene, "POINT", [[1.0, 2.0, 3.0]])
+
+    marked = await run(
+        ctx,
+        MENTION,
+        {"input": {"verb": "MARKS", "entity": cell, "source": {"annotation": point}}},
+    )
+    assert marked["createInstanceMention"]["feature"] == "general"
+
+    features = (await run(ctx, ENTITY_FEATURES, {"id": cell}))["entity"]["features"]
+    assert [f["feature"]["key"] for f in features] == ["general"]
+    assert features[0]["marks"] == [{"id": marked["createInstanceMention"]["id"]}]
+
+
+async def test_only_a_curator_declares_features(
+    authenticated_context: HttpContext, editor_context: HttpContext
+) -> None:
+    _, kind = await neuron(authenticated_context)
+    variables = {"input": {"kind": kind, "features": NEURON_FEATURES}}
+
+    await refused(editor_context, FEATURES, variables)
+
+    declared = (await run(authenticated_context, FEATURES, variables))[
+        "setKindFeatures"
+    ]["features"]
+    assert [(f["key"], f["parent"], f["general"]) for f in declared] == [
+        ("general", None, True),
+        ("soma", None, False),
+        ("ais", None, False),
+        ("ais.start", "ais", False),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("features", "says"),
+    [
+        ([{"key": "ais.start"}], "declare `ais` before it"),
+        ([{"key": "Soma"}], "lowercase"),
+        ([{"key": "soma"}, {"key": "soma"}], "twice"),
+        (
+            [
+                {
+                    "key": "trace",
+                    "linkables": [
+                        {
+                            "identifier": "@elektro/trace",
+                            "requires": [
+                                {
+                                    "key": "@elektro/x",
+                                    "operator": "EXISTS",
+                                    "value": True,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+            "cannot read",
+        ),
+        (
+            [
+                {
+                    "key": "start",
+                    "linkables": [
+                        {
+                            "identifier": "@mikro/annotation",
+                            "requires": [
+                                {
+                                    "key": "@mikro/nope",
+                                    "operator": "EXISTS",
+                                    "value": True,
+                                }
+                            ],
+                        }
+                    ],
+                }
+            ],
+            "not a descriptor",
+        ),
+    ],
+)
+async def test_a_declaration_is_refused_when_it_cannot_hold(
+    authenticated_context: HttpContext, features: list[dict], says: str
+) -> None:
+    _, kind = await neuron(authenticated_context)
+    message = await refused(
+        authenticated_context, FEATURES, {"input": {"kind": kind, "features": features}}
+    )
+    assert says in message
+
+
+async def test_a_place_is_a_feature_only_if_it_fits_and_only_once_when_it_is_one(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    cell, kind = await neuron(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
+    scene = str((await seed.create_scene(ctx)).pk)
+    point = await draw(ctx, scene, "POINT", [[1.0, 2.0, 3.0]])
+    other = await draw(ctx, scene, "POINT", [[4.0, 2.0, 3.0]])
+    polygon = await draw(
+        ctx, scene, "POLYGON", [[0.0, 0.0, 3.0], [5.0, 0.0, 3.0], [5.0, 5.0, 3.0]]
+    )
+
+    def mark(annotation: str, feature: str) -> dict:
+        return {
+            "input": {
+                "verb": "MARKS",
+                "entity": cell,
+                "source": {"annotation": annotation},
+                "feature": feature,
+            }
+        }
+
+    assert "takes @mikro/annotation" in await refused(
+        ctx, MENTION, mark(polygon, "ais.start")
+    )
+    assert "no feature `dendrite`" in await refused(
+        ctx, MENTION, mark(point, "dendrite")
+    )
+    started = await run(ctx, MENTION, mark(point, "ais.start"))
+    assert started["createInstanceMention"]["feature"] == "ais.start"
+    assert "already has its `ais.start`" in await refused(
+        ctx, MENTION, mark(other, "ais.start")
+    )
+    # The same shape may be several features: `general` beside `ais.start`.
+    await run(ctx, MENTION, mark(point, "general"))
+    await run(ctx, MENTION, mark(polygon, "soma"))
+
+    keyed = {
+        f["feature"]["key"]: len(f["marks"])
+        for f in (await run(ctx, ENTITY_FEATURES, {"id": cell}))["entity"]["features"]
+    }
+    assert keyed == {"general": 1, "soma": 1, "ais": 0, "ais.start": 1}
+
+
+async def test_data_about_a_feature_is_held_to_neither_its_linkables_nor_its_count(
+    authenticated_context: HttpContext,
+) -> None:
+    """Two calcium traces both measure the soma, which only one outline may be."""
+    ctx = authenticated_context
+    cell, kind = await neuron(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
+    traces = [
+        await seed.create_array_dataset(ctx, name, axes=seed.YX_AXES, shapes=[[8, 8]])
+        for name in ("Trace 1", "Trace 2")
+    ]
+    for trace in traces:
+        anchor = await core_models.CoordinateAnchor.objects.acreate(
+            dataset=trace, organization=ctx.request.organization, coordinates={}
+        )
+        measured = await run(
+            ctx,
+            MENTION,
+            {
+                "input": {
+                    "verb": "MEASURES",
+                    "entity": cell,
+                    "source": {"anchor": str(anchor.pk)},
+                    "feature": "soma",
+                }
+            },
+        )
+        assert measured["createInstanceMention"]["feature"] == "soma"
+
+    soma = next(
+        f
+        for f in (await run(ctx, ENTITY_FEATURES, {"id": cell}))["entity"]["features"]
+        if f["feature"]["key"] == "soma"
+    )
+    assert (len(soma["marks"]), len(soma["measures"])) == (0, 2)
+
+
+async def test_a_feature_links_hold_cannot_be_dropped_or_narrowed_past_them(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    cell, kind = await neuron(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
+    scene = str((await seed.create_scene(ctx)).pk)
+    polygon = await draw(
+        ctx, scene, "POLYGON", [[0.0, 0.0, 3.0], [5.0, 0.0, 3.0], [5.0, 5.0, 3.0]]
+    )
+    await run(
+        ctx,
+        CLASSIFY,
+        {
+            "input": {
+                "verb": "CLASSIFIES",
+                "kindKey": "Neuron",
+                "source": {"annotation": polygon},
+                "feature": "soma",
+            }
+        },
+    )
+
+    dropped = [f for f in NEURON_FEATURES if f["key"] != "soma"]
+    assert "Links name `soma`" in await refused(
+        ctx, FEATURES, {"input": {"kind": kind, "features": dropped}}
+    )
+    narrowed = [
+        {**f, "linkables": [POINT_ONLY]} if f["key"] == "soma" else f
+        for f in NEURON_FEATURES
+    ]
+    assert "is none of them" in await refused(
+        ctx, FEATURES, {"input": {"kind": kind, "features": narrowed}}
+    )
+    assert cell

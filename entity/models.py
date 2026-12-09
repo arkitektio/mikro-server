@@ -47,6 +47,12 @@ class EntityKind(Described, Made):
         blank=True,
         help_text="What its entities record: `[{key, type, unit, choices}]`, as protocol parameters",
     )
+    features = models.JSONField(
+        default=list,
+        blank=True,
+        db_default=models.Value([], output_field=models.JSONField()),
+        help_text="Its features, the parts a link names: `[{key, label, description, cardinality, linkables: [{identifier, requires}]}]`. `general` (the whole thing) is implicit; declaring it narrows it",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta(Described.Meta, Made.Meta):
@@ -233,6 +239,12 @@ class Mention(Made):
         help_text="The anchor carrying the mask's Segmentation spoke; `label` names the value",
     )
     label = models.BigIntegerField(null=True, blank=True)
+    feature = models.CharField(
+        max_length=200,
+        default=enums.GENERAL_FEATURE,
+        db_default=enums.GENERAL_FEATURE,
+        help_text="Which feature of the entity or kind: `general` (the whole thing), or one its kind declares (`soma`, `ais.start`)",
+    )
     scalar = models.ForeignKey(
         "core.ScalarDataset",
         on_delete=models.CASCADE,
@@ -463,6 +475,9 @@ class InstanceMention(Mention):
     class Meta(Mention.Meta):
         indexes = [
             models.Index(fields=["entity", "verb"], name="instance_mention_entity_idx"),
+            models.Index(
+                fields=["entity", "feature"], name="instance_mention_feature_idx"
+            ),
         ]
         constraints = [
             Mention.one_source("instance_mention_has_one_source"),
@@ -472,22 +487,22 @@ class InstanceMention(Mention):
                 name="only_measured_data_has_event_or_region",
             ),
             models.UniqueConstraint(
-                fields=["anchor", "entity"],
+                fields=["anchor", "entity", "feature"],
                 condition=Q(anchor__isnull=False),
                 name="one_measure_per_anchor_entity",
             ),
             models.UniqueConstraint(
-                fields=["scalar", "entity"],
+                fields=["scalar", "entity", "feature"],
                 condition=Q(scalar__isnull=False),
                 name="one_measure_per_scalar_entity",
             ),
             models.UniqueConstraint(
-                fields=["annotation"],
+                fields=["annotation", "feature"],
                 condition=Q(annotation__isnull=False),
                 name="one_mark_per_annotation",
             ),
             models.UniqueConstraint(
-                fields=["segmentation", "label"],
+                fields=["segmentation", "label", "feature"],
                 condition=Q(segmentation__isnull=False),
                 name="one_mark_per_instance_label",
             ),
@@ -509,17 +524,17 @@ class ClassMention(Mention):
         constraints = [
             Mention.one_source("class_mention_has_one_source"),
             models.UniqueConstraint(
-                fields=["anchor", "kind"],
+                fields=["anchor", "kind", "feature"],
                 condition=Q(anchor__isnull=False),
                 name="one_label_per_anchor_kind",
             ),
             models.UniqueConstraint(
-                fields=["annotation"],
+                fields=["annotation", "feature"],
                 condition=Q(annotation__isnull=False),
                 name="one_class_per_annotation",
             ),
             models.UniqueConstraint(
-                fields=["segmentation", "label"],
+                fields=["segmentation", "label", "feature"],
                 condition=Q(segmentation__isnull=False),
                 name="one_class_per_semantic_label",
             ),

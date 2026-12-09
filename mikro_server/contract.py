@@ -102,12 +102,18 @@ ROLES = [
         key="mikro_annotator",
         description="Annotate images, also as a guest in a collaboration.",
     ),
+    Role(
+        key="mikro_curator",
+        description="Curate the lab's kinds: declare the features (soma, AIS start) links name.",
+    ),
 ]
 
 #: The role every write asks for, and the one that annotates without it.
 EDITOR = "mikro_editor"
 ANNOTATOR = "mikro_annotator"
 ADMIN = "mikro_admin"
+#: Who declares a kind's features; ``mikro_admin`` holds it too.
+CURATOR = "mikro_curator"
 
 
 def _keys(descriptors: list[Descriptor]) -> list[str]:

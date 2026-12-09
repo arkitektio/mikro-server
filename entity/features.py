@@ -1,0 +1,331 @@
+"""Features: the named parts of a kind a link points at (`soma`, `ais.start`), and the checks a link meets.
+
+A kind declares its features (``EntityKind.features``); ``general``, the whole thing, is always
+there. Every mention names one. Only a link that says a place *is* the feature (MARKS,
+CLASSIFIES: a shape, a mask label) is held to the feature's linkables and cardinality; data
+*about* a feature (MEASURES, LABELS) only names one the kind declares.
+
+A linkable is a structure identifier and, for one of mikro's own, a port-style ``requires`` on
+its descriptors. mikro reads only its own descriptors, so another service's identifier is
+accepted bare, and a mask label (``@mikro/masklabel``) has none to require.
+"""
+
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from arkitekt_service.service.requires import Json
+from django.db.models import Count, Model, Q
+
+from core import models as core_models
+from entity import enums, models
+
+GENERAL = enums.GENERAL_FEATURE
+FEATURE_KEY = re.compile(enums.FEATURE_KEY_PATTERN)
+IDENTIFIER = re.compile(r"^@[a-z0-9_-]+/[a-z0-9_]+$")
+
+#: A label of an instance or semantic mask: no row of its own, so no descriptors.
+MASK_LABEL = "@mikro/masklabel"
+
+_CARDINALITIES = {c.value for c in enums.FeatureCardinalityChoices}
+MARKS = enums.InstanceVerbChoices.MARKS.value
+CLASSIFIES = enums.ClassVerbChoices.CLASSIFIES.value
+
+#: The implicit ``general`` feature, as a kind that declares none has it.
+DEFAULT_GENERAL: dict = {
+    "key": GENERAL,
+    "label": "General",
+    "description": "The whole thing",
+    "cardinality": enums.FeatureCardinalityChoices.MANY.value,
+    "linkables": [],
+}
+
+
+@dataclass(frozen=True)
+class Requirement:
+    """One stored ``{key, operator, value}``, in the shape ``requires_q`` reads."""
+
+    key: str
+    operator: str
+    value: Json
+
+
+def _service():  # noqa: ANN202 -- the service object; imported late, it binds the models
+    from mikro_server.service import service
+
+    return service
+
+
+def declared(kind: models.EntityKind) -> list[dict]:
+    """The kind's features, ``general`` first: as declared, or the default when it narrows nothing."""
+    return _with_general(kind.features or [])
+
+
+def _with_general(features: Sequence[dict]) -> list[dict]:
+    general = next((f for f in features if f["key"] == GENERAL), None)
+    rest = [f for f in features if f["key"] != GENERAL]
+    narrowed = {k: v for k, v in (general or {}).items() if v is not None}
+    return [{**DEFAULT_GENERAL, **narrowed}, *rest]
+
+
+def feature_of(
+    kind: models.EntityKind, key: str, features: Sequence[dict] | None = None
+) -> dict:
+    """The declared feature of this key (of ``features``, when given, as the kind would declare them); refused, naming the declared ones, when there is none."""
+    features = _with_general((kind.features or []) if features is None else features)
+    found = next((f for f in features if f["key"] == key), None)
+    if found is None:
+        keys = ", ".join(f["key"] for f in features)
+        raise ValueError(
+            f"{kind.key} has no feature `{key}`: it declares {keys}. A curator adds features with `setKindFeatures`"
+        )
+    return found
+
+
+# --- declaring ------------------------------------------------------------------------------
+
+
+def _requirements(linkable: dict) -> list[Requirement]:
+    return [
+        Requirement(key=r["key"], operator=r["operator"], value=r.get("value"))
+        for r in linkable.get("requires") or []
+    ]
+
+
+def _check_linkable(feature: str, linkable: dict) -> None:
+    identifier = linkable.get("identifier") or ""
+    if not IDENTIFIER.match(identifier):
+        raise ValueError(
+            f"`{feature}` links {identifier!r}: an identifier is `@<service>/<model>`, e.g. `@mikro/annotation`"
+        )
+    requirements = _requirements(linkable)
+    if not requirements:
+        return
+    structure = _service().structure_for(identifier)
+    if structure is None or not isinstance(structure.model, type):
+        raise ValueError(
+            f"`{feature}` requires descriptors of {identifier}, which mikro cannot read: link it without `requires`"
+        )
+    # Refuses a key the structure does not declare and a malformed constraint, as a filter would.
+    _service().requires(structure.model, requirements)
+
+
+def check_declarations(features: Sequence[dict]) -> None:
+    """Keys well formed and unique, parents declared before their parts, cardinalities and linkables valid."""
+    seen: set[str] = set()
+    for feature in features:
+        key = feature.get("key") or ""
+        if not FEATURE_KEY.match(key):
+            raise ValueError(
+                f"A feature key is a lowercase word or a dotted path (`soma`, `ais.start`), not {key!r}"
+            )
+        if key in seen:
+            raise ValueError(f"The feature `{key}` is declared twice")
+        if key.startswith(f"{GENERAL}."):
+            raise ValueError(
+                f"`{key}`: `{GENERAL}` is the whole thing and has no parts; declare `{key.split('.', 1)[1]}`"
+            )
+        parent = key.rpartition(".")[0]
+        if parent and parent not in seen:
+            raise ValueError(
+                f"`{key}` is part of `{parent}`: declare `{parent}` before it"
+            )
+        if feature.get("cardinality", "MANY") not in _CARDINALITIES:
+            raise ValueError(
+                f"`{key}` has the cardinality {feature.get('cardinality')!r}: ONE or MANY"
+            )
+        for linkable in feature.get("linkables") or []:
+            _check_linkable(key, linkable)
+        seen.add(key)
+
+
+def _is_links(kind: models.EntityKind, key: str) -> tuple[Q, Q]:
+    """The places said to *be* this feature: instance marks on the kind's entities, and class mentions of the kind."""
+    instance = Q(entity__kind=kind, feature=key, verb=MARKS)
+    klass = Q(kind=kind, feature=key, verb=CLASSIFIES)
+    return instance, klass
+
+
+def set_kind_features(kind: models.EntityKind, features: list[dict]) -> None:
+    """Declare a kind's features. One still named by a link stays, and the links a feature holds keep fitting it."""
+    normalized = [
+        {
+            "key": f["key"],
+            "label": f.get("label") or None,
+            "description": f.get("description") or None,
+            "cardinality": f.get("cardinality") or "MANY",
+            "linkables": [
+                {
+                    "identifier": linkable["identifier"],
+                    "requires": [
+                        {
+                            "key": r["key"],
+                            "operator": r["operator"],
+                            "value": r.get("value"),
+                        }
+                        for r in linkable.get("requires") or []
+                    ],
+                }
+                for linkable in f.get("linkables") or []
+            ],
+        }
+        for f in features
+    ]
+    check_declarations(normalized)
+    new = {f["key"]: f for f in normalized}
+    dropped = {f["key"] for f in declared(kind)} - set(new) - {GENERAL}
+    for key in sorted(dropped):
+        named = (
+            models.InstanceMention.objects.filter(
+                entity__kind=kind, feature=key
+            ).exists()
+            or models.ClassMention.objects.filter(kind=kind, feature=key).exists()
+        )
+        if named:
+            raise ValueError(
+                f"Links name `{key}` of {kind.key}; delete them before dropping the feature"
+            )
+    stated = {f["key"] for f in normalized}
+    for key in sorted(stated):
+        feature = feature_of(kind, key, normalized)
+        instance, klass = _is_links(kind, key)
+        for mention in models.InstanceMention.objects.filter(instance).select_related(
+            "anchor", "annotation", "scalar"
+        ):
+            check_fits(feature, kind, _place_of(mention))
+        for mention in models.ClassMention.objects.filter(klass).select_related(
+            "anchor", "annotation"
+        ):
+            check_fits(feature, kind, _place_of(mention))
+        if feature["cardinality"] == enums.FeatureCardinalityChoices.ONE.value:
+            crowded = (
+                models.InstanceMention.objects.filter(instance)
+                .values("entity")
+                .order_by()
+                .annotate(n=Count("id"))
+                .filter(n__gt=1)
+                .values_list("entity", flat=True)[:5]
+            )
+            if crowded:
+                raise ValueError(
+                    f"Entities {', '.join(map(str, crowded))} have several `{key}`; it can only be ONE once they have one each"
+                )
+    kind.features = normalized
+    kind.save(update_fields=["features"])
+
+
+# --- linking --------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Place:
+    """What a link points from, as a feature's linkables judge it: an identifier and, for mikro's own, its row."""
+
+    identifier: str
+    row: Model | None
+    name: str
+
+
+def place_of(name: str, fields: dict) -> Place:
+    """The place a mention's source fields name."""
+    if name == "annotation":
+        return Place("@mikro/annotation", fields["annotation"], "this shape")
+    if name == "segmentation":
+        return Place(MASK_LABEL, None, f"mask label {fields['label']}")
+    if name == "scalar":
+        return Place("@mikro/scalardataset", fields["scalar"], "this scalar")
+    anchor: core_models.CoordinateAnchor = fields["anchor"]
+    for attribute, identifier in (
+        ("dataset", "@mikro/arraydataset"),
+        ("table", "@mikro/tabledataset"),
+        ("sparse", "@mikro/sparsedataset"),
+    ):
+        container = getattr(anchor, attribute, None)
+        if container is not None:
+            return Place(identifier, container, "this dataset")
+    return Place("@mikro/coordinateanchor", anchor, "this anchor")
+
+
+def _place_of(mention: models.InstanceMention | models.ClassMention) -> Place:
+    if getattr(mention, "annotation_id", None) is not None:
+        return place_of("annotation", {"annotation": mention.annotation})
+    if getattr(mention, "segmentation_id", None) is not None:
+        return place_of("segmentation", {"label": mention.label})
+    if getattr(mention, "scalar_id", None) is not None:
+        return place_of("scalar", {"scalar": mention.scalar})  # type: ignore[attr-defined]
+    return place_of("anchor", {"anchor": mention.anchor})
+
+
+def _fits_linkable(place: Place, linkable: dict) -> bool:
+    if linkable["identifier"] != place.identifier:
+        return False
+    requirements = _requirements(linkable)
+    if not requirements:
+        return True
+    if place.row is None:
+        return False
+    model = type(place.row)
+    return (
+        model._default_manager.filter(pk=place.row.pk)  # type: ignore[attr-defined]
+        .filter(_service().requires(model, requirements))
+        .exists()
+    )
+
+
+def _spelled(linkable: dict) -> str:
+    requirements = linkable.get("requires") or []
+    if not requirements:
+        return linkable["identifier"]
+    said = ", ".join(
+        f"{r['key']} {r['operator']} {r.get('value')!r}" for r in requirements
+    )
+    return f"{linkable['identifier']} ({said})"
+
+
+def check_fits(feature: dict, kind: models.EntityKind, place: Place) -> None:
+    """Refuse a place the feature does not take: none of its linkables fits. No linkables take anything."""
+    linkables = feature.get("linkables") or []
+    if not linkables or any(_fits_linkable(place, linkable) for linkable in linkables):
+        return
+    takes = "; ".join(_spelled(linkable) for linkable in linkables)
+    raise ValueError(
+        f"`{feature['key']}` of {kind.key} takes {takes}, and {place.name} ({place.identifier}) is none of them"
+    )
+
+
+def check_link(
+    *,
+    kind: models.EntityKind,
+    feature: str,
+    verb: str,
+    name: str,
+    fields: dict,
+    entity: models.Entity | None = None,
+) -> None:
+    """Refuse a link to an undeclared feature; for an *is* link also a place it does not take, or a second ONE."""
+    declaration = feature_of(kind, feature)
+    if verb not in enums.IS_VERBS:
+        return
+    check_fits(declaration, kind, place_of(name, fields))
+    if (
+        entity is None
+        or declaration["cardinality"] != enums.FeatureCardinalityChoices.ONE.value
+    ):
+        return
+    taken = (
+        models.InstanceMention.objects.filter(
+            entity=entity, feature=feature, verb=MARKS
+        )
+        .exclude(_same_place(name, fields))
+        .first()
+    )
+    if taken is not None:
+        raise ValueError(
+            f"'{entity.name}' already has its `{feature}` (mention {taken.pk}); it has one, so delete that link first"
+        )
+
+
+def _same_place(name: str, fields: dict) -> Q:
+    if name == "segmentation":
+        return Q(segmentation=fields["segmentation"], label=fields["label"])
+    return Q(**{name: fields[name]})
