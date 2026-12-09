@@ -146,7 +146,15 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
     if type_ == "RELATES":
         return _relates_key(info, kind, spec)
     if spec.get("each"):
-        return (type_, None, None, None, None, _marked_column(kind, type_, spec.get("attribute")), None)
+        return (
+            type_,
+            None,
+            None,
+            None,
+            None,
+            _marked_column(kind, type_, spec.get("attribute")),
+            None,
+        )
     if type_ == FLUORESCES:
         _check_peaks(spec.get("excitation"), spec.get("emission"))
         if spec.get("emission") is None:
@@ -154,7 +162,9 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
         return (type_, None, spec.get("excitation"), spec["emission"], None, None, None)
     if type_ == "EXPIRES":
         if spec.get("expires_on") is None:
-            raise ValueError(f"Say the day every {kind.key} expires, or make it each one's own")
+            raise ValueError(
+                f"Say the day every {kind.key} expires, or make it each one's own"
+            )
         return (type_, None, None, None, spec["expires_on"], None, None)
     target = get_for_org(models.EntityKind, info, pk=spec["target"])
     if target.pk == kind.pk:
@@ -229,18 +239,30 @@ def _set_behaviours(
         raise ValueError(f"{kind.key} marks one column for each thing each one does")
     rows = models.KindBehaviour.objects.filter(kind=kind)
     have = {
-        (r.type, r.target_id, r.excitation, r.emission, r.expires_on, r.attribute, r.relation_id): r
+        (
+            r.type,
+            r.target_id,
+            r.excitation,
+            r.emission,
+            r.expires_on,
+            r.attribute,
+            r.relation_id,
+        ): r
         for r in rows
     }
     glows = {key for key in have if key[0] == FLUORESCES and key[5] is None}
-    if add and glows and any(
-        k[0] == FLUORESCES and k[5] is None and k not in glows for k in wanted
+    if (
+        add
+        and glows
+        and any(k[0] == FLUORESCES and k[5] is None and k not in glows for k in wanted)
     ):
         # Two sources disagreeing on its peaks: one is wrong, not a second fluorescence.
         raise ValueError(
             f"{kind.key} already fluoresces at other peaks; change them with `updateEntityKind`"
         )
-    if add and set(columns) & {k[0] for k in have if k[5] is not None and k not in wanted}:
+    if add and set(columns) & {
+        k[0] for k in have if k[5] is not None and k not in wanted
+    }:
         raise ValueError(
             f"{kind.key} already marks another column for that; change it with `updateEntityKind`"
         )
@@ -617,7 +639,9 @@ def check_kind_lists(kind: models.EntityKind, values: dict) -> None:
         if missing:
             raise ValueError(f"`{key}`: there is no kind {', '.join(missing)}")
         if str(kind.pk) in ids:
-            raise ValueError(f"`{key}`: an entity of {kind.key} cannot name its own kind")
+            raise ValueError(
+                f"`{key}`: an entity of {kind.key} cannot name its own kind"
+            )
         values[key] = list(dict.fromkeys(ids))
 
 
@@ -751,7 +775,9 @@ def document_text(document: object) -> str:
             return caption if isinstance(caption, str) else ""
         children = [c for c in node.get("children") or [] if isinstance(c, dict)]
         if any(isinstance(c.get("text"), str) for c in children):
-            return "".join(text(child) for child in children)  # a block of text and inlines
+            return "".join(
+                text(child) for child in children
+            )  # a block of text and inlines
         return "\n".join(t for t in (text(child) for child in children) if t)
 
     if not isinstance(document, list):
@@ -788,8 +814,7 @@ def check_media(info: Info, document: object) -> list[Any]:
     if not ids:
         return []
     stores = {
-        str(s.pk): s
-        for s in for_org(core_models.MediaStore, info).filter(pk__in=ids)
+        str(s.pk): s for s in for_org(core_models.MediaStore, info).filter(pk__in=ids)
     }
     for id_ in ids:
         store = stores.get(id_)
@@ -1384,6 +1409,19 @@ def create_instance_mention(
         ).first()
         if said is not None:
             return _adopt(said, event, region)
+    # A place is one thing: data is of one feature of one thing, a shape or mask label is one.
+    other = (
+        models.InstanceMention.objects.filter(**_place_fields(name, fields))
+        .select_related("entity")
+        .first()
+    )
+    if other is not None:
+        said_feature = (
+            "" if other.feature == features.GENERAL else f"the {other.feature} of "
+        )
+        raise ValueError(
+            f"This {name} is already {said_feature}'{other.entity.name}' (mention {other.pk}); a place is one thing, so unlink that first"
+        )
     ctx = CreationContext.from_info(info)
     return models.InstanceMention.objects.create(
         organization=ctx.organization,
@@ -1395,6 +1433,13 @@ def create_instance_mention(
         creator=ctx.user,
         **fields,
     )
+
+
+def _place_fields(name: str, fields: dict) -> dict:
+    """The fields naming one place: a mask label is its segmentation and label."""
+    if name == "segmentation":
+        return {"segmentation": fields["segmentation"], "label": fields["label"]}
+    return {name: fields[name]}
 
 
 def _adopt(

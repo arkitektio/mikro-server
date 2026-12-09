@@ -216,7 +216,7 @@ async def test_a_declaration_is_refused_when_it_cannot_hold(
     assert says in message
 
 
-async def test_a_place_is_a_feature_only_if_it_fits_and_only_once_when_it_is_one(
+async def test_a_place_is_one_feature_of_one_thing_if_it_fits_and_only_once_when_it_is_one(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
@@ -250,15 +250,15 @@ async def test_a_place_is_a_feature_only_if_it_fits_and_only_once_when_it_is_one
     assert "already has its `ais.start`" in await refused(
         ctx, MENTION, mark(other, "ais.start")
     )
-    # The same shape may be several features: `general` beside `ais.start`.
-    await run(ctx, MENTION, mark(point, "general"))
+    # A place is one thing: the point is the AIS start, not also the whole neuron.
+    assert "a place is one thing" in await refused(ctx, MENTION, mark(point, "general"))
     await run(ctx, MENTION, mark(polygon, "soma"))
 
     keyed = {
         f["feature"]["key"]: len(f["marks"])
         for f in (await run(ctx, ENTITY_FEATURES, {"id": cell}))["entity"]["features"]
     }
-    assert keyed == {"general": 1, "soma": 1, "ais": 0, "ais.start": 1}
+    assert keyed == {"general": 0, "soma": 1, "ais": 0, "ais.start": 1}
 
 
 async def test_data_about_a_feature_comes_from_what_it_takes_but_is_not_counted(
