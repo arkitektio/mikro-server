@@ -35,21 +35,22 @@ def forward(apps, schema_editor):
             for entity in model.objects.filter(kind_id=row.kind_id).exclude(expires_on=None):
                 entity.attributes = {**(entity.attributes or {}), key: entity.expires_on.isoformat()}
                 model.objects.filter(pk=entity.pk).update(attributes=entity.attributes)
-    # CARRIES is no longer a choice the model takes: read and rewrite it in SQL.
+    # CARRIES is no longer a choice the model takes: its rows are read and rewritten in SQL only.
+    EntityKind = apps.get_model("entity", "EntityKind")
     table = KindBehaviour._meta.db_table
     with schema_editor.connection.cursor() as cursor:
-        cursor.execute(f"SELECT id FROM {table} WHERE type = 'CARRIES'")
-        carrying = [pk for (pk,) in cursor.fetchall()]
-    for row in KindBehaviour.objects.filter(pk__in=carrying):
-        key = _column(row.kind, "bears", "KINDS")
+        cursor.execute(f"SELECT id, kind_id FROM {table} WHERE type = 'CARRIES'")
+        carrying = cursor.fetchall()
+    for pk, kind_id in carrying:
+        key = _column(EntityKind.objects.get(pk=kind_id), "bears", "KINDS")
         with schema_editor.connection.cursor() as cursor:
             cursor.execute(
                 f"UPDATE {table} SET type = 'BEARS', attribute = %s WHERE id = %s",
-                [key, row.pk],
+                [key, pk],
             )
         carried: dict[int, list[str]] = {}
-        for entity_id, kind_id in CarriedKind.objects.filter(entity__kind_id=row.kind_id).values_list("entity_id", "kind_id"):
-            carried.setdefault(entity_id, []).append(str(kind_id))
+        for entity_id, borne in CarriedKind.objects.filter(entity__kind_id=kind_id).values_list("entity_id", "kind_id"):
+            carried.setdefault(entity_id, []).append(str(borne))
         for entity in Entity.objects.filter(pk__in=carried):
             entity.attributes = {**(entity.attributes or {}), key: sorted(carried[entity.pk], key=int)}
             Entity.objects.filter(pk=entity.pk).update(attributes=entity.attributes)
