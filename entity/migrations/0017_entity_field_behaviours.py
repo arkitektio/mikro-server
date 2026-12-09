@@ -44,9 +44,12 @@ class Migration(migrations.Migration):
             model_name='kindbehaviour',
             constraint=models.CheckConstraint(condition=models.Q(models.Q(('type__in', ['BINDS', 'BEARS']), _negated=True), models.Q(('emission__isnull', True), ('excitation__isnull', True), ('target__isnull', False)), _connector='OR'), name='a_bond_has_a_target'),
         ),
+        # CARRIES left the choices since (0024 rewrites its rows in SQL), and a check
+        # naming a value the field no longer knows cannot be built: a fresh database
+        # failed here. 0023 drops this constraint by name, so it only lives in between.
         migrations.AddConstraint(
             model_name='kindbehaviour',
-            constraint=models.CheckConstraint(condition=models.Q(models.Q(('type__in', ['EXPIRES', 'CARRIES']), _negated=True), models.Q(('emission__isnull', True), ('excitation__isnull', True), ('target__isnull', True)), _connector='OR'), name='an_entity_field_is_bare'),
+            constraint=models.CheckConstraint(condition=models.Q(models.Q(('type__in', ['EXPIRES']), _negated=True), models.Q(('emission__isnull', True), ('excitation__isnull', True), ('target__isnull', True)), _connector='OR'), name='an_entity_field_is_bare'),
         ),
         migrations.AddField(
             model_name='carriedkind',
