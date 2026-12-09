@@ -303,7 +303,9 @@ class Query:
     relation_types: list[entity_types.RelationType] = field(
         description="List relation types: the curated ways entities relate (Synapses onto, Littermate of)"
     )
-    relation_type: entity_types.RelationType = field(description="Get a relation type by ID")
+    relation_type: entity_types.RelationType = field(
+        description="Get a relation type by ID"
+    )
     relations: list[entity_types.Relation] = field(
         description="List relations between entities; archived ones (their source's kind no longer relates that way) are left out"
     )

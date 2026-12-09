@@ -157,7 +157,9 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         if value.kinds:
             q |= Q(**{f"{prefix}kind_id__in": [str(k) for k in value.kinds]})
         if value.categories:
-            q |= Q(**{f"{prefix}kind__category__in": [c.value for c in value.categories]})
+            q |= Q(
+                **{f"{prefix}kind__category__in": [c.value for c in value.categories]}
+            )
         if value.tags:
             q |= Q(**{f"{prefix}kind__tags__overlap": kind_tags.normalized(value.tags)})
         return q
@@ -225,7 +227,9 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
     def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}kind_id": value})
 
-    @kante.filter_field(description="Only entities of one of these kinds (their ids); empty, any")
+    @kante.filter_field(
+        description="Only entities of one of these kinds (their ids); empty, any"
+    )
     def kinds(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
         return Q(**{f"{prefix}kind_id__in": value}) if value else Q()
 
@@ -610,7 +614,9 @@ class MeasurementEventFilter(IdsFilterMixin, OwnedFilterMixin):
 class RelationTypeFilter(IdsFilterMixin, OwnedFilterMixin):
     id: auto
 
-    @kante.filter_field(description="Search label and inverse label (case-insensitive substring)")
+    @kante.filter_field(
+        description="Search label and inverse label (case-insensitive substring)"
+    )
     def search(self, info: Info, value: str, prefix: str) -> Q:
         return Q(**{f"{prefix}label__icontains": value}) | Q(
             **{f"{prefix}inverse_label__icontains": value}
@@ -620,7 +626,9 @@ class RelationTypeFilter(IdsFilterMixin, OwnedFilterMixin):
         description="Only types that may point to this kind: those naming it, and those pointing to any"
     )
     def points_to(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return Q(**{f"{prefix}targets": value}) | Q(**{f"{prefix}targets__isnull": True})
+        return Q(**{f"{prefix}targets": value}) | Q(
+            **{f"{prefix}targets__isnull": True}
+        )
 
 
 @kante.filter_type(models.Relation)

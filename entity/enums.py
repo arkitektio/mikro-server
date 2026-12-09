@@ -47,7 +47,12 @@ class BehaviourTypeChoices(models.TextChoices):
 
 
 #: What a behaviour different for each entity marks: the type of the column holding each one's own value.
-COLUMN_TYPES = {"FLUORESCES": "PEAKS", "BINDS": "KINDS", "BEARS": "KINDS", "EXPIRES": "DATE"}
+COLUMN_TYPES = {
+    "FLUORESCES": "PEAKS",
+    "BINDS": "KINDS",
+    "BEARS": "KINDS",
+    "EXPIRES": "DATE",
+}
 #: The column it declares when none is named.
 DEFAULT_COLUMNS = {
     "FLUORESCES": "peaks",

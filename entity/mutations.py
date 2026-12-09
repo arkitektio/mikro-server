@@ -73,7 +73,9 @@ class EachOwnInput:
     )
 
 
-@strawberry.input(description="Every one of a kind relates to a kind, by a relation type")
+@strawberry.input(
+    description="Every one of a kind relates to a kind, by a relation type"
+)
 class RelatesInput:
     relation: strawberry.ID = strawberry.field(description="The relation type")
     target: strawberry.ID = strawberry.field(
@@ -123,7 +125,11 @@ def _behaviour(b: BehaviourInput) -> dict:
     if b.expires:
         return {"type": "EXPIRES", "expires_on": b.expires}
     if b.relates:
-        return {"type": "RELATES", "relation": b.relates.relation, "target": b.relates.target}
+        return {
+            "type": "RELATES",
+            "relation": b.relates.relation,
+            "target": b.relates.target,
+        }
     if not b.each:
         raise ValueError(
             "Say one thing it does: fluoresces, binds, bears, expires, relates or each"
@@ -385,7 +391,9 @@ class CreateRelationTypeInput:
     )
 
 
-def create_relation_type(info: Info, input: CreateRelationTypeInput) -> types.RelationType:
+def create_relation_type(
+    info: Info, input: CreateRelationTypeInput
+) -> types.RelationType:
     with transaction.atomic():
         made = relations.create_type(
             info,
@@ -397,7 +405,9 @@ def create_relation_type(info: Info, input: CreateRelationTypeInput) -> types.Re
     return cast(types.RelationType, made)
 
 
-@strawberry.input(description="Relabel a relation type or change what it may point to (curators)")
+@strawberry.input(
+    description="Relabel a relation type or change what it may point to (curators)"
+)
 class UpdateRelationTypeInput:
     id: strawberry.ID
     label: str | None = None
@@ -409,7 +419,9 @@ class UpdateRelationTypeInput:
     targets: list[strawberry.ID] | None = None
 
 
-def update_relation_type(info: Info, input: UpdateRelationTypeInput) -> types.RelationType:
+def update_relation_type(
+    info: Info, input: UpdateRelationTypeInput
+) -> types.RelationType:
     type_ = get_for_org(models.RelationType, info, pk=input.id)
     given = input.inverse_label is not strawberry.UNSET
     with transaction.atomic():
@@ -425,7 +437,9 @@ def update_relation_type(info: Info, input: UpdateRelationTypeInput) -> types.Re
     return cast(types.RelationType, type_)
 
 
-@strawberry.input(description="Delete a relation type no kind and no relation uses (curators)")
+@strawberry.input(
+    description="Delete a relation type no kind and no relation uses (curators)"
+)
 class DeleteRelationTypeInput:
     id: strawberry.ID
 
@@ -443,13 +457,16 @@ class CreateRelationInput:
     source: strawberry.ID
     target: strawberry.ID
     source_feature: str | None = strawberry.field(
-        default=None, description="The source's feature it starts at (its AIS); omitted, the whole thing"
+        default=None,
+        description="The source's feature it starts at (its AIS); omitted, the whole thing",
     )
     target_feature: str | None = strawberry.field(
-        default=None, description="The target's feature it ends at; omitted, the whole thing"
+        default=None,
+        description="The target's feature it ends at; omitted, the whole thing",
     )
     event: strawberry.ID | None = strawberry.field(
-        default=None, description="The protocol event that shows it; omitted, it is asserted"
+        default=None,
+        description="The protocol event that shows it; omitted, it is asserted",
     )
 
 
@@ -486,7 +503,9 @@ class DeleteKindRelationsInput:
     type: strawberry.ID
 
 
-def delete_kind_relations(info: Info, input: DeleteKindRelationsInput) -> types.EntityKind:
+def delete_kind_relations(
+    info: Info, input: DeleteKindRelationsInput
+) -> types.EntityKind:
     kind = get_for_org(models.EntityKind, info, pk=input.kind)
     type_ = get_for_org(models.RelationType, info, pk=input.type)
     with transaction.atomic():

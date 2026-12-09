@@ -4,6 +4,7 @@ from typing import Annotated, cast
 
 import kante
 import strawberry
+from arkitekt_datalayer.types import MediaStore
 from django.db.models import Q, QuerySet
 from kante.types import Info
 from strawberry import auto
@@ -29,7 +30,6 @@ from entity import (
     readouts,
     relations,
 )
-from arkitekt_datalayer.types import MediaStore
 from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
 
@@ -219,7 +219,9 @@ class EntityKind(OrgScoped):
         description="What it does: fluoresces, binds a kind, bears a kind (channel labelling walks these); expires, carries (fields of its entities)"
     )
     def behaviours(self, info: Info) -> list[KindBehaviour]:
-        rows = models.KindBehaviour.objects.filter(kind=self).select_related("target", "relation")
+        rows = models.KindBehaviour.objects.filter(kind=self).select_related(
+            "target", "relation"
+        )
         return [
             KindBehaviour(
                 id=strawberry.ID(str(r.pk)),
@@ -811,7 +813,9 @@ class Protocol(OrgScoped):
     )
     def media(self, info: Info) -> list[MediaStore]:
         links = cast(models.Protocol, self).media_links.select_related("store")  # pyright: ignore[reportAttributeAccessIssue]
-        return [cast(MediaStore, link.store) for link in links.order_by("created_at", "id")]
+        return [
+            cast(MediaStore, link.store) for link in links.order_by("created_at", "id")
+        ]
 
     events: list["ProtocolEvent"] = kante.django_field(
         description="Its events, every version followed"
@@ -1682,7 +1686,9 @@ class RelationType(OrgScoped):
         description="The kinds it may point to; none, any"
     )
 
-    @kante.django_field(only=["inverse_label"], description="Whether it reads the same both ways")
+    @kante.django_field(
+        only=["inverse_label"], description="Whether it reads the same both ways"
+    )
     def symmetric(self, info: Info) -> bool:
         return cast(models.RelationType, self).inverse_label is None
 
@@ -1715,7 +1721,9 @@ class Relation(OrgScoped):
         return relations.shown_relations(super().get_queryset(queryset, info, **kwargs))
 
 
-@strawberry.type(description="Relations a kind's entities keep of a type the kind no longer relates by")
+@strawberry.type(
+    description="Relations a kind's entities keep of a type the kind no longer relates by"
+)
 class ArchivedRelation:
     type: RelationType
     count: int = strawberry.field(description="How many its entities keep")

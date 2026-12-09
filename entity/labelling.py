@@ -112,9 +112,13 @@ class Behaviours:
     def of(cls, organization_id: int) -> "Behaviours":
         found = cls()
         # Those different for each entity are read off the entities a sample holds.
-        for row in models.KindBehaviour.objects.filter(
-            kind__organization_id=organization_id, attribute__isnull=True
-        ).exclude(type="RELATES").values_list("kind_id", "type", "target_id", "excitation", "emission"):
+        for row in (
+            models.KindBehaviour.objects.filter(
+                kind__organization_id=organization_id, attribute__isnull=True
+            )
+            .exclude(type="RELATES")
+            .values_list("kind_id", "type", "target_id", "excitation", "emission")
+        ):
             found.add(*row)
         return found
 

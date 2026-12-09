@@ -725,13 +725,20 @@ def _p(text: str) -> dict:
 
 
 def _img(media: str | None, caption: str = "", **extra: object) -> dict:
-    node: dict = {"type": "img", "caption": caption, "children": [{"text": ""}], **extra}
+    node: dict = {
+        "type": "img",
+        "caption": caption,
+        "children": [{"text": ""}],
+        **extra,
+    }
     if media is not None:
         node["media"] = media
     return node
 
 
-UPDATE = "mutation U($input: UpdateProtocolInput!) { updateProtocol(input: $input) { id } }"
+UPDATE = (
+    "mutation U($input: UpdateProtocolInput!) { updateProtocol(input: $input) { id } }"
+)
 
 
 async def test_a_picture_stays_with_every_version_that_showed_it(
@@ -781,7 +788,10 @@ async def test_a_picture_stays_with_every_version_that_showed_it(
         {"number": 2, "media": [{"id": setup, "key": "setup.png"}]},
         {"number": 1, "media": [{"id": gel, "key": "gel.png"}]},
     ]
-    assert await entity_models.ProtocolMedia.objects.filter(protocol_id=protocol).acount() == 2
+    assert (
+        await entity_models.ProtocolMedia.objects.filter(protocol_id=protocol).acount()
+        == 2
+    )
 
 
 async def test_a_picture_must_be_a_finished_upload_of_the_organization(
@@ -793,7 +803,14 @@ async def test_a_picture_must_be_a_finished_upload_of_the_organization(
         return await errors(
             ctx,
             PROTOCOL,
-            {"input": {"name": "Blot", "roles": [], "parameters": [], "document": list(blocks)}},
+            {
+                "input": {
+                    "name": "Blot",
+                    "roles": [],
+                    "parameters": [],
+                    "document": list(blocks),
+                }
+            },
         )
 
     theirs = await _picture(other_org_context, "theirs.png")
@@ -804,7 +821,9 @@ async def test_a_picture_must_be_a_finished_upload_of_the_organization(
     assert "not an upload of this organization's" in await refusal(_img(unfinished))
     assert "is not a picture" in await refusal(_img(pdf))
     assert "not finished uploading" in await refusal(_img(None))
-    assert "links to somewhere else" in await refusal(_img(None, url="data:image/png;base64,AAAA"))
+    assert "links to somewhere else" in await refusal(
+        _img(None, url="data:image/png;base64,AAAA")
+    )
 
 
 async def test_the_description_reads_blocks_inside_columns_line_by_line(
@@ -829,7 +848,14 @@ async def test_the_description_reads_blocks_inside_columns_line_by_line(
     made = await run(
         ctx,
         """mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { description } }""",
-        {"input": {"name": "Cols", "roles": [], "parameters": [], "document": [columns, link]}},
+        {
+            "input": {
+                "name": "Cols",
+                "roles": [],
+                "parameters": [],
+                "document": [columns, link],
+            }
+        },
     )
     assert made["createProtocol"]["description"] == "Left\nRight\nSee here."
 
@@ -845,7 +871,14 @@ async def test_deleting_a_protocol_lets_its_pictures_go(
         await run(
             ctx,
             PROTOCOL,
-            {"input": {"name": "Gone", "roles": [], "parameters": [], "document": [_img(gel)]}},
+            {
+                "input": {
+                    "name": "Gone",
+                    "roles": [],
+                    "parameters": [],
+                    "document": [_img(gel)],
+                }
+            },
         )
     )["createProtocol"]["id"]
     await run(
@@ -863,11 +896,33 @@ async def test_a_role_admits_every_kind_carrying_its_tag(
     ctx = authenticated_context
     ensure = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id tags } }"
     neun = (
-        await run(ctx, ensure, {"input": {"key": "AntiNeuN", "category": "REAGENT", "tags": ["Antibody ", "monoclonal"]}})
+        await run(
+            ctx,
+            ensure,
+            {
+                "input": {
+                    "key": "AntiNeuN",
+                    "category": "REAGENT",
+                    "tags": ["Antibody ", "monoclonal"],
+                }
+            },
+        )
     )["ensureEntityKind"]
     assert neun["tags"] == ["antibody", "monoclonal"]
-    gfp = (await run(ctx, ensure, {"input": {"key": "AntiGFP", "category": "REAGENT", "tags": ["antibody"]}}))["ensureEntityKind"]["id"]
-    pfa = (await run(ctx, ensure, {"input": {"key": "PFA", "category": "REAGENT", "tags": ["fixative"]}}))["ensureEntityKind"]["id"]
+    gfp = (
+        await run(
+            ctx,
+            ensure,
+            {"input": {"key": "AntiGFP", "category": "REAGENT", "tags": ["antibody"]}},
+        )
+    )["ensureEntityKind"]["id"]
+    pfa = (
+        await run(
+            ctx,
+            ensure,
+            {"input": {"key": "PFA", "category": "REAGENT", "tags": ["fixative"]}},
+        )
+    )["ensureEntityKind"]["id"]
 
     seen = await run(
         ctx,
@@ -885,10 +940,28 @@ async def test_a_role_admits_every_kind_carrying_its_tag(
             {
                 "input": {
                     "name": "Stain",
-                    "roles": [{"key": "antibody", "direction": "APPLIED", "tags": ["Antibody"], "min": 1}],
+                    "roles": [
+                        {
+                            "key": "antibody",
+                            "direction": "APPLIED",
+                            "tags": ["Antibody"],
+                            "min": 1,
+                        }
+                    ],
                     "parameters": [],
                     "document": [
-                        {"type": "p", "children": [{"text": "Add "}, {"type": "role", "role": "antibody", "children": [{"text": ""}]}, {"text": "."}]}
+                        {
+                            "type": "p",
+                            "children": [
+                                {"text": "Add "},
+                                {
+                                    "type": "role",
+                                    "role": "antibody",
+                                    "children": [{"text": ""}],
+                                },
+                                {"text": "."},
+                            ],
+                        }
                     ],
                 }
             },
@@ -896,22 +969,52 @@ async def test_a_role_admits_every_kind_carrying_its_tag(
     )["createProtocol"]
     assert stain["roles"][0] == {"key": "antibody", "tags": ["antibody"]}
 
-    lot = (await run(ctx, ENTITY, {"input": {"kind": gfp, "name": "anti-GFP lot 2"}}))["createEntity"]["id"]
-    fixative = (await run(ctx, ENTITY, {"input": {"kind": pfa, "name": "PFA 4%"}}))["createEntity"]["id"]
+    lot = (await run(ctx, ENTITY, {"input": {"kind": gfp, "name": "anti-GFP lot 2"}}))[
+        "createEntity"
+    ]["id"]
+    fixative = (await run(ctx, ENTITY, {"input": {"kind": pfa, "name": "PFA 4%"}}))[
+        "createEntity"
+    ]["id"]
     event = {"protocol": stain["id"], "start": "2026-12-09T10:00:00Z", "parameters": {}}
-    await run(ctx, EVENT, {"input": {**event, "participants": [{"role": "antibody", "entity": lot}]}})
-    refused = await errors(ctx, EVENT, {"input": {**event, "participants": [{"role": "antibody", "entity": fixative}]}})
+    await run(
+        ctx,
+        EVENT,
+        {"input": {**event, "participants": [{"role": "antibody", "entity": lot}]}},
+    )
+    refused = await errors(
+        ctx,
+        EVENT,
+        {
+            "input": {
+                **event,
+                "participants": [{"role": "antibody", "entity": fixative}],
+            }
+        },
+    )
     assert "anything tagged antibody" in refused
 
 
 async def test_the_steps_name_only_declared_participants(
     authenticated_context: HttpContext,
 ) -> None:
-    mention = {"type": "p", "children": [{"text": "Take "}, {"type": "role", "role": "mouse", "children": [{"text": ""}]}]}
+    mention = {
+        "type": "p",
+        "children": [
+            {"text": "Take "},
+            {"type": "role", "role": "mouse", "children": [{"text": ""}]},
+        ],
+    }
     refused = await errors(
         authenticated_context,
         PROTOCOL,
-        {"input": {"name": "Take", "roles": [], "parameters": [], "document": [mention]}},
+        {
+            "input": {
+                "name": "Take",
+                "roles": [],
+                "parameters": [],
+                "document": [mention],
+            }
+        },
     )
     assert "name @mouse, which is not one of its participants" in refused
 
@@ -921,17 +1024,32 @@ async def test_an_entity_search_offers_what_a_role_admits(
 ) -> None:
     ctx = authenticated_context
     ensure = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id } }"
-    gfp = (await run(ctx, ensure, {"input": {"key": "AntiGFP", "category": "REAGENT", "tags": ["antibody"]}}))["ensureEntityKind"]["id"]
-    pfa = (await run(ctx, ensure, {"input": {"key": "PFA", "category": "REAGENT"}}))["ensureEntityKind"]["id"]
-    mouse = (await run(ctx, ensure, {"input": {"key": "Mouse", "category": "SUBJECT"}}))["ensureEntityKind"]["id"]
+    gfp = (
+        await run(
+            ctx,
+            ensure,
+            {"input": {"key": "AntiGFP", "category": "REAGENT", "tags": ["antibody"]}},
+        )
+    )["ensureEntityKind"]["id"]
+    pfa = (await run(ctx, ensure, {"input": {"key": "PFA", "category": "REAGENT"}}))[
+        "ensureEntityKind"
+    ]["id"]
+    mouse = (
+        await run(ctx, ensure, {"input": {"key": "Mouse", "category": "SUBJECT"}})
+    )["ensureEntityKind"]["id"]
     for kind, name in [(gfp, "anti-GFP lot 2"), (pfa, "PFA 4%"), (mouse, "Mouse 7")]:
         await run(ctx, ENTITY, {"input": {"kind": kind, "name": name}})
 
     async def names(admits: dict) -> list[str]:
         query = "query E($a: AdmittedByInput!) { entities(filters: {admittedBy: $a}) { name } }"
-        return sorted(e["name"] for e in (await run(ctx, query, {"a": admits}))["entities"])
+        return sorted(
+            e["name"] for e in (await run(ctx, query, {"a": admits}))["entities"]
+        )
 
     assert await names({"tags": ["Antibody"]}) == ["anti-GFP lot 2"]
-    assert await names({"tags": ["antibody"], "kinds": [mouse]}) == ["Mouse 7", "anti-GFP lot 2"]
+    assert await names({"tags": ["antibody"], "kinds": [mouse]}) == [
+        "Mouse 7",
+        "anti-GFP lot 2",
+    ]
     assert await names({"categories": ["REAGENT"]}) == ["PFA 4%", "anti-GFP lot 2"]
     assert len(await names({})) == 3

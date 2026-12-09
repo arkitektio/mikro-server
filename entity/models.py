@@ -151,12 +151,21 @@ class KindBehaviour(models.Model):
     @property
     def each(self) -> bool:
         """Different for each of the kind's entities."""
-        return self.attribute is not None or (self.type == "RELATES" and self.target_id is None)  # pyright: ignore[reportAttributeAccessIssue]
+        return self.attribute is not None or (
+            self.type == "RELATES" and self.target_id is None
+        )  # pyright: ignore[reportAttributeAccessIssue]
 
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=Q(type="RELATES", relation__isnull=False, attribute__isnull=True, emission__isnull=True, excitation__isnull=True, expires_on__isnull=True)
+                condition=Q(
+                    type="RELATES",
+                    relation__isnull=False,
+                    attribute__isnull=True,
+                    emission__isnull=True,
+                    excitation__isnull=True,
+                    expires_on__isnull=True,
+                )
                 | (~Q(type="RELATES") & Q(relation__isnull=True)),
                 name="relates_names_a_relation",
             ),
@@ -170,7 +179,9 @@ class KindBehaviour(models.Model):
             ),
             models.CheckConstraint(
                 condition=~(Q(type="FLUORESCES") & _FOR_KIND)
-                | Q(emission__isnull=False, target__isnull=True, expires_on__isnull=True),
+                | Q(
+                    emission__isnull=False, target__isnull=True, expires_on__isnull=True
+                ),
                 name="fluoresces_has_emission",
             ),
             models.CheckConstraint(
@@ -197,7 +208,15 @@ class KindBehaviour(models.Model):
                 condition=~Q(target=models.F("kind")), name="behaviour_not_to_itself"
             ),
             models.UniqueConstraint(
-                fields=["kind", "type", "target", "excitation", "emission", "expires_on", "relation"],
+                fields=[
+                    "kind",
+                    "type",
+                    "target",
+                    "excitation",
+                    "emission",
+                    "expires_on",
+                    "relation",
+                ],
                 condition=_FOR_KIND,
                 nulls_distinct=False,
                 name="one_behaviour_each",
@@ -214,7 +233,9 @@ class RelationType(Made):
     """A curated way one entity relates to another: Synapses onto, Littermate of. Kinds take it up as a RELATES behaviour."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
-    label = models.CharField(max_length=200, help_text="How the source relates: `Synapses onto`")
+    label = models.CharField(
+        max_length=200, help_text="How the source relates: `Synapses onto`"
+    )
     inverse_label = models.CharField(
         max_length=200,
         null=True,
@@ -243,7 +264,9 @@ class Relation(Made):
     """One entity related to another by a relation type, at a feature of each if named: Cell 12's AIS synapses onto Cell 40."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
-    type = models.ForeignKey(RelationType, on_delete=models.PROTECT, related_name="relations")
+    type = models.ForeignKey(
+        RelationType, on_delete=models.PROTECT, related_name="relations"
+    )
     source = models.ForeignKey(
         "Entity", on_delete=models.PROTECT, related_name="relations_out"
     )
@@ -251,10 +274,16 @@ class Relation(Made):
         "Entity", on_delete=models.PROTECT, related_name="relations_in"
     )
     source_feature = models.CharField(
-        max_length=200, null=True, blank=True, help_text="The source's feature it starts at; unset, the whole thing"
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="The source's feature it starts at; unset, the whole thing",
     )
     target_feature = models.CharField(
-        max_length=200, null=True, blank=True, help_text="The target's feature it ends at; unset, the whole thing"
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="The target's feature it ends at; unset, the whole thing",
     )
     event = models.ForeignKey(
         "ProtocolEvent",
