@@ -9,6 +9,11 @@ feature:
 - ``ATTRIBUTE`` -- the entity's own attribute (of the whole thing: ``general``);
 - ``MARKS`` -- how many places are said to be the feature.
 
+A measure ``within`` INSIDE reads, instead of the row's own feature, the places inside the data
+the row is of: shapes classified as (or marking) a feature of another kind (an AIS, a Neuron's)
+lying on an image of the sample. A shape lies on the image it was traced on, else on the images it
+is spatially inside; one on data of several things counts for none of them, with a warning.
+
 A blinded user reads no values: the readout is what the blinding protects.
 """
 
@@ -39,6 +44,7 @@ KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 AGGREGATES = ("MEAN", "MEDIAN", "MIN", "MAX", "SUM", "COUNT", "LATEST", "ONLY")
 NUMERIC = frozenset({"MEAN", "MEDIAN", "MIN", "MAX", "SUM"})
 SOURCES = ("SCALAR", "ATTRIBUTE", "MARKS")
+WITHIN = ("SELF", "INSIDE")
 #: The most rows one read returns: an export pages through the rest.
 MAX_ROWS = 1000
 
@@ -91,7 +97,29 @@ def check_measures(
             raise ValueError(
                 f"{name}: an attribute is of the whole thing; read it on `general`, not `{feature}`"
             )
-        if kinds and not any(
+        within = raw.get("within") or "SELF"
+        if within not in WITHIN:
+            raise ValueError(f"{name}: it reads within one of {', '.join(WITHIN)}")
+        inside: models.EntityKind | None = None
+        if within == "INSIDE":
+            if type_ == "ATTRIBUTE":
+                raise ValueError(
+                    f"{name}: inside the data it counts places (MARKS) or reads their scalars (SCALAR), not attributes"
+                )
+            if raw.get("protocol"):
+                raise ValueError(
+                    f"{name}: what is marked inside the data follows no measurement's protocol"
+                )
+            if not raw.get("kind"):
+                raise ValueError(
+                    f"{name}: say what kind of thing is inside (an AIS is a Neuron's)"
+                )
+            inside = get_for_org(models.EntityKind, info, pk=raw["kind"])
+            if feature not in {f["key"] for f in features.declared(inside)}:
+                raise ValueError(
+                    f"{name}: {inside.label} declares no feature `{feature}`"
+                )
+        elif kinds and not any(
             feature in {f["key"] for f in features.declared(kind)} for kind in kinds
         ):
             raise ValueError(
@@ -145,6 +173,7 @@ def check_measures(
                 "unit": unit,
                 "aggregate": aggregate,
                 "range": range_,
+                **({"within": "INSIDE", "kind": str(inside.pk)} if inside else {}),
             }
         )
     return out
@@ -396,6 +425,146 @@ def _scalar_values(
     return out
 
 
+def _inside(measure: dict) -> bool:
+    return measure.get("within") == "INSIDE"
+
+
+def _shapes_under(info: Info, annotations: set[int]) -> dict[int, set[int]]:
+    """Each shape → the things the image it lies on is of: the one it was traced on, else every
+    image it lies inside (decided spatially, as `relatedTo: INSIDE` does)."""
+    from core import enums as core_enums
+    from core.logic import space_graph
+
+    shapes = (
+        core_models.Annotation.objects.filter(pk__in=annotations)
+        .select_related("collection__coordinate_system")
+        .prefetch_related("collection__coordinate_system__axes")
+    )
+    images: dict[int, set[int]] = defaultdict(set)
+    traced = dict(
+        core_models.ArrayLens.objects.filter(
+            pk__in={s.traced_on_id for s in shapes if s.traced_on_id}
+        ).values_list("pk", "dataset_id")
+    )
+    for shape in shapes:
+        if shape.traced_on_id in traced:
+            images[shape.pk].add(traced[shape.traced_on_id])
+            continue
+        under = space_graph.lenses_related_to(
+            info, shape, core_enums.AnnotationLensRelation.INSIDE
+        )
+        images[shape.pk] |= set(
+            core_models.ArrayLens.objects.filter(under).values_list(
+                "dataset_id", flat=True
+            )
+        )
+    of_image: dict[int, set[int]] = defaultdict(set)
+    for image, entity in models.InstanceMention.objects.filter(
+        verb="MEASURES",
+        anchor__dataset_id__in={i for held in images.values() for i in held},
+    ).values_list("anchor__dataset_id", "entity_id"):
+        of_image[image].add(entity)
+    return {
+        shape: {entity for image in held for entity in of_image[image]}
+        for shape, held in images.items()
+    }
+
+
+def _shape_scalars(organization: int, annotations: set[int]) -> dict[int, list[int]]:
+    """Each shape → the scalars derived from it (one hop), as their newest corrections."""
+    spaces: dict[int, set[int]] = defaultdict(set)
+    for annotation, space in core_models.DerivationShape.objects.filter(
+        annotation_id__in=annotations
+    ).values_list("annotation_id", "transformation__input_id"):
+        spaces[annotation].add(space)
+    by_space: dict[int, list[int]] = defaultdict(list)
+    for pk, space in core_models.ScalarDataset.objects.filter(
+        organization_id=organization,
+        coordinate_system_id__in={s for held in spaces.values() for s in held},
+    ).values_list("pk", "coordinate_system_id"):
+        by_space[space].append(pk)
+    found = {a: [pk for s in held for pk in by_space[s]] for a, held in spaces.items()}
+    newest = _newest_scalars({pk for held in found.values() for pk in held})
+    return {a: [newest[pk] for pk in held] for a, held in found.items()}
+
+
+def _inside_values(
+    info: Info, organization: int, rows: list[int], measures: list[dict]
+) -> tuple[dict[tuple[int, str], list[Value]], dict[tuple[int, str], list[str]]]:
+    """`(entity, measure key)` → what INSIDE measures find on the data the entity is of, and the
+    warnings for shapes that lie on data of several things."""
+    wanted = [m for m in measures if _inside(m)]
+    values: dict[tuple[int, str], list[Value]] = {}
+    warnings: dict[tuple[int, str], list[str]] = {}
+    if not wanted or not rows:
+        return values, warnings
+    shapes_of: dict[tuple[str, str], set[int]] = {}
+    for kind, feature in {(m["kind"], m["feature"]) for m in wanted}:
+        classified = models.ClassMention.objects.filter(
+            organization_id=organization,
+            verb="CLASSIFIES",
+            kind_id=kind,
+            feature=feature,
+            annotation__isnull=False,
+        ).values_list("annotation_id", flat=True)
+        marked = models.InstanceMention.objects.filter(
+            organization_id=organization,
+            verb="MARKS",
+            entity__kind_id=kind,
+            feature=feature,
+            annotation__isnull=False,
+        ).values_list("annotation_id", flat=True)
+        shapes_of[(kind, feature)] = set(classified) | set(marked)
+    every = {a for held in shapes_of.values() for a in held}
+    under = _shapes_under(info, every)
+    wanted_rows = set(rows)
+    scalars = (
+        _shape_scalars(organization, every)
+        if any(m["source"]["type"] == "SCALAR" for m in wanted)
+        else {}
+    )
+    held = {
+        s.pk: s
+        for s in core_models.ScalarDataset.objects.filter(
+            pk__in={pk for pks in scalars.values() for pk in pks}
+        ).only("pk", "key", "magnitude", "unit", "code", "created_at")
+    }
+    for measure in wanted:
+        found: dict[int, list[Value]] = defaultdict(list)
+        shared: dict[int, int] = defaultdict(int)
+        for shape in shapes_of[(measure["kind"], measure["feature"])]:
+            things = under.get(shape, set())
+            if len(things) > 1:
+                for thing in things & wanted_rows:
+                    shared[thing] += 1
+                continue
+            if not things or not (things & wanted_rows):
+                continue
+            (thing,) = things
+            if measure["source"]["type"] == "MARKS":
+                found[thing].append(Value())
+                continue
+            for pk in scalars.get(shape, []):
+                scalar = held[pk]
+                if scalar.key == measure["source"]["key"]:
+                    found[thing].append(
+                        Value(
+                            magnitude=scalar.magnitude,
+                            unit=scalar.unit,
+                            code=scalar.code,
+                            at=scalar.created_at,
+                            scalar=pk,
+                        )
+                    )
+        for row in rows:
+            values[(row, measure["key"])] = found.get(row, [])
+            if shared.get(row):
+                warnings[(row, measure["key"])] = [
+                    f"{shared[row]} left out: they lie on data of several things; say which the image is of"
+                ]
+    return values, warnings
+
+
 def _attribute_value(entity: models.Entity, key: str) -> Value | None:
     value = (entity.attributes or {}).get(key)
     if value is None:
@@ -532,9 +701,16 @@ def table(
         )
     measures: list[dict] = readout.measures if readout else []
     groups = design.group_members(project)
-    scalar_values = _scalar_values(project.organization_id, page, measures)  # pyright: ignore[reportAttributeAccessIssue]
+    own = [m for m in measures if not _inside(m)]
+    scalar_values = _scalar_values(project.organization_id, page, own)  # pyright: ignore[reportAttributeAccessIssue]
+    inside_values, inside_warnings = _inside_values(
+        info,
+        project.organization_id,  # pyright: ignore[reportAttributeAccessIssue]
+        page,
+        measures,
+    )
     marks: dict[tuple[int, str], int] = defaultdict(int)
-    if any(m["source"]["type"] == "MARKS" for m in measures):
+    if any(m["source"]["type"] == "MARKS" for m in own):
         for entity, feature in models.InstanceMention.objects.filter(
             verb="MARKS", entity_id__in=page
         ).values_list("entity_id", "feature"):
@@ -545,6 +721,11 @@ def table(
         cells = []
         for measure in measures:
             type_ = measure["source"]["type"]
+            if _inside(measure):
+                made = cell(measure, inside_values.get((pk, measure["key"]), []))
+                made.warnings += inside_warnings.get((pk, measure["key"]), [])
+                cells.append(made)
+                continue
             if type_ == "SCALAR":
                 values = scalar_values.get((pk, measure["key"]), [])
             elif type_ == "ATTRIBUTE":

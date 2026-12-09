@@ -232,6 +232,14 @@ class ReadoutAggregate(str, Enum):
     ONLY = "ONLY"
 
 
+@strawberry.enum(
+    description="Whose a readout measure reads: SELF, the row's own feature; INSIDE, the places inside the data it is of (an AIS marked on an image of the sample), by their kind and feature"
+)
+class ReadoutWithin(str, Enum):
+    SELF = "SELF"
+    INSIDE = "INSIDE"
+
+
 @strawberry.enum(description="Where a readout's values come from")
 class ReadoutSource(str, Enum):
     SCALAR = "SCALAR"

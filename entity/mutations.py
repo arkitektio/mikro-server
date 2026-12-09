@@ -785,6 +785,14 @@ class ReadoutMeasureInput:
         description="How many values make one: ONLY refuses more than one, LATEST takes the newest, MEAN…",
     )
     range: ReadoutRangeInput | None = None
+    within: enums.ReadoutWithin = strawberry.field(
+        default=enums.ReadoutWithin.SELF,
+        description="SELF: the row's own feature; INSIDE: places inside the data the row is of, of `kind`'s `feature` (an AIS on an image of the sample)",
+    )
+    kind: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="Within INSIDE: the kind whose feature the places are (an AIS is a Neuron's)",
+    )
 
 
 def _measures(items: list[ReadoutMeasureInput]) -> list[dict]:
@@ -799,6 +807,8 @@ def _measures(items: list[ReadoutMeasureInput]) -> list[dict]:
             "unit": m.unit,
             "aggregate": m.aggregate.value,
             "range": {"min": m.range.min, "max": m.range.max} if m.range else None,
+            "within": m.within.value,
+            "kind": str(m.kind) if m.kind else None,
         }
         for m in items
     ]

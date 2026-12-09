@@ -1423,7 +1423,7 @@ def create_instance_mention(
             f"This {name} is already {said_feature}'{other.entity.name}' (mention {other.pk}); a place is one thing, so unlink that first"
         )
     ctx = CreationContext.from_info(info)
-    return models.InstanceMention.objects.create(
+    made = models.InstanceMention.objects.create(
         organization=ctx.organization,
         verb=verb,
         entity=thing,
@@ -1433,6 +1433,12 @@ def create_instance_mention(
         creator=ctx.user,
         **fields,
     )
+    if verb == "MARKS":
+        # Saying which one replaces saying only what kind ("a Neuron's AIS" → "Neuron 7's AIS").
+        models.ClassMention.objects.filter(
+            verb="CLASSIFIES", kind=thing.kind, **_place_fields(name, fields)
+        ).delete()
+    return made
 
 
 def _place_fields(name: str, fields: dict) -> dict:
@@ -1494,6 +1500,27 @@ def create_class_mention(
         if marked is not None and marked.entity.kind != kind:
             raise ValueError(
                 f"This place marks the {marked.entity.kind.key} '{marked.entity.name}'; it cannot be classified as {kind.key}"
+            )
+        # A place is one thing: "a Neuron's AIS" says less than "Neuron 7's AIS", and once.
+        precise = (
+            models.InstanceMention.objects.filter(**_place_fields(name, fields))
+            .select_related("entity")
+            .first()
+        )
+        if precise is not None:
+            raise ValueError(
+                f"This {name} is already '{precise.entity.name}' (mention {precise.pk}); a place is one thing, so unlink that first"
+            )
+        said = (
+            models.ClassMention.objects.filter(verb=verb, **_place_fields(name, fields))
+            .select_related("kind")
+            .first()
+        )
+        if said is not None:
+            if said.kind_id == kind.pk and said.feature == feature:
+                return said
+            raise ValueError(
+                f"This {name} is already classified as {said.kind.label} (mention {said.pk}); a place is one thing, so unlink that first"
             )
     ctx = CreationContext.from_info(info)
     return models.ClassMention.objects.create(

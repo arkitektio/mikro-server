@@ -1081,6 +1081,12 @@ class ReadoutMeasure:
     unit: str | None
     aggregate: enums.ReadoutAggregate
     range: ReadoutRange | None
+    within: enums.ReadoutWithin = strawberry.field(
+        description="SELF: the row's own feature; INSIDE: places inside the data the row is of"
+    )
+    kind: strawberry.ID | None = strawberry.field(
+        description="Within INSIDE: the kind whose feature the places are"
+    )
 
     @classmethod
     def of(cls, spec: dict) -> "ReadoutMeasure":
@@ -1098,6 +1104,8 @@ class ReadoutMeasure:
             range=ReadoutRange(min=range_.get("min"), max=range_.get("max"))
             if range_
             else None,
+            within=enums.ReadoutWithin(spec.get("within") or "SELF"),
+            kind=strawberry.ID(spec["kind"]) if spec.get("kind") else None,
         )
 
 

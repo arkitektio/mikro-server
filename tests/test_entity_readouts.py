@@ -515,3 +515,173 @@ async def test_an_agent_reads_as_blind_as_whoever_asked(
         assert (await read(owner, project))["withheld"] is True
     finally:
         current_provenance.reset(token)
+
+
+TRACED = "mutation D($input: CreateAnnotationInput!) { createAnnotation(input: $input) { id } }"
+CLASSIFY = "mutation C($input: CreateClassMentionInput!) { createClassMention(input: $input) { id } }"
+
+
+async def test_a_sample_reads_what_is_marked_inside_its_images(
+    authenticated_context: HttpContext,
+) -> None:
+    """Two AISs drawn on an image of Sample 12 (just "a Neuron's AIS", no neuron named) are its
+    count and mean length; Sample 13, with no image, reads none."""
+    ctx = authenticated_context
+    cell, neuron_kind = await neuron(ctx)
+    await run(
+        ctx, FEATURES, {"input": {"kind": neuron_kind, "features": NEURON_FEATURES}}
+    )
+    entity = (
+        "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id } }"
+    )
+    sample, other = [
+        (await run(ctx, entity, {"input": {"kindKey": "Sample", "name": name}}))[
+            "createEntity"
+        ]["id"]
+        for name in ("Sample 12", "Sample 13")
+    ]
+    project = (
+        await run(
+            ctx, PROJECT, {"input": {"name": "Inside", "entities": [sample, other]}}
+        )
+    )["createProject"]["id"]
+    image = await seed.create_array_dataset(
+        ctx, "Slice", axes=seed.YX_AXES, shapes=[[8, 8]]
+    )
+    anchor = await core_models.CoordinateAnchor.objects.acreate(
+        dataset=image, organization=ctx.request.organization, coordinates={}
+    )
+    await run(
+        ctx,
+        MENTION,
+        {
+            "input": {
+                "verb": "MEASURES",
+                "entity": sample,
+                "source": {"anchor": str(anchor.pk)},
+            }
+        },
+    )
+    lens = await core_models.ArrayLens.objects.filter(dataset=image).afirst()
+    assert lens is not None
+    scene = str((await seed.create_scene(ctx)).pk)
+    shapes = []
+    for length, y in ((0.032, 1.0), (0.040, 3.0)):
+        shape = (
+            await run(
+                ctx,
+                TRACED,
+                {
+                    "input": {
+                        "scene": scene,
+                        "kind": "PATH",
+                        "vectors": [[0.0, y, 0.0], [5.0, y, 0.0]],
+                        "tracedOn": str(lens.pk),
+                    }
+                },
+            )
+        )["createAnnotation"]["id"]
+        await run(
+            ctx,
+            CLASSIFY,
+            {
+                "input": {
+                    "verb": "CLASSIFIES",
+                    "kind": neuron_kind,
+                    "source": {"annotation": shape},
+                    "feature": "ais",
+                }
+            },
+        )
+        await scalar(ctx, length, "mm", kind="ANNOTATION", annotation=shape)
+        shapes.append(shape)
+
+    inside = {"within": "INSIDE", "kind": neuron_kind}
+    await run(
+        ctx,
+        SET,
+        {
+            "input": {
+                "project": project,
+                "measures": [
+                    {"key": "ais_count", "feature": "ais", "source": "MARKS", **inside},
+                    {**measure("ais_length", aggregate="MEAN", unit="mm"), **inside},
+                ],
+            }
+        },
+    )
+    table = await read(ctx, project)
+    by_entity = {
+        row["entity"]["id"]: {c["measure"]: c for c in row["cells"]}
+        for row in table["rows"]
+    }
+    assert by_entity[sample]["ais_count"]["value"] == 2
+    assert by_entity[sample]["ais_length"]["value"] == pytest.approx(0.036)
+    assert by_entity[other]["ais_count"]["value"] == 0
+
+    # Saying which neuron replaces saying only what kind; the AIS still counts for the sample.
+    await run(
+        ctx,
+        MENTION,
+        {
+            "input": {
+                "verb": "MARKS",
+                "entity": cell,
+                "source": {"annotation": shapes[0]},
+                "feature": "ais",
+            }
+        },
+    )
+    assert "a place is one thing" in await refused(
+        ctx,
+        CLASSIFY,
+        {
+            "input": {
+                "verb": "CLASSIFIES",
+                "kind": neuron_kind,
+                "source": {"annotation": shapes[0]},
+                "feature": "ais",
+            }
+        },
+    )
+    again = await read(ctx, project)
+    counted = {r["entity"]["id"]: r["cells"][0]["value"] for r in again["rows"]}
+    assert counted[sample] == 2
+
+
+async def test_an_inside_measure_names_a_kind_and_reads_no_attribute(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    _, kind, project = await study(ctx)
+    inside = {"within": "INSIDE"}
+    assert "what kind of thing is inside" in await refused(
+        ctx,
+        SET,
+        {
+            "input": {
+                "project": project,
+                "measures": [
+                    {"key": "n", "feature": "ais", "source": "MARKS", **inside}
+                ],
+            }
+        },
+    )
+    assert "not attributes" in await refused(
+        ctx,
+        SET,
+        {
+            "input": {
+                "project": project,
+                "measures": [
+                    {
+                        "key": "n",
+                        "source": "ATTRIBUTE",
+                        "sourceKey": "x",
+                        "kind": kind,
+                        **inside,
+                    }
+                ],
+            }
+        },
+    )
