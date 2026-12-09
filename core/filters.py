@@ -735,6 +735,15 @@ class ArrayDatasetFilter(
         )
 
     @kante.filter_field(
+        description="Only the datasets acquired on an instrument with this part (or a part merged into it): it was in the instrument, whether or not a channel used it"
+    )
+    def part(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        part = for_org(models.Part, info).filter(pk=value).first()
+        if part is None:
+            return Q(**{f"{prefix}pk__in": []})
+        return Q(**{f"{prefix}id__in": instrument_logic.part_dataset_ids(part)})
+
+    @kante.filter_field(
         description="Only the datasets acquired on any revision of this setup"
     )
     def setup(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
@@ -1968,6 +1977,30 @@ class SetupFilter(IdsFilterMixin):
         return Q(**{f"{prefix}name__icontains": value})
 
 
+@kante.filter_type(models.Part)
+class PartFilter(IdsFilterMixin):
+    @kante.filter_field(
+        description="Search by key, label, model or serial number (case-insensitive substring)"
+    )
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return (
+            Q(**{f"{prefix}key__icontains": value})
+            | Q(**{f"{prefix}label__icontains": value})
+            | Q(**{f"{prefix}model__icontains": value})
+            | Q(**{f"{prefix}serial_number__icontains": value})
+        )
+
+    @kante.filter_field(description="Only parts of these element kinds, e.g. OBJECTIVE")
+    def kinds(self, info: Info, value: list[str], prefix: str) -> Q:
+        return Q(**{f"{prefix}kind__in": value})
+
+    @kante.filter_field(
+        description="True: only parts that stand for themselves; false: only those merged into another"
+    )
+    def standing(self, info: Info, value: bool, prefix: str) -> Q:
+        return Q(**{f"{prefix}alias__isnull": value})
+
+
 @kante.filter_type(models.Instrument)
 class InstrumentFilter(IdsFilterMixin):
     @kante.filter_field(
@@ -1981,6 +2014,17 @@ class InstrumentFilter(IdsFilterMixin):
     @kante.filter_field(description="Only the revisions of this setup")
     def setup(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}setup_id": value})
+
+    @kante.filter_field(
+        description="Only instruments with this part, or a part merged into it"
+    )
+    def part(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        part = for_org(models.Part, info).filter(pk=value).first()
+        if part is None:
+            return Q(**{f"{prefix}pk__in": []})
+        return Q(
+            **{f"{prefix}pk__in": instrument_logic.part_instruments(part).values("pk")}
+        )
 
     @kante.filter_field(
         description="True: only instruments in no setup; false: only grouped ones"

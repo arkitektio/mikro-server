@@ -87,6 +87,7 @@ class OpticalElementInputBase(BaseModel):
     manufacturer: str | None = None
     model: str | None = None
     serial_number: str | None = None
+    part_key: str | None = None
     asset: object_models.AssetRef | None = None
     asset_pose: Pose3DInputModel | None = None
 
@@ -104,6 +105,7 @@ class OpticalElementInputBase(BaseModel):
             "manufacturer": self.manufacturer,
             "model": self.model,
             "serial_number": self.serial_number,
+            "part_key": self.part_key,
             "asset": self.asset,
             "asset_pose": self.asset_pose.model_dump() if self.asset_pose else None,
         }

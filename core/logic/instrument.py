@@ -5,6 +5,7 @@ from typing import TypeVar
 
 from authentikate.models import Organization
 from django.contrib.auth.models import AbstractBaseUser
+from django.db import transaction
 from django.db.models import Max, Min, Q, QuerySet
 
 from core import enums, models
@@ -34,16 +35,83 @@ def ensure_instrument(
     creator: AbstractBaseUser | None = None,
 ) -> models.Instrument:
     """The stored optical instrument with this content: the existing one, or a new one."""
-    instrument, _ = models.Instrument.objects.get_or_create(
-        organization=organization,
-        ref=instrument_ref(graph),
-        defaults={
-            "graph": graph.model_dump(mode="json"),
-            "modality": Modality.OPTICAL.value,
-            "creator": creator,
-        },
-    )
+    with transaction.atomic():
+        instrument, created = models.Instrument.objects.get_or_create(
+            organization=organization,
+            ref=instrument_ref(graph),
+            defaults={
+                "graph": graph.model_dump(mode="json"),
+                "modality": Modality.OPTICAL.value,
+                "creator": creator,
+            },
+        )
+        if created:
+            index_parts(instrument, graph)
     return instrument
+
+
+def index_parts(instrument: models.Instrument, graph: LightpathGraphModel) -> None:
+    """Every keyed element as a part of this instrument; a key first seen makes the part.
+
+    A key already seen as another kind is refused: one key is one piece of hardware.
+    """
+    for element in graph.elements:
+        if not element.part_key:
+            continue
+        kind = element.kind.value
+        part, _ = models.Part.objects.get_or_create(
+            organization_id=instrument.organization_id,
+            key=element.part_key,
+            defaults={
+                "kind": kind,
+                "label": element.label,
+                "manufacturer": element.manufacturer,
+                "model": element.model,
+                "serial_number": element.serial_number,
+            },
+        )
+        if part.kind != kind:
+            raise ValueError(
+                f"Part {part.key} is a {part.kind}, but element {element.id!r} keys it as a {kind}"
+            )
+        part.instruments.add(instrument)
+
+
+def standing_for(part: models.Part) -> models.Part:
+    """The part this one stands for: the one it was merged into, else itself."""
+    return part.alias or part
+
+
+def merge_parts(into: models.Part, parts: list[models.Part]) -> models.Part:
+    """Make `parts` aliases of `into`; theirs follow. Keys, graphs and refs stay."""
+    into = standing_for(into)
+    with transaction.atomic():
+        for part in parts:
+            if part.pk == into.pk:
+                continue
+            part.aliases.update(alias=into)
+            part.alias = into
+            part.save(update_fields=["alias"])
+    return into
+
+
+def part_instruments(part: models.Part) -> QuerySet:
+    """The instruments with this part, or any part merged into it."""
+    part = standing_for(part)
+    return models.Instrument.objects.filter(
+        Q(parts=part) | Q(parts__alias=part)
+    ).distinct()
+
+
+def part_dataset_ids(part: models.Part) -> QuerySet:
+    """The ids of the array datasets acquired on an instrument with this part, as a subquery."""
+    return models.OptikitState.objects.filter(
+        anchor__organization_id=part.organization_id,
+        anchor__dataset__isnull=False,
+        state__instrument__in=list(
+            part_instruments(part).values_list("ref", flat=True)
+        ),
+    ).values("anchor__dataset_id")
 
 
 def ensure_device_instrument(

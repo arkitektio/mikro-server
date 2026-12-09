@@ -122,6 +122,14 @@ class SetupOrder:
     id: auto
 
 
+@strawberry_django.order_type(models.Part)
+class PartOrder:
+    created_at: auto
+    key: auto
+    kind: auto
+    id: auto
+
+
 @strawberry_django.order_type(models.Instrument)
 class InstrumentOrder:
     created_at: auto

@@ -174,6 +174,10 @@ class OpticalElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element."
     )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content, `sha256:` and the hex digest of its GLB. Accepted before the model is uploaded.",
@@ -414,6 +418,10 @@ class LaserElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
@@ -472,6 +480,10 @@ class LampElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
@@ -516,6 +528,10 @@ class OtherSourceElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
     )
     asset: str | None = strawberry.field(
         default=None,
@@ -562,6 +578,10 @@ class DetectorElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
@@ -599,6 +619,10 @@ class CCDElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
     )
     asset: str | None = strawberry.field(
         default=None,
@@ -644,6 +668,10 @@ class MirrorElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
     )
     asset: str | None = strawberry.field(
         default=None,
@@ -695,6 +723,10 @@ class BeamSplitterElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
     )
     asset: str | None = strawberry.field(
         default=None,
@@ -748,6 +780,10 @@ class LensElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
@@ -792,6 +828,10 @@ class ObjectiveElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
     )
     asset: str | None = strawberry.field(
         default=None,
@@ -853,6 +893,10 @@ class PinholeElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
@@ -892,6 +936,10 @@ class ApertureElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
@@ -930,6 +978,10 @@ class FilterElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
     )
     asset: str | None = strawberry.field(
         default=None,
@@ -982,6 +1034,10 @@ class PolarizerElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
@@ -1023,6 +1079,10 @@ class WaveplateElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
     )
     asset: str | None = strawberry.field(
         default=None,
@@ -1069,6 +1129,10 @@ class ShutterElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
@@ -1110,6 +1174,10 @@ class SampleElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
     )
     asset: str | None = strawberry.field(
         default=None,
@@ -1153,6 +1221,10 @@ class OtherElementInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
     )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content (`sha256:<hex>`)",
@@ -1194,6 +1266,10 @@ class CustomElementInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Serial number of the optical element"
+    )
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, keyed by whoever issued the identifier: `leica:article:11506353`, `leica:serial:1L0030`. The same key is the same part across instruments. None: no part",
     )
     asset: str | None = strawberry.field(
         default=None,

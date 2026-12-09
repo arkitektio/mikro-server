@@ -636,6 +636,10 @@ class Query:
         description="List setups (instruments grouped as revisions of one physical setup)"
     )
     setup: types.Setup = field(description="Get a single setup by ID")
+    parts: list[types.Part] = field(
+        description="List parts (pieces of hardware by the key their converter gave them: lens types, detectors, lasers, stands)"
+    )
+    part: types.Part = field(description="Get a single part by ID")
 
     sparse_datasets: list[types.SparseDataset] = field(
         description="List sparse datasets (matrices over two enumerated axes, stored as anndata-spelled zarr groups)"
@@ -1580,6 +1584,14 @@ class Mutation:
     set_instrument_setup = mutation(
         resolver=mutations.set_instrument_setup,
         description="Put an instrument in a setup as a revision, move it to another, or take it out. Its ref stays",
+    )
+    merge_parts = mutation(
+        resolver=mutations.merge_parts,
+        description="Merge parts found to be one piece of hardware: they become aliases of one, and every lookup follows. Keys, instruments and refs stay",
+    )
+    unmerge_part = mutation(
+        resolver=mutations.unmerge_part,
+        description="Take a part out of the one it was merged into: it stands for itself again",
     )
     merge_setups = mutation(
         resolver=mutations.merge_setups,

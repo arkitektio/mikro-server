@@ -120,6 +120,10 @@ class OpticalElement:
         description="List of ports on the element"
     )
     serial_number: str | None = strawberry.field(default=None)
+    part_key: str | None = strawberry.field(
+        default=None,
+        description="The part it is, as its converter keyed it; `Instrument.parts` holds the parts",
+    )
     asset: str | None = strawberry.field(
         default=None,
         description="What the element looks like: a kulisse model by content (`sha256:<hex>`), matched against `KulisseStore.ref`. It may name a model not uploaded yet; `Instrument.assets` holds those that are",

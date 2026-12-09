@@ -861,6 +861,12 @@ class Instrument(OrgScoped):
         )
 
     @kante.django_field(
+        description="The parts its elements are keyed as (`partKey`), as stored: a merged one is still itself here, `standsFor` says what it joined"
+    )
+    def parts(self, info: Info) -> list["Part"]:
+        return list(self.parts.order_by("kind", "key"))
+
+    @kante.django_field(
         description="The uploaded models the elements name as `asset`, one per ref. A ref nothing matches yet is absent"
     )
     def assets(self, info: Info) -> list[KulisseStore]:
@@ -872,6 +878,83 @@ class Instrument(OrgScoped):
             stores.filter(ref__in=refs, populated=True)
             .order_by("ref", "-id")
             .distinct("ref")
+        )
+
+
+@kante.django_type(
+    models.Part,
+    filters=filters.PartFilter,
+    ordering=order.PartOrder,
+    pagination=True,
+    description="One piece of hardware -- a lens type, one detector, a laser, a microscope stand -- by the key the converter that saw it gave it (`leica:article:11506353`, `leica:serial:1L0030`). The same key in any instrument is the same part; parts found to be one are merged, keys and instruments untouched",
+)
+class Part(OrgScoped):
+    """One piece of hardware, by its key."""
+
+    id: auto
+    key: str = kante.django_field(
+        description="Its identity, namespaced by who issued the identifier"
+    )
+    kind: str = kante.django_field(
+        description="The element kind it was first seen as, e.g. OBJECTIVE"
+    )
+    label: str = kante.django_field(
+        description="The label of the element it was first seen as"
+    )
+    manufacturer: str | None = kante.django_field(description="As first seen")
+    model: str | None = kante.django_field(description="As first seen")
+    serial_number: str | None = kante.django_field(description="As first seen")
+    created_at: datetime.datetime = kante.django_field(
+        description="When it was first seen"
+    )
+    alias: Optional["Part"] = kante.django_field(
+        description="The part it was merged into; null when it stands for itself"
+    )
+
+    @kante.django_field(description="The parts merged into this one")
+    def aliases(self, info: Info) -> list["Part"]:
+        return list(self.aliases.order_by("key"))
+
+    @kante.django_field(
+        description="The part it stands for: the one it was merged into, else itself"
+    )
+    def stands_for(self, info: Info) -> "Part":
+        return instrument_logic.standing_for(self)
+
+    @kante.django_field(
+        description="The instruments with it, or with a part merged into it. Newest first"
+    )
+    def instruments(self, info: Info) -> list[Instrument]:
+        return list(
+            instrument_logic.part_instruments(self).order_by("-created_at", "-id")
+        )
+
+    @kante.django_field(
+        description="The array datasets acquired on an instrument with it. Newest first"
+    )
+    def datasets(
+        self, info: Info, pagination: OffsetPaginationInput | None = None
+    ) -> list[ArrayDataset]:
+        datasets = (
+            for_org(models.ArrayDataset, info)
+            .filter(id__in=instrument_logic.part_dataset_ids(self))
+            .order_by("-created_at", "-id")
+        )
+        if pagination is not None:
+            offset = pagination.offset or 0
+            datasets = (
+                datasets[offset:]
+                if pagination.limit is None or pagination.limit < 0
+                else datasets[offset : offset + pagination.limit]
+            )
+        return list(datasets)
+
+    @kante.django_field(description="How many datasets `datasets` lists")
+    def dataset_count(self, info: Info) -> int:
+        return (
+            for_org(models.ArrayDataset, info)
+            .filter(id__in=instrument_logic.part_dataset_ids(self))
+            .count()
         )
 
 

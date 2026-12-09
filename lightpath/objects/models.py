@@ -136,6 +136,8 @@ class OpticalElementBaseModel(BaseModel):
     manufacturer: str | None = None
     model: str | None = None
     serial_number: str | None = None
+    # The part it is, as the converter keys it (`leica:article:11506353`); see `core.Part`.
+    part_key: str | None = None
     # What it looks like; may name a model not uploaded yet.
     asset: AssetRef | None = None
     asset_pose: Pose3DModel | None = None  # the model's frame in the element's
@@ -376,6 +378,10 @@ class LightpathGraphModel(BaseModel):
         return next((e for e in self.elements if e.id == element_id), None)
 
 
+#: Element fields added after instruments were stored, hashed only when set.
+_LATE_FIELDS = ("part_key",)
+
+
 def instrument_ref(graph: LightpathGraphModel) -> str:
     """The instrument's content address: `sha256:` of its canonical JSON.
 
@@ -385,6 +391,10 @@ def instrument_ref(graph: LightpathGraphModel) -> str:
     data = _canonical(graph.model_dump(mode="json"))
     for element in data["elements"]:
         element["ports"].sort(key=lambda port: port["id"])
+        # Added after refs were stored: unset, it must not change them.
+        for late in _LATE_FIELDS:
+            if element.get(late) is None:
+                element.pop(late, None)
     data["elements"].sort(key=lambda element: element["id"])
     data["edges"].sort(key=lambda edge: edge["id"])
     for group in data["groups"]:

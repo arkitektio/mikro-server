@@ -326,3 +326,103 @@ async def test_revisions_of_a_setup(
     assert {r["ref"] for r in setup["revisions"]} == {old.ref, new.ref}
     assert setup["datasetCount"] == 1
     assert not await models.Setup.objects.filter(id=ids[1]).aexists()
+
+
+def _keyed(key: str | None, laser: str = "488 nm", kind: str = "OBJECTIVE") -> dict:
+    """The turret, its 60x keyed as `key`."""
+    graph = _turret(laser)
+    graph["elements"][2] |= {"part_key": key, "kind": kind}
+    return graph
+
+
+def test_an_unkeyed_element_keeps_the_ref() -> None:
+    """`partKey` came after refs were stored: unset, it changes none; set, it is content."""
+    unkeyed = LightpathGraphInputModel(**_turret()).to_graph()
+    keyed = LightpathGraphInputModel(**_keyed("leica:article:1")).to_graph()
+
+    assert instrument_ref(unkeyed) == (
+        "sha256:9f4b8b0cb7981c873cc3a787a7599f069135b3b236d586c93b686870441fec48"
+    )
+    assert instrument_ref(keyed) != instrument_ref(unkeyed)
+
+
+_PART = """
+    query Part($id: ID!) {
+        part(id: $id) { key kind standsFor { key } instruments { ref } datasetCount }
+        arrayDatasets(filters: { part: $id }) { id }
+    }
+"""
+
+_MERGE_PARTS = """
+    mutation Merge($into: ID!, $parts: [ID!]!) {
+        mergeParts(input: { into: $into, parts: $parts }) { key aliases { key } }
+    }
+"""
+
+
+def _acquire_on(dataset: models.ArrayDataset, graph: dict) -> models.Instrument:
+    instrument = instrument_logic.ensure_instrument(
+        dataset.organization, LightpathGraphInputModel(**graph).to_graph()
+    )
+    anchor = models.CoordinateAnchor.objects.create(dataset=dataset, coordinates={})
+    models.OptikitState.objects.create(
+        anchor=anchor, state={"instrument": instrument.ref}
+    )
+    return instrument
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_datasets_acquired_with_a_part(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """One key across instruments is one part; a merged part's datasets join; a key is one kind."""
+    ctx = authenticated_context
+    axes = [seed.axis("y", enums.AxisType.SPACE), seed.axis("x", enums.AxisType.SPACE)]
+    sets = [
+        await seed.create_array_dataset(ctx, name, axes=axes, shapes=[[4, 4]])
+        for name in ("monday", "friday", "other-tool")
+    ]
+    for dataset, graph in zip(
+        sets,
+        (
+            _keyed("leica:article:1"),
+            _keyed("leica:article:1", "561 nm"),
+            _keyed("lif-converter:name:63x"),
+        ),
+        strict=True,
+    ):
+        await sync_to_async(_acquire_on)(dataset, graph)
+    lens, other = [
+        await models.Part.objects.aget(key=key)
+        for key in ("leica:article:1", "lif-converter:name:63x")
+    ]
+
+    seen = await schema.execute(
+        _PART, context_value=ctx, variable_values={"id": str(lens.id)}
+    )
+    assert not seen.errors, seen.errors
+    assert seen.data["part"]["kind"] == "OBJECTIVE"
+    assert len(seen.data["part"]["instruments"]) == 2
+    assert {d["id"] for d in seen.data["arrayDatasets"]} == {
+        str(sets[0].id),
+        str(sets[1].id),
+    }
+
+    merged = await schema.execute(
+        _MERGE_PARTS,
+        context_value=ctx,
+        variable_values={"into": str(lens.id), "parts": [str(other.id)]},
+    )
+    assert not merged.errors, merged.errors
+    assert merged.data["mergeParts"]["aliases"] == [{"key": "lif-converter:name:63x"}]
+    after = await schema.execute(
+        _PART, context_value=ctx, variable_values={"id": str(other.id)}
+    )
+    assert after.data["part"]["standsFor"] == {"key": "leica:article:1"}
+    assert after.data["part"]["datasetCount"] == 3
+
+    with pytest.raises(ValueError, match="is a OBJECTIVE"):
+        await sync_to_async(_acquire_on)(
+            sets[0], _keyed("leica:article:1", "640 nm", kind="DETECTOR")
+        )

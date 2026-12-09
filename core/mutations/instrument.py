@@ -245,3 +245,54 @@ class DeleteSetupInput:
 
 
 delete_setup = make_delete(models.Setup, DeleteSetupInput)
+
+
+class MergePartsInputModel(BaseModel):
+    into: str
+    parts: list[str]
+
+
+@kante.pydantic_input(
+    MergePartsInputModel,
+    description="Input for merging parts found to be one piece of hardware",
+)
+class MergePartsInput:
+    """Input for merging parts."""
+
+    into: strawberry.ID = strawberry.field(
+        description="The part that stays; if it was merged itself, the one it joined"
+    )
+    parts: list[strawberry.ID] = strawberry.field(
+        description="The parts that join it, with any merged into them. Their keys stay, so a key seen again lands on it"
+    )
+
+
+def merge_parts(info: Info, input: MergePartsInput) -> types.Part:
+    """Make parts aliases of one; keys, instruments and refs stay."""
+    model = input.to_pydantic()
+    return instrument_logic.merge_parts(
+        get_for_org(models.Part, info, id=model.into),
+        [get_for_org(models.Part, info, id=part) for part in model.parts],
+    )
+
+
+class UnmergePartInputModel(BaseModel):
+    id: str
+
+
+@kante.pydantic_input(
+    UnmergePartInputModel,
+    description="Input for taking a part out of the one it was merged into",
+)
+class UnmergePartInput:
+    """Input for unmerging a part."""
+
+    id: strawberry.ID = strawberry.field(description="The merged part")
+
+
+def unmerge_part(info: Info, input: UnmergePartInput) -> types.Part:
+    """Let a merged part stand for itself again."""
+    part = get_for_org(models.Part, info, id=input.to_pydantic().id)
+    part.alias = None
+    part.save(update_fields=["alias"])
+    return part

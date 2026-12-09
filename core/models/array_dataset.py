@@ -840,6 +840,61 @@ class Instrument(models.Model):
         ]
 
 
+class Part(models.Model):
+    """One piece of hardware, by the key its converter gave it: the same key is the same part.
+
+    The key is issued outside the server -- `leica:article:11506353` names a lens type,
+    `leica:serial:1L0030` one detector -- so the server holds no identity rules. A part
+    merged into another (`alias`) keeps its key, and lookups follow it to the one it joined.
+    """
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        help_text="The organization this part belongs to",
+    )
+    key = models.CharField(
+        max_length=1000,
+        help_text="Its identity, namespaced by who issued the identifier, e.g. 'leica:article:11506353'",
+    )
+    kind = models.CharField(
+        max_length=100,
+        help_text="The element kind it was first seen as, e.g. OBJECTIVE",
+    )
+    label = models.CharField(
+        max_length=1000, help_text="The label of the element it was first seen as"
+    )
+    manufacturer = models.CharField(max_length=1000, null=True, blank=True)
+    model = models.CharField(max_length=1000, null=True, blank=True)
+    serial_number = models.CharField(max_length=1000, null=True, blank=True)
+    alias = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="aliases",
+        help_text="The part this one was merged into; null when it stands for itself",
+    )
+    instruments = models.ManyToManyField(
+        Instrument,
+        related_name="parts",
+        blank=True,
+        help_text="The instruments with an element keyed as this part",
+    )
+    created_at = models.DateTimeField(
+        auto_now_add=True, help_text="When this part was first seen"
+    )
+
+    class Meta:
+        """Meta options for the part."""
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "key"], name="unique_part_key_per_org"
+            )
+        ]
+
+
 class PhasorHistogram(models.Model):
     """N:1 Spoke (Phasor Distribution).
 
