@@ -11,6 +11,7 @@ from strawberry.scalars import JSON
 
 from core import types as core_types
 from core.logic.descriptor_filter import DescriptorOperator
+from core.scoping import get_for_org
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Client, Task, User
 from core.types.lineage import MeasuredNode
@@ -25,6 +26,7 @@ from entity import (
     lookups,
     models,
     order,
+    readouts,
 )
 from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
@@ -234,6 +236,15 @@ class EntityKind(OrgScoped):
     )
     def attributes(self, info: Info) -> list[Parameter]:
         return _parameters(cast(models.EntityKind, self).attributes)
+
+    @kante.django_field(
+        only=["measures"],
+        description="Its default measures: what a project's readout of it starts from",
+    )
+    def measures(self, info: Info) -> list["ReadoutMeasure"]:
+        return [
+            ReadoutMeasure.of(m) for m in cast(models.EntityKind, self).measures or []
+        ]
 
     @kante.django_field(
         only=["features"],
@@ -943,6 +954,150 @@ class BlindAttributes:
 
 
 @strawberry.type(
+    description="A measure's plausible range: a value outside it is warned of"
+)
+class ReadoutRange:
+    min: float | None
+    max: float | None
+
+
+@strawberry.type(
+    description="One measure of a readout (or a kind's default): what it reads, on which feature, and how it makes one value"
+)
+class ReadoutMeasure:
+    key: str
+    label: str | None
+    description: str | None
+    feature: str
+    source: enums.ReadoutSource
+    source_key: str | None = strawberry.field(
+        description="The scalars' key (`ais_suite/ais_length`) or the attribute's"
+    )
+    protocol: strawberry.ID | None = strawberry.field(
+        description="Only data recorded by a measurement following it"
+    )
+    unit: str | None
+    aggregate: enums.ReadoutAggregate
+    range: ReadoutRange | None
+
+    @classmethod
+    def of(cls, spec: dict) -> "ReadoutMeasure":
+        range_ = spec.get("range")
+        return cls(
+            key=spec["key"],
+            label=spec.get("label"),
+            description=spec.get("description"),
+            feature=spec.get("feature") or features.GENERAL,
+            source=enums.ReadoutSource(spec["source"]["type"]),
+            source_key=spec["source"].get("key"),
+            protocol=strawberry.ID(spec["protocol"]) if spec.get("protocol") else None,
+            unit=spec.get("unit"),
+            aggregate=enums.ReadoutAggregate(spec["aggregate"]),
+            range=ReadoutRange(min=range_.get("min"), max=range_.get("max"))
+            if range_
+            else None,
+        )
+
+
+@strawberry.type(
+    description="One version of a project's readout: its rows (a slot's members) and its measures. Values are read, never stored"
+)
+class ProjectReadout:
+    id: strawberry.ID
+    version: int
+    slot: str | None
+    measures: list[ReadoutMeasure]
+    creator: User | None
+    created_at: datetime.datetime
+
+    @classmethod
+    def of(cls, row: models.ProjectReadout) -> "ProjectReadout":
+        return cls(
+            id=strawberry.ID(str(row.pk)),
+            version=row.version,
+            slot=row.slot,
+            measures=[ReadoutMeasure.of(m) for m in row.measures],
+            creator=cast("User | None", row.creator),
+            created_at=row.created_at,
+        )
+
+
+@strawberry.type(
+    description="One measure's value for one row, with what is wrong with it"
+)
+class ReadoutCell:
+    measure: str = strawberry.field(description="The measure's key")
+    value: float | None = strawberry.field(description="Its number, in `unit`")
+    unit: str | None
+    code: str | None = strawberry.field(description="Its code, where it is one")
+    count: int = strawberry.field(description="How many values were found")
+    warnings: list[str] = strawberry.field(
+        description="Why it has no value or one to doubt: several where it takes one, a unit that does not convert, outside the plausible range"
+    )
+    scalars: list[strawberry.ID] = strawberry.field(
+        description="The scalars it was made of"
+    )
+
+
+@strawberry.type(description="One member of a readout and its values")
+class ReadoutRow:
+    entity: "Entity"
+    groups: list[str] = strawberry.field(description="The groups it fell in")
+    cells: list[ReadoutCell]
+
+
+@strawberry.type(
+    description="A project's readout read now: one row per member, one cell per measure. Paged by entity id, as an export reads it"
+)
+class ReadoutTable:
+    readout: ProjectReadout | None = strawberry.field(
+        description="The version read; none when the project has no readout yet"
+    )
+    total: int = strawberry.field(description="How many rows it has in all")
+    withheld: bool = strawberry.field(
+        description="Whether you are blind to the project: its rows come without values or groups"
+    )
+    rows: list[ReadoutRow]
+
+
+def readout_table(
+    info: Info,
+    project: strawberry.ID,
+    version: int | None = None,
+    offset: int = 0,
+    limit: int = 200,
+) -> ReadoutTable:
+    found = readouts.table(
+        info, get_for_org(models.Project, info, pk=project), version, offset, limit
+    )
+    entities = models.Entity.objects.in_bulk([row.entity for row in found.rows])
+    return ReadoutTable(
+        readout=ProjectReadout.of(found.readout) if found.readout else None,
+        total=found.total,
+        withheld=found.withheld,
+        rows=[
+            ReadoutRow(
+                entity=cast("Entity", entities[row.entity]),
+                groups=row.groups,
+                cells=[
+                    ReadoutCell(
+                        measure=c.measure,
+                        value=c.value,
+                        unit=c.unit,
+                        code=c.code,
+                        count=c.count,
+                        warnings=c.warnings,
+                        scalars=[strawberry.ID(str(pk)) for pk in c.scalars],
+                    )
+                    for c in row.cells
+                ],
+            )
+            for row in found.rows
+        ],
+    )
+
+
+@strawberry.type(
     description="One user kept blind to a project: since when, until when, by whom"
 )
 class ProjectBlinding:
@@ -1113,6 +1268,22 @@ class Project(OrgScoped):
     )
     def owned(self, info: Info) -> bool:
         return blinding.is_owner(info, cast(models.Project, self))
+
+    @kante.django_field(
+        description="Its current readout: the measures its members are read by; `readoutTable` reads them"
+    )
+    def readout(self, info: Info) -> ProjectReadout | None:
+        found = readouts.current(cast(models.Project, self))
+        return ProjectReadout.of(found) if found else None
+
+    @kante.django_field(description="Every version of its readout, newest first")
+    def readouts(self, info: Info) -> list[ProjectReadout]:
+        return [
+            ProjectReadout.of(row)
+            for row in models.ProjectReadout.objects.filter(
+                project=cast(models.Project, self)
+            ).select_related("creator")
+        ]
 
     @kante.django_field(
         description="Who was kept blind to it, and when that was lifted; for its owner, else only your own"

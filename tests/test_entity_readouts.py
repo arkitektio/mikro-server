@@ -1,0 +1,378 @@
+"""Readouts: a project's versioned measures, read on every ask from what is recorded about each member's features."""
+
+import pytest
+from kante.context import HttpContext
+
+from core import models as core_models
+from tests import seed
+from tests.test_entity_features import (
+    FEATURES,
+    MENTION,
+    NEURON_FEATURES,
+    draw,
+    neuron,
+    refused,
+    run,
+)
+
+pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
+
+PROJECT = (
+    "mutation C($input: CreateProjectInput!) { createProject(input: $input) { id } }"
+)
+SCALAR = (
+    "mutation S($input: ScalarInput!) { createScalarDataset(input: $input) { id } }"
+)
+RECORD = "mutation R($input: RecordMeasurementInput!) { recordMeasurement(input: $input) { id } }"
+PROTOCOL = (
+    "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id } }"
+)
+SET = """
+mutation S($input: SetProjectReadoutInput!) {
+  setProjectReadout(input: $input) { version measures { key aggregate unit } }
+}
+"""
+TABLE = """
+query T($project: ID!, $version: Int) {
+  readoutTable(project: $project, version: $version) {
+    total withheld readout { version measures { key } }
+    rows { entity { id } groups cells { measure value unit code count warnings scalars } }
+  }
+}
+"""
+LENGTH = "ais_suite/ais_length"
+
+
+async def study(ctx: HttpContext) -> tuple[str, str, str]:
+    cell, kind = await neuron(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
+    project = (await run(ctx, PROJECT, {"input": {"name": "AIS", "entities": [cell]}}))[
+        "createProject"
+    ]["id"]
+    return cell, kind, project
+
+
+async def scalar(
+    ctx: HttpContext, magnitude: float, unit: str, **source: object
+) -> str:
+    if not source:
+        raw = await seed.create_array_dataset(
+            ctx, "Raw", axes=seed.YX_AXES, shapes=[[4, 4]]
+        )
+        source = {"kind": "DATASET", "dataset": str(raw.pk)}
+    return (
+        await run(
+            ctx,
+            SCALAR,
+            {
+                "input": {
+                    "key": LENGTH,
+                    "magnitude": magnitude,
+                    "unit": unit,
+                    "derivedFrom": [source],
+                }
+            },
+        )
+    )["createScalarDataset"]["id"]
+
+
+async def measured_data(
+    ctx: HttpContext, cell: str, protocol: str | None = None
+) -> tuple[core_models.ArrayDataset, str]:
+    """A recording that measured the AIS, and the measurement that took it."""
+    trace = await seed.create_array_dataset(
+        ctx, "Trace", axes=seed.YX_AXES, shapes=[[4, 4]]
+    )
+    anchor = await core_models.CoordinateAnchor.objects.acreate(
+        dataset=trace, organization=ctx.request.organization, coordinates={}
+    )
+    event = {
+        "start": "2026-12-09T09:00:00Z",
+        "measured": [
+            {"source": {"anchor": str(anchor.pk)}, "entity": cell, "feature": "ais"}
+        ],
+    }
+    if protocol:
+        event["protocol"] = protocol
+    recorded = (await run(ctx, RECORD, {"input": event}))["recordMeasurement"]["id"]
+    return trace, recorded
+
+
+def measure(key: str, **extra: object) -> dict:
+    return {
+        "key": key,
+        "feature": "ais",
+        "source": "SCALAR",
+        "sourceKey": LENGTH,
+        **extra,
+    }
+
+
+async def read(ctx: HttpContext, project: str, version: int | None = None) -> dict:
+    return (await run(ctx, TABLE, {"project": project, "version": version}))[
+        "readoutTable"
+    ]
+
+
+def cells(table: dict) -> dict[str, dict]:
+    return {c["measure"]: c for c in table["rows"][0]["cells"]}
+
+
+async def test_a_feature_is_read_from_its_data_its_shapes_and_the_data_measured_of_it(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    cell, _, project = await study(ctx)
+    # Said of the AIS directly …
+    direct = await scalar(ctx, 30, "µm")
+    await run(
+        ctx,
+        MENTION,
+        {
+            "input": {
+                "verb": "MEASURES",
+                "entity": cell,
+                "source": {"scalar": direct},
+                "feature": "ais",
+            }
+        },
+    )
+    # … measured on the path that is the AIS (a pipeline's, by lineage) …
+    scene = str((await seed.create_scene(ctx)).pk)
+    path = await draw(ctx, scene, "PATH", [[0.0, 0.0, 0.0], [5.0, 5.0, 0.0]])
+    await run(
+        ctx,
+        MENTION,
+        {
+            "input": {
+                "verb": "MARKS",
+                "entity": cell,
+                "source": {"annotation": path},
+                "feature": "ais",
+            }
+        },
+    )
+    await scalar(ctx, 0.032, "mm", kind="ANNOTATION", annotation=path)
+    # … and from a recording taken of it.
+    trace, _ = await measured_data(ctx, cell)
+    await scalar(ctx, 34, "µm", kind="DATASET", dataset=str(trace.pk))
+    # A length of the soma is not the AIS's.
+    other = await scalar(ctx, 99, "µm")
+    await run(
+        ctx,
+        MENTION,
+        {
+            "input": {
+                "verb": "MEASURES",
+                "entity": cell,
+                "source": {"scalar": other},
+                "feature": "soma",
+            }
+        },
+    )
+
+    set_ = await run(
+        ctx,
+        SET,
+        {
+            "input": {
+                "project": project,
+                "measures": [
+                    measure(
+                        "ais_length", aggregate="MEAN", unit="µm", range={"max": 31}
+                    ),
+                    measure("ais_only"),
+                    {"key": "ais_marks", "feature": "ais", "source": "MARKS"},
+                ],
+            }
+        },
+    )
+    assert set_["setProjectReadout"]["version"] == 1
+    table = await read(ctx, project)
+    assert (table["total"], table["withheld"]) == (1, False)
+    got = cells(table)
+    mean = got["ais_length"]
+    assert (round(mean["value"], 6), mean["unit"], mean["count"]) == (32.0, "µm", 3)
+    assert direct in mean["scalars"] and other not in mean["scalars"]
+    assert any("plausible" in w for w in mean["warnings"])
+    only = got["ais_only"]
+    assert (
+        only["value"] is None and "3 values where it takes one" in only["warnings"][0]
+    )
+    assert (got["ais_marks"]["value"], got["ais_marks"]["unit"]) == (1.0, None)
+
+
+async def test_only_current_records_are_read_and_a_protocol_narrows_them(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    cell, _, project = await study(ctx)
+    # A corrected scalar reads as its correction.
+    first = await scalar(ctx, 10, "µm")
+    await run(
+        ctx,
+        MENTION,
+        {
+            "input": {
+                "verb": "MEASURES",
+                "entity": cell,
+                "source": {"scalar": first},
+                "feature": "ais",
+            }
+        },
+    )
+    raw = await seed.create_array_dataset(
+        ctx, "Raw", axes=seed.YX_AXES, shapes=[[4, 4]]
+    )
+    fixed = (
+        await run(
+            ctx,
+            SCALAR,
+            {
+                "input": {
+                    "key": LENGTH,
+                    "magnitude": 12,
+                    "unit": "µm",
+                    "supersedes": first,
+                    "derivedFrom": [{"kind": "DATASET", "dataset": str(raw.pk)}],
+                }
+            },
+        )
+    )["createScalarDataset"]["id"]
+    # A retracted measurement's data is read no more.
+    trace, recorded = await measured_data(ctx, cell)
+    await scalar(ctx, 50, "µm", kind="DATASET", dataset=str(trace.pk))
+    await run(
+        ctx,
+        RECORD,
+        {
+            "input": {
+                "start": "2026-12-09T10:00:00Z",
+                "supersedes": recorded,
+                "retracts": True,
+            }
+        },
+    )
+    # A protocol keeps only what measurements following it took.
+    imaging = (await run(ctx, PROTOCOL, {"input": {"name": "AnkG imaging"}}))[
+        "createProtocol"
+    ]["id"]
+    stained, _ = await measured_data(ctx, cell, protocol=imaging)
+    imaged = await scalar(ctx, 40, "µm", kind="DATASET", dataset=str(stained.pk))
+
+    await run(
+        ctx,
+        SET,
+        {
+            "input": {
+                "project": project,
+                "measures": [
+                    measure("every", aggregate="MEAN"),
+                    measure("imaged", aggregate="ONLY", protocol=imaging),
+                ],
+            }
+        },
+    )
+    got = cells(await read(ctx, project))
+    assert sorted(got["every"]["scalars"]) == sorted([fixed, imaged])
+    assert got["every"]["value"] == 26.0
+    assert (got["imaged"]["value"], got["imaged"]["scalars"]) == (40.0, [imaged])
+
+
+async def test_versions_are_kept_the_owner_sets_them_and_the_blinded_read_no_values(
+    authenticated_context: HttpContext, bot_context: HttpContext
+) -> None:
+    owner = authenticated_context
+    cell, _, project = await study(owner)
+    first = {"input": {"project": project, "measures": [measure("a")]}}
+    assert (await run(owner, SET, first))["setProjectReadout"]["version"] == 1
+    # The same again is no new version.
+    assert (await run(owner, SET, first))["setProjectReadout"]["version"] == 1
+    second = {
+        "input": {
+            "project": project,
+            "measures": [measure("a"), measure("b", aggregate="MAX")],
+        }
+    }
+    assert (await run(owner, SET, second))["setProjectReadout"]["version"] == 2
+    pinned = await read(owner, project, version=1)
+    assert [m["key"] for m in pinned["readout"]["measures"]] == ["a"]
+    assert [c["measure"] for c in pinned["rows"][0]["cells"]] == ["a"]
+
+    assert "owner" in await refused(bot_context, SET, second)
+    assert "declares a feature `dendrite`" in await refused(
+        owner,
+        SET,
+        {"input": {"project": project, "measures": [measure("c", feature="dendrite")]}},
+    )
+    assert "a count of marks has no unit" in await refused(
+        owner,
+        SET,
+        {
+            "input": {
+                "project": project,
+                "measures": [
+                    {"key": "m", "feature": "ais", "source": "MARKS", "unit": "µm"}
+                ],
+            }
+        },
+    )
+
+    await run(
+        owner,
+        "mutation D($input: DesignProjectInput!) { designProject(input: $input) { id } }",
+        {"input": {"id": project, "blind": ["2"]}},
+    )
+    blind = await read(bot_context, project)
+    assert blind["withheld"] is True
+    assert blind["rows"][0]["cells"] == [] and blind["rows"][0]["groups"] == []
+
+
+KIND_MEASURES = """
+mutation F($input: SetKindFeaturesInput!) {
+  setKindFeatures(input: $input) { measures { key feature source sourceKey aggregate } }
+}
+"""
+
+
+async def test_a_kind_has_default_measures_of_features_it_declares(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    _, kind = await neuron(ctx)
+    declared = {
+        "input": {
+            "kind": kind,
+            "features": NEURON_FEATURES,
+            "measures": [measure("ais_length", aggregate="MEAN")],
+        }
+    }
+    got = (await run(ctx, KIND_MEASURES, declared))["setKindFeatures"]["measures"]
+    assert got == [
+        {
+            "key": "ais_length",
+            "feature": "ais",
+            "source": "SCALAR",
+            "sourceKey": LENGTH,
+            "aggregate": "MEAN",
+        }
+    ]
+    # Features changed without measures keep them, and must still declare what they read.
+    without_ais = [f for f in NEURON_FEATURES if f["key"] == "soma"]
+    assert "declares a feature `ais`" in await refused(
+        ctx, KIND_MEASURES, {"input": {"kind": kind, "features": without_ais}}
+    )
+    imaging = (await run(ctx, PROTOCOL, {"input": {"name": "AnkG imaging"}}))[
+        "createProtocol"
+    ]["id"]
+    assert "names no protocol" in await refused(
+        ctx,
+        KIND_MEASURES,
+        {
+            "input": {
+                "kind": kind,
+                "features": NEURON_FEATURES,
+                "measures": [measure("x", protocol=imaging)],
+            }
+        },
+    )

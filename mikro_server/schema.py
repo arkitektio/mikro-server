@@ -318,6 +318,10 @@ class Query:
         description="List projects: pieces of work and the entities they cover"
     )
     project: entity_types.Project = field(description="Get a project by ID")
+    readout_table = field(
+        resolver=entity_types.readout_table,
+        description="A project's readout read now: one row per member (a slot's), one value per measure, with warnings where a value is missing or doubtful. Values are worked out on every read; blinded users get rows without them. Paged by entity id",
+    )
     preview_project_design = field(
         resolver=entity_design.preview_project_design,
         description="What a project design would do: how full each slot, how big each group, how many subjects unassigned or in conflict, or why it would be refused. Worked out and rolled back; nothing is saved",
@@ -1382,6 +1386,10 @@ class Mutation:
     pin_project = mutation(
         resolver=entity_mutations.pin_project,
         description="Pin a project to your home, or unpin it",
+    )
+    set_project_readout = mutation(
+        resolver=entity_mutations.set_project_readout,
+        description="Set what a project's members are read by: its readout's rows and measures, as a new version (unless nothing changed). Its owner only",
     )
     design_project = mutation(
         resolver=entity_design.design_project,

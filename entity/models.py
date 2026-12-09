@@ -47,6 +47,12 @@ class EntityKind(Described, Made):
         blank=True,
         help_text="What its entities record: `[{key, type, unit, choices}]`, as protocol parameters",
     )
+    measures = models.JSONField(
+        default=list,
+        blank=True,
+        db_default=models.Value([], output_field=models.JSONField()),
+        help_text="Its default measures: `{key, label, feature, source: {type, key}, unit?, aggregate, range?}`; a project's readout starts from them",
+    )
     features = models.JSONField(
         default=list,
         blank=True,
@@ -379,6 +385,46 @@ class Project(Described, Made):
 
     def __str__(self) -> str:
         return self.name
+
+
+class ProjectReadout(models.Model):
+    """One version of a project's readout: the measures each member is read by. Append-only: the newest
+    is current, an export pins the one it read. Values are worked out on every read, never stored here."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    project = models.ForeignKey(
+        Project, on_delete=models.CASCADE, related_name="readouts"
+    )
+    version = models.PositiveIntegerField(help_text="1, 2, …: the newest is current")
+    slot = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="The slot whose members are its rows; the first slot's (or every member) when none",
+    )
+    measures = models.JSONField(
+        default=list,
+        help_text="Its columns: `{key, label, feature, source: {type, key}, protocol?, unit?, aggregate, range?}`",
+    )
+    creator = models.ForeignKey(
+        get_user_model(),
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-version"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["project", "version"], name="one_readout_version_per_project"
+            )
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.project} readout v{self.version}"
 
 
 class ProjectBlinding(models.Model):

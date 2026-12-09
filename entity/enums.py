@@ -209,3 +209,22 @@ class BlindHide(str, Enum):
 class FeatureCardinality(str, Enum):
     ONE = "ONE"
     MANY = "MANY"
+
+
+@strawberry.enum(description="How a readout makes one value of the many it may find")
+class ReadoutAggregate(str, Enum):
+    MEAN = "MEAN"
+    MEDIAN = "MEDIAN"
+    MIN = "MIN"
+    MAX = "MAX"
+    SUM = "SUM"
+    COUNT = "COUNT"
+    LATEST = "LATEST"
+    ONLY = "ONLY"
+
+
+@strawberry.enum(description="Where a readout's values come from")
+class ReadoutSource(str, Enum):
+    SCALAR = "SCALAR"
+    ATTRIBUTE = "ATTRIBUTE"
+    MARKS = "MARKS"
