@@ -76,7 +76,7 @@ class Chart(Described, MadeWith):
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta):
         ordering = ["-created_at"]
         indexes = [
             GinIndex(
@@ -208,7 +208,7 @@ class ChartLayer(Made):
         help_text="The highest value the layer's value scale shows, in the layer's own values. Null lets the viewer scale to the data",
     )
 
-    class Meta:
+    class Meta(Made.Meta):
         ordering = ["order", "id"]
         constraints = [
             # Each kind's columns, and only its own: a layer reads what its kind reads.

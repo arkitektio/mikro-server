@@ -71,7 +71,7 @@ async def test_a_microscope_state_is_written_as_a_typed_anchor_spoke(
 
     variables = {
         "input": {
-            "data": str(store.id),
+            "data": str(store.pk),
             "name": "Acquired",
             "scales": [],
             "axes": [
@@ -155,7 +155,7 @@ async def test_a_setting_holds_exactly_one_value(
 
     variables = {
         "input": {
-            "data": str(store.id),
+            "data": str(store.pk),
             "name": "Broken",
             "scales": [],
             "axes": [
@@ -201,7 +201,7 @@ async def test_scanner_and_rig_states_are_typed_anchor_spokes(
     store = await _store(authenticated_context, "mr-rig-anchored")
     variables = {
         "input": {
-            "data": str(store.id),
+            "data": str(store.pk),
             "name": "Acquired",
             "scales": [],
             "axes": [
@@ -252,6 +252,7 @@ async def test_scanner_and_rig_states_are_typed_anchor_spokes(
             CREATE, context_value=authenticated_context, variable_values=variables
         )
     assert not result.errors, result.errors
+    assert result.data is not None
 
     from core.models import ArrayDataset
     from tests import seed
@@ -278,6 +279,7 @@ async def test_scanner_and_rig_states_are_typed_anchor_spokes(
         variable_values={"id": str(lens.pk)},
     )
     assert not read.errors, read.errors
+    assert read.data is not None
     anchors = {
         str(anchor["coordinates"]): anchor
         for anchor in read.data["lens"]["activeAnchors"]

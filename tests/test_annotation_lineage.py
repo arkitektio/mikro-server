@@ -323,6 +323,7 @@ async def test_a_dataset_names_the_shape_it_was_computed_from(
             variable_values={"id": shape["id"]},
         )
         assert not found.errors, found.errors
+        assert found.data is not None
         assert found.data["scenes"] == expected, (
             "a scene drawing what was computed from the shape is found by the shape, and only by it"
         )
@@ -366,6 +367,7 @@ async def test_a_label_map_of_shapes_is_one_edge_found_by_their_kind(
         ],
     )
     assert not made.errors, made.errors
+    assert made.data is not None
     paths_id = made.data["createArrayDataset"]["id"]
 
     result = await schema.execute(
@@ -374,6 +376,7 @@ async def test_a_label_map_of_shapes_is_one_edge_found_by_their_kind(
         variable_values={"id": paths_id},
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     _, by_shapes = result.data["arrayDataset"]["derivedFrom"]
     assert by_shapes["shapes"] == [
         {"annotation": {"id": first["id"]}, "label": 1},
@@ -391,6 +394,7 @@ async def test_a_label_map_of_shapes_is_one_edge_found_by_their_kind(
             variable_values={"kind": kind},
         )
         assert not found.errors, found.errors
+        assert found.data is not None
         assert found.data["arrayDatasets"] == expected
 
 

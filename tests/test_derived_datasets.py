@@ -1894,6 +1894,7 @@ async def test_instance_maps_under_a_dataset_are_found_and_placed_back_onto_it(
         ctx, "Smoothed", axes=seed.SIMPLE_AXES, shape=[3, 20, 64], lens=crop
     )
     assert not smoothed.errors, smoothed.errors
+    assert smoothed.data is not None
     smoothed_lens = await seed.whole_lens_id(
         models.ArrayDataset, smoothed.data["createArrayDataset"]["id"]
     )
@@ -1907,6 +1908,7 @@ async def test_instance_maps_under_a_dataset_are_found_and_placed_back_onto_it(
         valueRelation="CATEGORIZED",
     )
     assert not labels.errors, labels.errors
+    assert labels.data is not None
     await sync_to_async(_mark_instance_segmentation)(
         labels.data["createArrayDataset"]["id"]
     )
@@ -1923,6 +1925,7 @@ async def test_instance_maps_under_a_dataset_are_found_and_placed_back_onto_it(
         },
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     (found,) = result.data["arrayDatasets"]
     assert found["name"] == "Labels", (
         "the smoothed crop is a descendant but no segmentation"

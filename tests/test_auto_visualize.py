@@ -430,7 +430,9 @@ query Dataset($id: ID!) {
 """
 
 
-async def _spectrum_in_nanometres(ctx: HttpContext) -> tuple[object, str, str]:
+async def _spectrum_in_nanometres(
+    ctx: HttpContext,
+) -> tuple[models.ArrayDataset, str, str]:
     """A spectrum in pixels -- one SPECTRUM axis, no unit -- registered into a nanometre space."""
     spectrum = await seed.create_array_dataset(
         ctx,

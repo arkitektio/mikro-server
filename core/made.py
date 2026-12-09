@@ -6,12 +6,18 @@ and history pruning loses nothing. Stamped before the first save from the reques
 :func:`stamp` on each instance first.
 """
 
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
 from authentikate.models import Client
+from authentikate.protocols import UserModel
 from authentikate.vars import get_client, get_user
 from django.conf import settings
 from django.db import models
 from django.db.models.signals import pre_save
 from django.dispatch import receiver
+
+if TYPE_CHECKING:
+    from koherent.models import Task
 
 
 class MadeWith(models.Model):
@@ -25,6 +31,7 @@ class MadeWith(models.Model):
         related_name="+",
         help_text="The client (one login of an app) this was made through: its app, release and device",
     )
+    creator_client_id: int | None
 
     class Meta:
         abstract = True
@@ -66,26 +73,44 @@ class Made(MadeWith, Assigned):
         help_text="The user who made this",
     )
 
-    class Meta:
+    class Meta(MadeWith.Meta, Assigned.Meta):
         abstract = True
 
 
-def stamp(instance: models.Model) -> None:
+@runtime_checkable
+class _Authored(Protocol):
+    """A row with its own ``creator``, declared by ``Made`` or by the model itself."""
+
+    creator_id: int | None
+    creator: UserModel | None
+
+
+@runtime_checkable
+class _Tasked(Protocol):
+    """A row with its own task columns, declared by ``Assigned`` or by the model itself."""
+
+    created_through_id: int | None
+    created_through: "Task | None"
+    created_through_by_id: int | None
+
+
+def stamp(instance: MadeWith) -> None:
     """Fill what ``instance`` does not say about its making from the request's context."""
     from koherent.utils import get_or_create_task
 
-    if getattr(instance, "creator_client_id", False) is None:
+    if instance.creator_client_id is None:
         instance.creator_client = get_client()
-    if getattr(instance, "creator_id", False) is None:
+    if isinstance(instance, _Authored) and instance.creator_id is None:
         instance.creator = get_user()
     if (
-        getattr(instance, "created_through_id", False) is None
-        and getattr(instance, "created_through_by_id", False) is None
+        isinstance(instance, _Tasked)
+        and instance.created_through_id is None
+        and instance.created_through_by_id is None
     ):
         task = get_or_create_task()
         if task is not None:
             instance.created_through = task
-            instance.created_through_by_id = task.assigner_id
+            instance.created_through_by_id = task.assigner_id  # pyright: ignore[reportAttributeAccessIssue]
 
 
 @receiver(pre_save, dispatch_uid="core.made.stamp")

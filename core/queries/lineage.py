@@ -1,11 +1,13 @@
 __all__ = ["lineage", "descendants", "measured", "roots", "created_with_apps"]
 
+import strawberry
 from kante.types import Info
 from strawberry_django.pagination import OffsetPaginationInput
 
 from core import enums
 from core.logic import lineage as lineage_logic
 from core.logic import measured as measured_logic
+from core.logic.organization import organization_row
 from core.scoping import get_for_org
 from core.types.lineage import (
     CreatingApp,
@@ -46,7 +48,7 @@ def lineage(
 
     result = lineage_logic.lineage(
         (kind, instance.pk),
-        organization=info.context.request.organization,
+        organization=organization_row(info.context.request.organization),
         up=up,
         down=down,
         limit=limit,
@@ -99,11 +101,13 @@ def lineage(
                 app=LineageApp(
                     identifier=node.app,
                     version=node.app_version,
-                    client_id=node.client_id,
+                    client_id=strawberry.ID(node.client_id),
                 )
                 if node.client_id
                 else None,
-                creator=node.creator,
+                creator=strawberry.ID(node.creator)
+                if node.creator is not None
+                else None,
             )
             for node in result.nodes
         ],
@@ -128,7 +132,9 @@ def lineage(
                 primary=edge.primary,
                 source_lens=str(edge.source_lens) if edge.source_lens else None,
                 action=LineageAction(
-                    id=edge.action_id,
+                    id=strawberry.ID(edge.action_id)
+                    if edge.action_id is not None
+                    else None,
                     hash=edge.action_hash,
                     name=edge.action_name,
                 )
@@ -152,7 +158,7 @@ def descendants(
     roots = [(LineageNodeKind(start.kind).value, start.id) for start in starts]
     result = lineage_logic.descendants(
         roots,
-        organization=info.context.request.organization,
+        organization=organization_row(info.context.request.organization),
         down=down,
         limit=limit,
         fanout=fanout,
@@ -213,7 +219,7 @@ def roots(
         else 20
     )
     result = lineage_logic.roots(
-        organization=info.context.request.organization,
+        organization=organization_row(info.context.request.organization),
         kinds=[LineageNodeKind(kind).value for kind in kinds] if kinds else None,
         offset=offset,
         limit=limit,
@@ -252,7 +258,7 @@ def created_with_apps(
     return [
         CreatingApp(identifier=identifier, count=count)
         for identifier, count in lineage_logic.created_with_apps(
-            info.context.request.organization,
+            organization_row(info.context.request.organization),
             LineageNodeKind(kind).value if kind else None,
         )
     ]

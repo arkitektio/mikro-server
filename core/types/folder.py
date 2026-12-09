@@ -332,18 +332,19 @@ class Folder(OrgScoped):
         return cast(models.Folder, self).tags.slugs()
 
     @kante.django_field(
-        description="The folders this one sits in, outermost first and its own parent last: the path a file browser shows above it. Empty for a root folder"
+        description="The folders this one sits in, outermost first and its own parent last: the path a file browser shows above it. Empty for a root folder",
+        graphql_type=list["Folder"],
     )
-    def ancestors(self) -> list["Folder"]:
+    def ancestors(self, root: models.Folder) -> list[models.Folder]:
         # A walk up `parent`, one row per level: folders are filing, so a chain is a
         # handful deep. The cap and the seen-set keep a corrupted cycle from hanging the
         # request -- `parent` is a plain FK, nothing in the schema forbids one.
         chain: list[models.Folder] = []
-        seen = {self.pk}
-        current = cast(models.Folder, self).parent
+        seen = {root.pk}
+        current = root.parent
         while current is not None and current.pk not in seen and len(chain) < 64:
             seen.add(current.pk)
             chain.append(current)
             current = current.parent
         chain.reverse()
-        return cast(list["Folder"], chain)
+        return chain

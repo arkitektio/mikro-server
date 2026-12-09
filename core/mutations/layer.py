@@ -1340,7 +1340,7 @@ def _build_color_by(
 def build_color_bys(
     info: Info,
     system: models.CoordinateSystem,
-    color_bys: "list[layer_inputs.ColorByInputModel] | None",
+    color_bys: "Sequence[layer_inputs.ColorByInputModel] | None",
     *,
     source: str,
     entry_model: type = color_by_models.PickerColorByModel,

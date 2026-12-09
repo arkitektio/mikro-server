@@ -29,6 +29,7 @@ async def _draw(ctx: HttpContext, scene: models.Scene, lens: models.Lens) -> dic
         variable_values={"input": {"scene": str(scene.pk), "lens": str(lens.pk)}},
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     return result.data["createIntensityLayer"]
 
 
@@ -45,6 +46,7 @@ async def _derived_channel(
         valueRelation=relation,
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     dataset = await models.ArrayDataset.objects.aget(
         pk=result.data["createArrayDataset"]["id"]
     )

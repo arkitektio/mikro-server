@@ -39,6 +39,7 @@ from core import enums, models
 from core.logic import coords as coords_logic
 from core.logic import edge_universe, graph_cache
 from core.logic import graph as graph_logic
+from core.logic.organization import organization_row
 
 #: Where a `SpaceGraph` memo lives on the request context, keyed by space pk.
 _LOADER_KEY = "space_graphs"
@@ -810,7 +811,9 @@ def _meeting(
     """The populated meeting spaces of a drawing space, tagged with every space the walk visited."""
 
     def compute() -> "tuple[list[tuple[models.CoordinateSystem, int]], Tags]":
-        visited = _meeting_spaces(system, info.context.request.organization)
+        visited = _meeting_spaces(
+            system, organization_row(info.context.request.organization)
+        )
         populated = []
         for space, depth in visited:
             # A drawing space nothing is registered into holds no lens but the collection's
@@ -1028,7 +1031,7 @@ def annotations_related_to(
         ).values("input_id")
         return Q(collection__coordinate_system__in=drawn)
 
-    organization = info.context.request.organization
+    organization = organization_row(info.context.request.organization)
     systems = models.CoordinateSystem.objects.filter(
         pk__in=_connected_systems(lens_system, organization),
         annotation_collections__isnull=False,
@@ -1119,7 +1122,7 @@ def annotation_placement(
 def for_request(info: "Info", space: "models.CoordinateSystem") -> SpaceGraph:
     """This space's graph, built once per request and memoized on the context's loader store."""
     context = info.context
-    organization = context.request.organization
+    organization = organization_row(context.request.organization)
     loaders = getattr(context, "_loaders", None)
     if loaders is None:
         return SpaceGraph(space, organization=organization)

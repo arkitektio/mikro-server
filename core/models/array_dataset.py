@@ -31,6 +31,9 @@ from core.models.coords import (  # noqa: F401  (re-exported via core.models)
 from embeddings.models import EmbeddedDescriptionMixin
 
 if TYPE_CHECKING:
+    from django.db.models.fields.related_descriptors import RelatedManager
+
+    from core.models.coords import Transformation
     from core.models.sparse_dataset import SparseDataset
     from core.models.table_dataset import TableDataset
 
@@ -72,6 +75,8 @@ class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith):
     out of the history, which records edits.
     """
 
+    id: int
+
     name = models.CharField(max_length=1000, help_text="The name of the data source")
     description = models.CharField(
         max_length=1000, help_text="The description of the data source", null=True
@@ -92,6 +97,10 @@ class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith):
         related_name="datasets",
         help_text="The coordinate system this dataset's pixels are expressed in: its level-0 grid. PROTECT, because a space cannot be deleted while data lives in it",
     )
+    coordinate_system_id: int | None
+    #: The derivation edges a list resolver fetched for many datasets at once
+    #: (``graph.prefetch_derivation_edges``); None when nobody batched them.
+    _derivation_edges: "list[Transformation] | None" = None
 
     # The scene to open for this dataset is a nomination its *whole lens* holds (`Lens.default_scene`):
     # one owner for one fact, whichever door it was written through. `nominated_scene_id` reads it.
@@ -124,6 +133,7 @@ class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith):
         on_delete=models.CASCADE,
         help_text="The organization the data source belongs to",
     )
+    organization_id: int
     created_through = models.ForeignKey(
         "koherent.Task",
         on_delete=models.SET_NULL,
@@ -161,7 +171,7 @@ class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith):
         ),
     )
 
-    class Meta:
+    class Meta(EmbeddedDescriptionMixin.Meta, Described.Meta, MadeWith.Meta):
         indexes = [
             GinIndex(fields=["stored_spec"], name="array_dataset_spec_gin"),
             GinIndex(
@@ -418,6 +428,7 @@ class CoordinateAnchor(Described):
         blank=True,
         help_text="The array dataset this anchor pins into. Null otherwise",
     )
+    dataset_id: int | None
     table = models.ForeignKey(
         "TableDataset",
         related_name="anchors",
@@ -426,6 +437,7 @@ class CoordinateAnchor(Described):
         blank=True,
         help_text="The table dataset this anchor pins into. Null otherwise",
     )
+    table_id: int | None
     sparse = models.ForeignKey(
         "SparseDataset",
         related_name="anchors",
@@ -681,7 +693,7 @@ class DefaultDisplay(models.Model):
         CoordinateAnchor, related_name="default_display", on_delete=models.CASCADE
     )
     colormap = TextChoicesField(
-        choices_enum=enums.ColorMapChoices,
+        choices_enum=enums.ColorMapChoices,  # pyright: ignore[reportCallIssue]
         null=True,
         blank=True,
         help_text="The colormap; 'intensity' beside a tint",
@@ -755,6 +767,9 @@ class Setup(models.Model):
     patch rig).
     """
 
+    if TYPE_CHECKING:
+        instruments: "RelatedManager[Instrument]"
+
     organization = models.ForeignKey(
         Organization,
         on_delete=models.CASCADE,
@@ -787,11 +802,14 @@ class Instrument(models.Model):
     is a label, not content. A state of its modality names it by ``ref``.
     """
 
+    id: int
+
     organization = models.ForeignKey(
         Organization,
         on_delete=models.CASCADE,
         help_text="The organization this instrument belongs to",
     )
+    organization_id: int
     ref = models.CharField(
         max_length=71,
         help_text="`sha256:` and the hex digest of the instrument's canonical JSON",
@@ -848,11 +866,16 @@ class Part(models.Model):
     merged into another (`alias`) keeps its key, and lookups follow it to the one it joined.
     """
 
+    id: int
+    if TYPE_CHECKING:
+        aliases: "RelatedManager[Part]"
+
     organization = models.ForeignKey(
         Organization,
         on_delete=models.CASCADE,
         help_text="The organization this part belongs to",
     )
+    organization_id: int
     key = models.CharField(
         max_length=1000,
         help_text="Its identity, namespaced by who issued the identifier, e.g. 'leica:article:11506353'",
@@ -1102,7 +1125,7 @@ class LensQuerySet(PolymorphicQuerySet):
             self._load_sources = False
 
 
-class Lens(PolymorphicModel, Described, MadeWith):
+class Lens(PolymorphicModel, Described, MadeWith):  # pyright: ignore[reportIncompatibleMethodOverride]
     """A selection over a container that lives in a coordinate system. Nothing else.
 
     **One row per selection.** A lens is a deterministic function of what it selects: the
@@ -1236,7 +1259,7 @@ class Lens(PolymorphicModel, Described, MadeWith):
         ),
     )
 
-    class Meta:
+    class Meta(PolymorphicModel.Meta, Described.Meta, MadeWith.Meta):
         indexes = [
             GinIndex(fields=["stored_spec"], name="lens_spec_gin"),
             # `jsonb_path_ops`: containment is the only operator a `requires` equality compiles to.
@@ -1478,6 +1501,7 @@ class ArrayLens(Lens):
     dataset = models.ForeignKey(
         ArrayDataset, on_delete=models.CASCADE, related_name="lenses"
     )
+    dataset_id: int
     slices = models.JSONField(
         help_text="The selection this lens makes over its dataset, as a list of per-dimension slices in the one normalized spelling",
         default=list,
@@ -1871,6 +1895,8 @@ class Scene(Described, Made):
     ``core.logic.graph._bfs_tree``, not a per-view pointer.
     """
 
+    id: int
+
     name = models.TextField()
     world = models.ForeignKey(
         "CoordinateSystem",
@@ -1885,6 +1911,7 @@ class Scene(Described, Made):
             "nor its owning container can be deleted"
         ),
     )
+    world_id: int
     blending = TextChoicesField(
         choices_enum=enums.BlendingChoices,
         default=enums.BlendingChoices.ADDITIVE.value,
@@ -1916,6 +1943,9 @@ class Scene(Described, Made):
     )
 
     provenance = ProvenanceField()
+
+    class Meta(Described.Meta, Made.Meta):
+        pass
 
 
 class Animation(MadeWith):
@@ -2104,7 +2134,7 @@ class SceneSnapshot(MadeWith):
         help_text="The users that have pinned the snapshot",
     )
 
-    class Meta:
+    class Meta(MadeWith.Meta):
         indexes = [
             models.Index(
                 fields=["scene", "-created_at"], name="scene_snapshot_latest_idx"
@@ -2185,6 +2215,7 @@ class Layer(Made):
 
     # --- shared placement / compositing ---
     scene = models.ForeignKey(Scene, related_name="layers", on_delete=models.CASCADE)
+    scene_id: int
     kind = TextChoicesField(
         choices_enum=enums.LayerKindChoices,
         default=enums.LayerKindChoices.IMAGE.value,
@@ -2228,6 +2259,7 @@ class Layer(Made):
         related_name="layers",
         help_text="The lens this layer draws through: the selection over its container, and the space the data is placed from. An array lens for the array kinds, a table lens for point and track layers, a mesh, network or annotation lens for the collection kinds",
     )
+    lens_id: int
     # --- image render settings ---
     render_graph = models.JSONField(
         null=True,
@@ -2298,6 +2330,7 @@ class Layer(Made):
         related_name="red_layers",
         help_text="(rgb) The single-channel lens drawn as red: a crop of `lens` with its channel axis at one position",
     )
+    red_lens_id: int | None
     green_lens = models.ForeignKey(
         "ArrayLens",
         on_delete=models.CASCADE,
@@ -2306,6 +2339,7 @@ class Layer(Made):
         related_name="green_layers",
         help_text="(rgb) The single-channel lens drawn as green",
     )
+    green_lens_id: int | None
     blue_lens = models.ForeignKey(
         "ArrayLens",
         on_delete=models.CASCADE,
@@ -2314,6 +2348,7 @@ class Layer(Made):
         related_name="blue_layers",
         help_text="(rgb) The single-channel lens drawn as blue",
     )
+    blue_lens_id: int | None
     # The single-channel lenses an image layer's render graph samples: an index of what the JSON
     # recipe names, kept so a lens a graph draws through is PROTECTed like one a layer draws
     # through (`assert_lens_deletable`). Written with the graph, never by hand.

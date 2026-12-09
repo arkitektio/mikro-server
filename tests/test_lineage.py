@@ -159,6 +159,7 @@ async def test_a_step_names_the_action_its_task_ran(
         variable_values={"start": {"kind": "DATASET", "id": str(acquired.pk)}},
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     edges = {edge["target"]: edge for edge in result.data["lineage"]["edges"]}
     assert edges[f"dataset:{mask}"]["taskId"] == "task-seg"
     assert edges[f"dataset:{mask}"]["action"] == {
@@ -196,6 +197,7 @@ async def test_every_node_names_the_app_and_user_it_was_made_with(
         variable_values={"start": {"kind": "FILE", "id": str(ids["raw"])}},
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     nodes = {node["key"]: node for node in result.data["lineage"]["nodes"]}
     made_through_the_api = [
         f"dataset:{ids['mask']}",
@@ -1171,6 +1173,7 @@ async def test_roots_narrow_to_the_app_they_were_made_with(
         APPS, context_value=ctx, variable_values={"filters": {"app": "static_app"}}
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     assert result.data["createdWithApps"] == [{"identifier": "static_app", "count": 1}]
     assert [root["key"] for root in result.data["roots"]] == [
         f"tabledataset:{uploaded['id']}"
@@ -1180,6 +1183,7 @@ async def test_roots_narrow_to_the_app_they_were_made_with(
         APPS, context_value=ctx, variable_values={"filters": {"app": "other_app"}}
     )
     assert not elsewhere.errors, elsewhere.errors
+    assert elsewhere.data is not None
     assert elsewhere.data["roots"] == []
 
 
@@ -1200,6 +1204,7 @@ async def test_a_list_narrows_to_the_app_it_was_made_with(
         query, context_value=ctx, variable_values={"app": "other_app"}
     )
     assert not mine.errors and not other.errors, (mine.errors, other.errors)
+    assert mine.data is not None and other.data is not None
     assert [table["id"] for table in mine.data["tableDatasets"]] == [
         str(uploaded["id"])
     ]
@@ -1211,4 +1216,5 @@ async def test_a_list_narrows_to_the_app_it_was_made_with(
         context_value=ctx,
     )
     assert not offered.errors, offered.errors
+    assert offered.data is not None
     assert offered.data["createdWithApps"] == [{"identifier": "static_app", "count": 1}]

@@ -2,8 +2,8 @@
 
 import pytest
 from asgiref.sync import sync_to_async
-from graphql import ExecutionResult
 from kante.context import HttpContext
+from strawberry.types import ExecutionResult
 
 from core import models
 from mikro_server.schema import schema
@@ -57,6 +57,7 @@ async def _collection(ctx: HttpContext) -> dict:
         },
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     return result.data["createAnnotationCollection"]
 
 
@@ -91,11 +92,13 @@ async def test_an_index_is_never_handed_out_twice(
 
     drawn = await _draw(ctx, collection, [5, None, None])
     assert not drawn.errors, drawn.errors
+    assert drawn.data is not None
     assert [a["index"] for a in drawn.data["createAnnotations"]] == [5, 6, 7]
 
     newest = drawn.data["createAnnotations"][-1]["id"]
     await sync_to_async(models.Annotation.objects.filter(pk=newest).delete)()
     again = await _draw(ctx, collection, [None])
+    assert again.data is not None, again.errors
     assert [a["index"] for a in again.data["createAnnotations"]] == [8]
 
     taken = await _draw(ctx, collection, [5])
@@ -140,12 +143,14 @@ async def test_a_collection_keys_a_table_by_its_shapes(
         },
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     table = result.data["createTableDataset"]["id"]
 
     plans = await schema.execute(
         PLANS, context_value=ctx, variable_values={"system": system}
     )
     assert not plans.errors, plans.errors
+    assert plans.data is not None
     (plan,) = plans.data["attributePlans"]
     assert plan["sample"]["__typename"] == "AnnotationSample"
     assert plan["sample"]["collection"]["id"] == collection["id"]
@@ -161,6 +166,7 @@ async def test_a_collection_keys_a_table_by_its_shapes(
         variable_values={"id": collection["id"]},
     )
     assert not options.errors, options.errors
+    assert options.data is not None
     assert "peak_dff" in [
         o["column"]["name"] for o in options.data["annotationColorByOptions"]
     ]
@@ -168,4 +174,5 @@ async def test_a_collection_keys_a_table_by_its_shapes(
     none = await schema.execute(
         PLANS, context_value=ctx, variable_values={"system": system, "tables": ["0"]}
     )
+    assert none.data is not None, none.errors
     assert none.data["attributePlans"] == []

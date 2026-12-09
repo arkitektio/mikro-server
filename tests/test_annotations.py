@@ -463,7 +463,7 @@ async def test_an_annotation_has_an_integer_id_and_its_old_uuid_still_finds_it(
     """The id is an integer pk; the UUID ids handed out before 0017 still resolve."""
     ctx = authenticated_context
     scene = await seed.create_scene(ctx)
-    made = await _draw(ctx, {"scene": str(scene.id)}, vectors=[[0.0, 0.0, 0.0]])
+    made = await _draw(ctx, {"scene": str(scene.pk)}, vectors=[[0.0, 0.0, 0.0]])
     assert made["id"].isdigit(), made["id"]
 
     shape = await models.Annotation.objects.aget(pk=int(made["id"]))
@@ -472,6 +472,7 @@ async def test_an_annotation_has_an_integer_id_and_its_old_uuid_still_finds_it(
         query, context_value=ctx, variable_values={"id": str(shape.uuid)}
     )
     assert not by_uuid.errors, by_uuid.errors
+    assert by_uuid.data is not None
     assert by_uuid.data["annotation"]["id"] == made["id"]
 
     # Neither an integer nor a UUID: no shape, and an error rather than a crash.

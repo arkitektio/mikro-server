@@ -35,6 +35,7 @@ query R($d: ID!) {
 async def run(ctx: HttpContext, query: str, variables: dict) -> dict:
     result = await schema.execute(query, context_value=ctx, variable_values=variables)
     assert not result.errors, result.errors
+    assert result.data is not None
     return result.data
 
 
@@ -46,7 +47,8 @@ async def kind(
     bears: tuple[str, ...] = (),
     **facts: object,
 ) -> str:
-    behaviours = [{"binds": k} for k in binds] + [{"bears": k} for k in bears]
+    behaviours: list[dict[str, str | dict[str, str]]] = [{"binds": k} for k in binds]
+    behaviours.extend({"bears": k} for k in bears)
     if glows:
         behaviours.append(
             {"fluoresces": {"excitation": glows[0], "emission": glows[1]}}

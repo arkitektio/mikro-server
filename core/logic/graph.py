@@ -2757,7 +2757,7 @@ def derivation_edges(dataset: "models.ArrayDataset") -> list["models.Transformat
     silence the kind was invented to break. (Creation refuses an UNMAPPABLE entry ahead of
     a mappable one, so a kind-blind first element is still the placing parent.)
     """
-    batched = getattr(dataset, "_derivation_edges", None)
+    batched = dataset._derivation_edges
     if batched is not None:
         return batched
     intrinsic = dataset.intrinsic_coordinate_system
@@ -2803,7 +2803,11 @@ def prefetch_derivation_edges(datasets: "Iterable[models.ArrayDataset]") -> None
     for dataset in datasets:
         dataset._derivation_edges = [
             edge
-            for edge in by_input.get(dataset.coordinate_system_id, [])
+            for edge in (
+                []
+                if dataset.coordinate_system_id is None
+                else by_input.get(dataset.coordinate_system_id, [])
+            )
             if is_derivation_edge(edge, of_container=("dataset", dataset.pk), keys=keys)
         ]
 

@@ -170,6 +170,7 @@ def device_instrument_ref(modality: str, graph: DeviceGraphModel) -> str:
     and a CT scanner with the same parts stay two.
     """
     data = _in_base_units(canonical(graph.model_dump(mode="json")))
+    assert isinstance(data, dict)  # a model dumps to an object, and both keep its shape
     data["components"].sort(key=lambda component: component["id"])
     data["connections"].sort(key=lambda connection: connection["id"])
     for group in data["groups"]:

@@ -346,7 +346,8 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
     ).select_related("kind")
     said: dict[int, list[models.ClassMention]] = defaultdict(list)
     for mention in asserted:
-        said[mention.anchor_id].append(mention)
+        if mention.anchor_id is not None:
+            said[mention.anchor_id].append(mention)
 
     for channel in channels:
         for mention in said.get(channel.anchor.pk if channel.anchor else -1, []):

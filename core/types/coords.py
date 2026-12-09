@@ -1120,8 +1120,9 @@ class VoxelSize:
 class PlacementStep:
     """One step of a placement path: an edge, and the direction it is walked in."""
 
-    transformation: Transformation = strawberry.field(
-        description="The transformation edge this step walks along"
+    transformation: models.Transformation = strawberry.field(
+        description="The transformation edge this step walks along",
+        graphql_type=Transformation,
     )
     inverted: bool = strawberry.field(
         description="True when the edge is traversed output-to-input, so its map must be inverted before composing. Only ever set on a step that has an inverse -- a rank-changing edge and a warp field are never offered backwards"

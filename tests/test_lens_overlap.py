@@ -588,17 +588,17 @@ async def test_both_directions_agree_and_a_shape_is_placed_on_a_crop(
     )
 
     for relation in ("DRAWN_ON", "REACHABLE", "OVERLAPS", "INSIDE", "CROSSES_EDGE"):
-        forward = (
-            await schema.execute(
-                REACHABLE,
-                context_value=_fresh_request(ctx),
-                variable_values={
-                    "filters": {
-                        "relatedTo": {"annotation": annotation, "relation": relation}
-                    }
-                },
-            )
-        ).data["lenses"]
+        reached = await schema.execute(
+            REACHABLE,
+            context_value=_fresh_request(ctx),
+            variable_values={
+                "filters": {
+                    "relatedTo": {"annotation": annotation, "relation": relation}
+                }
+            },
+        )
+        assert reached.data is not None, reached.errors
+        forward = reached.data["lenses"]
         for lens in lenses:
             backward = await schema.execute(
                 RELATED_ANNOTATIONS,
@@ -606,6 +606,7 @@ async def test_both_directions_agree_and_a_shape_is_placed_on_a_crop(
                 variable_values={"lens": str(lens.pk), "relation": relation},
             )
             assert not backward.errors, backward.errors
+            assert backward.data is not None
             assert (annotation in {a["id"] for a in backward.data["annotations"]}) == (
                 str(lens.pk) in {found["id"] for found in forward}
             ), (relation, lens.pk)
@@ -616,6 +617,7 @@ async def test_both_directions_agree_and_a_shape_is_placed_on_a_crop(
         variable_values={"id": annotation, "lens": str(lenses[2].pk)},
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     placement = result.data["annotation"]["placementOn"]
     assert placement["columns"] == ["y", "x"] and placement["problem"] is None
     affine = placement["affine"]
@@ -630,13 +632,14 @@ async def test_both_directions_agree_and_a_shape_is_placed_on_a_crop(
     )
     await seed.register_into_scene(ctx, scene, volume)
     far = await seed.create_lens(ctx, volume, slices=FAR)
-    drawn = await _draw(ctx, SQUARE_ZYX, scene=str(scene.id))
+    drawn = await _draw(ctx, SQUARE_ZYX, scene=str(scene.pk))
     result = await schema.execute(
         PLACEMENT_ON,
         context_value=_fresh_request(ctx),
         variable_values={"id": drawn, "lens": str(far.pk)},
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     affine = result.data["annotation"]["placementOn"]["affine"]
     point = dict(zip(affine["inputAxes"], [2.0, 10.0, 10.0], strict=True))
     landed = {
@@ -688,6 +691,7 @@ async def test_a_shape_is_inside_one_crop_and_crosses_the_edge_of_another(
             },
         )
         assert not result.errors, result.errors
+        assert result.data is not None
         found[relation] = {lens["id"] for lens in result.data["lenses"]}
     assert related("OVERLAPS") == {str(holds.pk), str(cuts.pk)}
     assert related("INSIDE") == {str(holds.pk)}
@@ -706,6 +710,7 @@ async def test_a_shape_is_inside_one_crop_and_crosses_the_edge_of_another(
         },
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     traced = result.data["createAnnotation"]["id"]
     result = await schema.execute(
         TRACED,
@@ -713,6 +718,7 @@ async def test_a_shape_is_inside_one_crop_and_crosses_the_edge_of_another(
         variable_values={"lens": str(far.pk), "annotation": traced},
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     # Stored, so it holds though the shape lies nowhere in that lens.
     assert [a["id"] for a in result.data["annotations"]] == [traced]
     assert [lens["id"] for lens in result.data["lenses"]] == [str(far.pk)]

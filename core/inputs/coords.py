@@ -818,7 +818,9 @@ def _part_data(part: "DimensionPartInput") -> dict:
         "scale": part.scale,
         "translation": part.translation,
         "affine": part.affine,
-        "constant": part.constant,
+        # strawberry's pydantic decorator types the class as its protocol alone, so
+        # none of the declared fields are visible to the checker.
+        "constant": part.constant,  # pyright: ignore[reportAttributeAccessIssue]
         "field": (
             {
                 key: value

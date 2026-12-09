@@ -57,6 +57,8 @@ writer translates them back to ``{path, name}`` on serialization. The API shape
 and the on-disk shape are deliberately not the same document.
 """
 
+from typing import TYPE_CHECKING
+
 from arkitekt_service.service.described import Described
 from authentikate.models import Organization
 from django.contrib.auth import get_user_model
@@ -67,6 +69,11 @@ from koherent.fields import ProvenanceField
 
 from core import enums
 from core.made import Assigned, MadeWith
+
+if TYPE_CHECKING:
+    from django.db.models.fields.related_descriptors import RelatedManager
+
+    from core.models.annotation import AnnotationCollection
 
 
 class CoordinateSystem(Described, MadeWith, Assigned):
@@ -103,6 +110,10 @@ class CoordinateSystem(Described, MadeWith, Assigned):
     lens used to own *no* system, with a null standing in for "the dataset's own grid"; they
     now point at that grid like everything else.
     """
+
+    if TYPE_CHECKING:
+        axes: "RelatedManager[Axis]"
+        annotation_collections: "RelatedManager[AnnotationCollection]"
 
     name = models.TextField(help_text="The name of the coordinate space")
 
@@ -162,7 +173,7 @@ class CoordinateSystem(Described, MadeWith, Assigned):
 
     provenance = ProvenanceField()
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta, Assigned.Meta):
         indexes = [
             GinIndex(
                 fields=["stored_descriptors"],
@@ -367,12 +378,14 @@ class Transformation(Described, MadeWith, Assigned):
         related_name="+",
         help_text="The coordinate system this transformation maps from",
     )
+    input_id: int
     output = models.ForeignKey(
         CoordinateSystem,
         on_delete=models.CASCADE,
         related_name="+",
         help_text="The coordinate system this transformation maps to",
     )
+    output_id: int
 
     # MAP_AXIS and BY_DIMENSION: which axes this edge acts on, by NAME. RFC-5's
     # transformation table says List[str] while its byDimension prose says
@@ -549,7 +562,7 @@ class Transformation(Described, MadeWith, Assigned):
 
     provenance = ProvenanceField()
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta, Assigned.Meta):
         """Meta options for the transformation."""
 
         ordering = ["id"]
@@ -592,6 +605,7 @@ class DerivationShape(models.Model):
         related_name="derivation_shapes",
         help_text="The shape; null once it is deleted",
     )
+    annotation_id: int | None
     label = models.BigIntegerField(
         null=True,
         blank=True,
@@ -636,6 +650,7 @@ class TransformationField(models.Model):
         related_name="field_links",
         help_text="The edge whose part reads this array",
     )
+    transformation_id: int
     field = models.ForeignKey(
         CoordinateSystem,
         on_delete=models.PROTECT,
@@ -889,7 +904,7 @@ class NetworkCollection(Described, MadeWith, Assigned):
 
     provenance = ProvenanceField()
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta, Assigned.Meta):
         """Meta options for the network collection."""
 
         ordering = ["-created_at"]
@@ -1003,7 +1018,7 @@ class Fixture(Described, MadeWith, Assigned):
 
     provenance = ProvenanceField()
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta, Assigned.Meta):
         """Meta options for the fixture."""
 
         ordering = ["-created_at"]

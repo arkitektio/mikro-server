@@ -30,7 +30,7 @@ Flat-discriminated in the wire shape, following ``core.input_unions`` exactly as
 """
 
 from collections.abc import Callable
-from typing import Annotated, ClassVar, Literal
+from typing import Annotated, ClassVar, Generic, Literal, TypeVar
 
 import kante
 import strawberry
@@ -47,12 +47,16 @@ _AXIS_NAME_DESCRIPTION = (
 )
 
 
-class IdentificationInputBase(BaseModel):
+#: The member's own discriminator: each member narrows ``kind`` to its one value.
+KindT = TypeVar("KindT", bound=enums.IdentificationKind)
+
+
+class IdentificationInputBase(BaseModel, Generic[KindT]):
     """The fields every identification carries, whichever kind of thing it names."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: enums.IdentificationKind
+    kind: KindT
     name: str | None = None
     validity: enums.PlacementValidity | None = None
 
@@ -76,7 +80,9 @@ class IdentificationInputBase(BaseModel):
         return getattr(self, type(self).SOURCE_FIELD)
 
 
-class DatasetIdentifiesInputModel(IdentificationInputBase):
+class DatasetIdentifiesInputModel(
+    IdentificationInputBase[Literal[enums.IdentificationKind.DATASET]]
+):
     """Identified by a label mask, through its intrinsic pixel grid."""
 
     kind: Literal[enums.IdentificationKind.DATASET] = enums.IdentificationKind.DATASET
@@ -84,7 +90,9 @@ class DatasetIdentifiesInputModel(IdentificationInputBase):
     SOURCE_FIELD: ClassVar[str] = "dataset"
 
 
-class MeshCollectionIdentifiesInputModel(IdentificationInputBase):
+class MeshCollectionIdentifiesInputModel(
+    IdentificationInputBase[Literal[enums.IdentificationKind.MESH_COLLECTION]]
+):
     """Identified by a mesh collection, through its vertex coordinate system."""
 
     kind: Literal[enums.IdentificationKind.MESH_COLLECTION] = (
@@ -94,7 +102,9 @@ class MeshCollectionIdentifiesInputModel(IdentificationInputBase):
     SOURCE_FIELD: ClassVar[str] = "mesh_collection"
 
 
-class AnnotationCollectionIdentifiesInputModel(IdentificationInputBase):
+class AnnotationCollectionIdentifiesInputModel(
+    IdentificationInputBase[Literal[enums.IdentificationKind.ANNOTATION_COLLECTION]]
+):
     """Identified by an annotation collection: a position is the index of the shape containing it."""
 
     kind: Literal[enums.IdentificationKind.ANNOTATION_COLLECTION] = (
@@ -104,7 +114,9 @@ class AnnotationCollectionIdentifiesInputModel(IdentificationInputBase):
     SOURCE_FIELD: ClassVar[str] = "annotation_collection"
 
 
-class NetworkCollectionIdentifiesInputModel(IdentificationInputBase):
+class NetworkCollectionIdentifiesInputModel(
+    IdentificationInputBase[Literal[enums.IdentificationKind.NETWORK_COLLECTION]]
+):
     """Identified by a network collection's **object** ids, through its coordinate system.
 
     Object ids, never node ids: one position per traced object -- a filament, an arbor, a
@@ -121,7 +133,9 @@ class NetworkCollectionIdentifiesInputModel(IdentificationInputBase):
     SOURCE_FIELD: ClassVar[str] = "network_collection"
 
 
-class NetworkCollectionNodesIdentifiesInputModel(IdentificationInputBase):
+class NetworkCollectionNodesIdentifiesInputModel(
+    IdentificationInputBase[Literal[enums.IdentificationKind.NETWORK_COLLECTION_NODES]]
+):
     """Identified by a network collection's **node** ids, scoped by a sibling object axis.
 
     ``TABLE``'s sibling, not ``NETWORK_COLLECTION``'s: it authors no edge, because the object
@@ -145,7 +159,9 @@ class NetworkCollectionNodesIdentifiesInputModel(IdentificationInputBase):
     REFERENCE_TARGET: ClassVar[str | None] = "network_nodes"
 
 
-class TableIdentifiesInputModel(IdentificationInputBase):
+class TableIdentifiesInputModel(
+    IdentificationInputBase[Literal[enums.IdentificationKind.TABLE]]
+):
     """Identified by a table whose rows this axis' positions are.
 
     Authors no edge. That is not an omission: an edge is a claim about how one space maps into

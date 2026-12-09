@@ -11,29 +11,29 @@ than written beside it, and `test_lightpath_elements` asserts the mapping is tot
 fails the suite instead of a client's query.
 """
 
-from lightpath.objects import types
+from lightpath.objects import models, types
 from lightpath.objects.models import ELEMENT_MODEL_BY_KIND
 
 #: The strawberry type for each element model, keyed by the model it mirrors.
 _TYPE_BY_MODEL = {
-    types.ObjectiveElement._pydantic_type: types.ObjectiveElement,
-    types.LensElement._pydantic_type: types.LensElement,
-    types.MirrorElement._pydantic_type: types.MirrorElement,
-    types.BeamSplitterElement._pydantic_type: types.BeamSplitterElement,
-    types.DetectorElement._pydantic_type: types.DetectorElement,
-    types.OtherSourceElement._pydantic_type: types.OtherSourceElement,
-    types.LaserElement._pydantic_type: types.LaserElement,
-    types.LampElement._pydantic_type: types.LampElement,
-    types.SampleElement._pydantic_type: types.SampleElement,
-    types.CCDElement._pydantic_type: types.CCDElement,
-    types.OtherElement._pydantic_type: types.OtherElement,
-    types.FilterElement._pydantic_type: types.FilterElement,
-    types.PinholeElement._pydantic_type: types.PinholeElement,
-    types.ShutterElement._pydantic_type: types.ShutterElement,
-    types.PolarizerElement._pydantic_type: types.PolarizerElement,
-    types.WaveplateElement._pydantic_type: types.WaveplateElement,
-    types.ApertureElement._pydantic_type: types.ApertureElement,
-    types.CustomElement._pydantic_type: types.CustomElement,
+    models.ObjectiveElementModel: types.ObjectiveElement,
+    models.LensElementModel: types.LensElement,
+    models.MirrorElementModel: types.MirrorElement,
+    models.BeamSplitterElementModel: types.BeamSplitterElement,
+    models.DetectorElementModel: types.DetectorElement,
+    models.OtherSourceElementModel: types.OtherSourceElement,
+    models.LaserElementModel: types.LaserElement,
+    models.LampElementModel: types.LampElement,
+    models.SampleElementModel: types.SampleElement,
+    models.CCDElementModel: types.CCDElement,
+    models.OtherElementModel: types.OtherElement,
+    models.FilterElementModel: types.FilterElement,
+    models.PinholeElementModel: types.PinholeElement,
+    models.ShutterElementModel: types.ShutterElement,
+    models.PolarizerElementModel: types.PolarizerElement,
+    models.WaveplateElementModel: types.WaveplateElement,
+    models.ApertureElementModel: types.ApertureElement,
+    models.CustomElementModel: types.CustomElement,
 }
 
 interface_types = [_TYPE_BY_MODEL[model] for model in ELEMENT_MODEL_BY_KIND.values()]

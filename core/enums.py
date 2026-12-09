@@ -2,6 +2,14 @@ from enum import Enum, EnumMeta
 
 import strawberry
 from django.db.models import TextChoices
+from strawberry.types.enum import EnumValue, has_enum_definition
+
+
+def _values_of(enum_cls: EnumMeta) -> dict[str, EnumValue]:
+    """The strawberry value definitions of an already-decorated enum, by member name."""
+    if not has_enum_definition(enum_cls):
+        raise TypeError(f"{enum_cls.__name__} is not a strawberry enum")
+    return {v.name: v for v in enum_cls.__strawberry_definition__.values}
 
 
 def _describe(enum_cls: EnumMeta, **descriptions: str) -> None:
@@ -13,14 +21,14 @@ def _describe(enum_cls: EnumMeta, **descriptions: str) -> None:
     Django write. Members therefore keep their plain string values and the
     descriptions are patched onto the strawberry definition afterwards.
     """
-    values = {v.name: v for v in enum_cls.__strawberry_definition__.values}
+    values = _values_of(enum_cls)
     for name, description in descriptions.items():
         values[name].description = description
 
 
 def _deprecate(enum_cls: EnumMeta, **reasons: str) -> None:
     """Deprecate members of an already-decorated strawberry enum, as :func:`_describe` describes them."""
-    values = {v.name: v for v in enum_cls.__strawberry_definition__.values}
+    values = _values_of(enum_cls)
     for name, reason in reasons.items():
         values[name].deprecation_reason = reason
 

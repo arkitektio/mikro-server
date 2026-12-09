@@ -2,6 +2,7 @@
 
 import pytest
 from kante.context import HttpContext
+from pytest_django.fixtures import SettingsWrapper
 
 from core.logic import graph_cache
 from mikro_server.schema import schema
@@ -26,13 +27,14 @@ async def _reachable(ctx: HttpContext, annotation: str) -> set[str]:
         },
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     return {lens["id"] for lens in result.data["lenses"]}
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_a_committed_lens_retires_the_shared_graph(
-    authenticated_context: HttpContext, settings: object
+    authenticated_context: HttpContext, settings: SettingsWrapper
 ) -> None:
     settings.MIKRO_GRAPH_CACHE = True
     ctx = authenticated_context

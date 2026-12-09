@@ -272,10 +272,12 @@ async def test_data_about_a_feature_comes_from_what_it_takes_but_is_not_counted(
         await seed.create_array_dataset(ctx, name, axes=seed.YX_AXES, shapes=[[8, 8]])
         for name in ("Trace 1", "Trace 2")
     ]
+    anchors: list[core_models.CoordinateAnchor] = []
     for trace in traces:
         anchor = await core_models.CoordinateAnchor.objects.acreate(
             dataset=trace, organization=ctx.request.organization, coordinates={}
         )
+        anchors.append(anchor)
         measured = await run(
             ctx,
             MENTION,
@@ -296,7 +298,7 @@ async def test_data_about_a_feature_comes_from_what_it_takes_but_is_not_counted(
             "input": {
                 "verb": "MEASURES",
                 "entity": cell,
-                "source": {"anchor": str(anchor.pk)},
+                "source": {"anchor": str(anchors[-1].pk)},
                 "feature": "ais.start",
             }
         },

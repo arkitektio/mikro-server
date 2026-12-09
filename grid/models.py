@@ -65,7 +65,7 @@ class Grid(Described, MadeWith):
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta):
         ordering = ["-created_at"]
         indexes = [
             GinIndex(
@@ -133,7 +133,7 @@ class GridLayer(Made):
         help_text="The value drawn at the top of the colormap. Null lets the viewer choose",
     )
 
-    class Meta:
+    class Meta(Made.Meta):
         ordering = ["order", "id"]
         constraints = [
             models.CheckConstraint(

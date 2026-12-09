@@ -87,5 +87,6 @@ class AtlasStructureFilter(IdsFilterMixin):
     )
     def claimed_by(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         data = get_for_org(core_models.ArrayDataset, info, pk=value)
-        found = logic.claimed_structures([data.coordinate_system_id])
+        system = data.coordinate_system_id
+        found = logic.claimed_structures([] if system is None else [system])
         return Q(**{f"{prefix}id__in": [structure.pk for structure in found]})

@@ -1,5 +1,7 @@
 """Store an instrument by its content, and name it."""
 
+from typing import cast
+
 import kante
 import strawberry
 from django.db import transaction
@@ -9,6 +11,7 @@ from pydantic import BaseModel
 from core import enums, models, types
 from core.creation import CreationContext
 from core.logic import instrument as instrument_logic
+from core.logic.organization import organization_row, user_row
 from core.mutations._generic import make_delete
 from core.scoping import get_for_org
 from devicekit.inputs import ComponentGroupInput, ComponentInput, ConnectionInput
@@ -19,8 +22,13 @@ from lightpath.inputs.types import InstrumentInput
 def ensure_instrument(info: Info, input: InstrumentInput) -> types.Instrument:
     """The stored instrument with this content: the existing one, or a new one."""
     ctx = CreationContext.from_info(info)
-    return instrument_logic.ensure_instrument(
-        ctx.organization, input.to_pydantic().to_graph(), ctx.user
+    return cast(
+        types.Instrument,
+        instrument_logic.ensure_instrument(
+            organization_row(ctx.organization),
+            input.to_pydantic().to_graph(),
+            user_row(ctx.user),
+        ),
     )
 
 
@@ -57,8 +65,14 @@ def ensure_device_instrument(
     ctx = CreationContext.from_info(info)
     model = input.to_pydantic()
     graph = DeviceGraphModel(**model.model_dump(exclude={"modality"}))
-    return instrument_logic.ensure_device_instrument(
-        ctx.organization, model.modality, graph, ctx.user
+    return cast(
+        types.Instrument,
+        instrument_logic.ensure_device_instrument(
+            organization_row(ctx.organization),
+            model.modality,
+            graph,
+            user_row(ctx.user),
+        ),
     )
 
 
@@ -86,7 +100,7 @@ def update_instrument(info: Info, input: UpdateInstrumentInput) -> types.Instrum
     instrument = get_for_org(models.Instrument, info, id=model.id)
     instrument.name = model.name or None
     instrument.save(update_fields=["name"])
-    return instrument
+    return cast(types.Instrument, instrument)
 
 
 class CreateSetupInputModel(BaseModel):
@@ -130,7 +144,7 @@ def create_setup(info: Info, input: CreateSetupInput) -> types.Setup:
         creator=ctx.user,
     )
     _group(info, setup, model.instruments)
-    return setup
+    return cast(types.Setup, setup)
 
 
 class UpdateSetupInputModel(BaseModel):
@@ -162,7 +176,7 @@ def update_setup(info: Info, input: UpdateSetupInput) -> types.Setup:
     if model.description is not None:
         setup.description = model.description or None  # "" clears it
     setup.save(update_fields=["name", "description"])
-    return setup
+    return cast(types.Setup, setup)
 
 
 class SetInstrumentSetupInputModel(BaseModel):
@@ -193,7 +207,7 @@ def set_instrument_setup(
         get_for_org(models.Setup, info, id=model.setup) if model.setup else None
     )
     instrument.save(update_fields=["setup"])
-    return instrument
+    return cast(types.Instrument, instrument)
 
 
 class MergeSetupsInputModel(BaseModel):
@@ -227,7 +241,7 @@ def merge_setups(info: Info, input: MergeSetupsInput) -> types.Setup:
         for setup in others:
             setup.instruments.update(setup=into)
             setup.delete()
-    return into
+    return cast(types.Setup, into)
 
 
 class DeleteSetupInputModel(BaseModel):
@@ -270,9 +284,12 @@ class MergePartsInput:
 def merge_parts(info: Info, input: MergePartsInput) -> types.Part:
     """Make parts aliases of one; keys, instruments and refs stay."""
     model = input.to_pydantic()
-    return instrument_logic.merge_parts(
-        get_for_org(models.Part, info, id=model.into),
-        [get_for_org(models.Part, info, id=part) for part in model.parts],
+    return cast(
+        types.Part,
+        instrument_logic.merge_parts(
+            get_for_org(models.Part, info, id=model.into),
+            [get_for_org(models.Part, info, id=part) for part in model.parts],
+        ),
     )
 
 
@@ -295,4 +312,4 @@ def unmerge_part(info: Info, input: UnmergePartInput) -> types.Part:
     part = get_for_org(models.Part, info, id=input.to_pydantic().id)
     part.alias = None
     part.save(update_fields=["alias"])
-    return part
+    return cast(types.Part, part)

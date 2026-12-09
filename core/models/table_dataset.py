@@ -148,7 +148,7 @@ class TableDataset(EmbeddedDescriptionMixin, Described, MadeWith):
         ),
     )
 
-    class Meta:
+    class Meta(EmbeddedDescriptionMixin.Meta, Described.Meta, MadeWith.Meta):
         """Meta options for the table dataset."""
 
         ordering = ["-created_at"]

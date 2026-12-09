@@ -6,7 +6,12 @@ from kante.context import HttpContext
 
 from core import enums, models
 from core.logic import instrument as instrument_logic
-from devicekit.models import DeviceGraphModel, device_instrument_ref
+from devicekit.models import (
+    ComponentStateModel,
+    DeviceGraphModel,
+    device_instrument_ref,
+)
+from lightpath.enums import ElementKind
 from lightpath.inputs.models import LightpathGraphInputModel
 from lightpath.objects.models import instrument_ref
 from mikro_server.schema import schema
@@ -75,12 +80,14 @@ def test_a_state_is_checked_against_its_instrument() -> None:
     ref = instrument_ref(graph)
 
     def state(*elements: dict) -> OptikitStateModel:
-        return OptikitStateModel(instrument=ref, elements=list(elements)).against(graph)
+        return OptikitStateModel.model_validate(
+            {"instrument": ref, "elements": list(elements)}
+        ).against(graph)
 
     good = state(
         {"element": "laser", "power": "5 mW"}, {"element": "obj-60x", "engaged": True}
     )
-    assert [e.kind.value for e in good.elements] == ["LASER", "OBJECTIVE"]
+    assert [e.kind for e in good.elements] == [ElementKind.LASER, ElementKind.OBJECTIVE]
     assert [e.id for e in engaged_path(graph, good).elements] == ["laser", "obj-60x"]
 
     with pytest.raises(ValueError, match="does not have"):
@@ -92,6 +99,13 @@ def test_a_state_is_checked_against_its_instrument() -> None:
             {"element": "obj-10x", "engaged": True},
             {"element": "obj-60x", "engaged": True},
         )
+
+
+async def _run(ctx: HttpContext, query: str, variables: dict) -> dict:
+    result = await schema.execute(query, context_value=ctx, variable_values=variables)
+    assert not result.errors, result.errors
+    assert result.data is not None
+    return result.data
 
 
 _ACQUIRED = """
@@ -136,21 +150,15 @@ async def test_datasets_acquired_on_an_instrument(
         authenticated_context, "off", axes=axes, shapes=[[4, 4]]
     )
     instrument = await sync_to_async(_acquire)(on)
-    variables = {"id": str(instrument.id)}
+    variables = {"id": str(instrument.pk)}
 
-    result = await schema.execute(
-        _ACQUIRED, context_value=authenticated_context, variable_values=variables
-    )
-    assert not result.errors, result.errors
-    assert result.data["instrument"]["datasets"] == [{"id": str(on.id)}]
-    assert result.data["instrument"]["datasetCount"] == 1
-    assert result.data["arrayDatasets"] == [{"id": str(on.id)}]
+    data = await _run(authenticated_context, _ACQUIRED, variables)
+    assert data["instrument"]["datasets"] == [{"id": str(on.pk)}]
+    assert data["instrument"]["datasetCount"] == 1
+    assert data["arrayDatasets"] == [{"id": str(on.pk)}]
 
-    renamed = await schema.execute(
-        _RENAME, context_value=authenticated_context, variable_values=variables
-    )
-    assert not renamed.errors, renamed.errors
-    assert renamed.data["updateInstrument"] == {
+    renamed = await _run(authenticated_context, _RENAME, variables)
+    assert renamed["updateInstrument"] == {
         "ref": instrument.ref,
         "name": "LSM 980",
     }
@@ -167,9 +175,11 @@ def _scanner(field: str = "3 T", reverse: bool = False) -> DeviceGraphModel:
         {"id": "coil-32", "kind": "receive coil"},
         {"id": "coil-64", "kind": "receive coil"},
     ]
-    return DeviceGraphModel(
-        components=components[::-1] if reverse else components,
-        groups=[{"name": "receive", "components": ["coil-32", "coil-64"]}],
+    return DeviceGraphModel.model_validate(
+        {
+            "components": components[::-1] if reverse else components,
+            "groups": [{"name": "receive", "components": ["coil-32", "coil-64"]}],
+        }
     )
 
 
@@ -183,8 +193,8 @@ def test_a_device_instrument_is_its_content_and_modality() -> None:
     state = MrStateModel(
         instrument=ref,
         components=[
-            {"component": "coil-32", "engaged": True},
-            {"component": "coil-64", "engaged": True},
+            ComponentStateModel(component="coil-32", engaged=True),
+            ComponentStateModel(component="coil-64", engaged=True),
         ],
     )
     with pytest.raises(ValueError, match="one at a time"):
@@ -217,10 +227,10 @@ async def test_device_instruments_through_graphql(
 ) -> None:
     """A rig is wired without edge ids; an MR state stores its scanner inline and is found by it."""
     ctx = authenticated_context
-    rig = await schema.execute(
+    rig = await _run(
+        ctx,
         _ENSURE_RIG,
-        context_value=ctx,
-        variable_values={
+        {
             "input": {
                 "modality": "RIG",
                 "components": [
@@ -231,8 +241,7 @@ async def test_device_instruments_through_graphql(
             }
         },
     )
-    assert not rig.errors, rig.errors
-    assert rig.data["ensureDeviceInstrument"]["deviceGraph"]["connections"] == [
+    assert rig["ensureDeviceInstrument"]["deviceGraph"]["connections"] == [
         {"id": "hs1:->amp:1"}
     ]
 
@@ -249,29 +258,25 @@ async def test_device_instruments_through_graphql(
         },
         "components": [{"component": "coil-32", "engaged": True}],
     }
-    attached = await schema.execute(
+    attached = await _run(
+        ctx,
         _ATTACH,
-        context_value=ctx,
-        variable_values={
+        {
             "input": {
-                "dataset": str(dataset.id),
+                "dataset": str(dataset.pk),
                 "anchor": {"axisAnchors": [], "mr": mr},
             }
         },
     )
-    assert not attached.errors, attached.errors
-    instrument = attached.data["createCoordinateAnchor"]["mr"]["instrument"]
+    instrument = attached["createCoordinateAnchor"]["mr"]["instrument"]
 
     with pytest.raises(ValueError, match="is MR"):
         await sync_to_async(instrument_logic.resolve_state)(
             dataset.organization, OptikitStateInputModel(instrument=instrument["ref"])
         )
 
-    result = await schema.execute(
-        _SCANNED, context_value=ctx, variable_values={"id": instrument["id"]}
-    )
-    assert not result.errors, result.errors
-    assert result.data["instrument"] == {
+    scanned = await _run(ctx, _SCANNED, {"id": instrument["id"]})
+    assert scanned["instrument"] == {
         "modality": "MR",
         "datasetCount": 1,
         "graph": {"elements": []},
@@ -310,19 +315,11 @@ async def test_revisions_of_a_setup(
 
     ids = []
     for instrument in (old, new):
-        made = await schema.execute(
-            _SETUP,
-            context_value=ctx,
-            variable_values={"instruments": [str(instrument.id)]},
-        )
-        assert not made.errors, made.errors
-        ids.append(made.data["createSetup"]["id"])
+        made = await _run(ctx, _SETUP, {"instruments": [str(instrument.pk)]})
+        ids.append(made["createSetup"]["id"])
 
-    merged = await schema.execute(
-        _MERGE, context_value=ctx, variable_values={"into": ids[0], "setups": ids[1:]}
-    )
-    assert not merged.errors, merged.errors
-    setup = merged.data["mergeSetups"]
+    merged = await _run(ctx, _MERGE, {"into": ids[0], "setups": ids[1:]})
+    setup = merged["mergeSetups"]
     assert {r["ref"] for r in setup["revisions"]} == {old.ref, new.ref}
     assert setup["datasetCount"] == 1
     assert not await models.Setup.objects.filter(id=ids[1]).aexists()
@@ -398,29 +395,21 @@ async def test_datasets_acquired_with_a_part(
         for key in ("leica:article:1", "lif-converter:name:63x")
     ]
 
-    seen = await schema.execute(
-        _PART, context_value=ctx, variable_values={"id": str(lens.id)}
-    )
-    assert not seen.errors, seen.errors
-    assert seen.data["part"]["kind"] == "OBJECTIVE"
-    assert len(seen.data["part"]["instruments"]) == 2
-    assert {d["id"] for d in seen.data["arrayDatasets"]} == {
-        str(sets[0].id),
-        str(sets[1].id),
+    seen = await _run(ctx, _PART, {"id": str(lens.pk)})
+    assert seen["part"]["kind"] == "OBJECTIVE"
+    assert len(seen["part"]["instruments"]) == 2
+    assert {d["id"] for d in seen["arrayDatasets"]} == {
+        str(sets[0].pk),
+        str(sets[1].pk),
     }
 
-    merged = await schema.execute(
-        _MERGE_PARTS,
-        context_value=ctx,
-        variable_values={"into": str(lens.id), "parts": [str(other.id)]},
+    merged = await _run(
+        ctx, _MERGE_PARTS, {"into": str(lens.pk), "parts": [str(other.pk)]}
     )
-    assert not merged.errors, merged.errors
-    assert merged.data["mergeParts"]["aliases"] == [{"key": "lif-converter:name:63x"}]
-    after = await schema.execute(
-        _PART, context_value=ctx, variable_values={"id": str(other.id)}
-    )
-    assert after.data["part"]["standsFor"] == {"key": "leica:article:1"}
-    assert after.data["part"]["datasetCount"] == 3
+    assert merged["mergeParts"]["aliases"] == [{"key": "lif-converter:name:63x"}]
+    after = await _run(ctx, _PART, {"id": str(other.pk)})
+    assert after["part"]["standsFor"] == {"key": "leica:article:1"}
+    assert after["part"]["datasetCount"] == 3
 
     with pytest.raises(ValueError, match="is a OBJECTIVE"):
         await sync_to_async(_acquire_on)(

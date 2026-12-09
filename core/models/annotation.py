@@ -166,7 +166,7 @@ class AnnotationCollection(Described, MadeWith):
     )
     provenance = ProvenanceField()
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta):
         """Meta options for the annotation collection."""
 
         ordering = ["-created_at"]
@@ -206,6 +206,8 @@ class Annotation(Described, MadeWith):
     stored world box would be wrong in one of them.
     """
 
+    id: int
+
     # The pk is the ordinary integer id (DEFAULT_AUTO_FIELD), like every other model's. The
     # shape's pk was a UUID until migration 0017; that UUID is kept here, unique, so an id
     # minted before the switch (a task's args, a copied link) still finds its shape.
@@ -221,6 +223,7 @@ class Annotation(Described, MadeWith):
         on_delete=models.CASCADE,
         help_text="The collection this annotation belongs to; its geometry is expressed in the collection's own coordinate system",
     )
+    collection_id: int
     name = models.TextField()
     # Nullable in the database only for the history twin and rows made outside a mutation;
     # both create mutations allocate one (`core.logic.annotation_index`).
@@ -300,6 +303,7 @@ class Annotation(Described, MadeWith):
         related_name="traced_annotations",
         help_text="The lens the shape was traced on -- the channel or layer it was drawn against. Metadata only: it neither pins nor places the shape",
     )
+    traced_on_id: int | None
 
     creator = models.ForeignKey(
         get_user_model(),
@@ -337,7 +341,7 @@ class Annotation(Described, MadeWith):
 
     provenance = ProvenanceField()
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta):
         """Meta options for the annotation: the two search indexes.
 
         Boxes only compare within one frame (a collection's nearest-intrinsic

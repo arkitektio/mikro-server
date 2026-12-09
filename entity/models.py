@@ -116,6 +116,7 @@ class KindBehaviour(models.Model):
         related_name="targeted_by",
         help_text="BINDS, BEARS: the kind it binds or bears",
     )
+    target_id: int | None
     excitation = QuantityField(
         base_unit="picometer",
         null=True,
@@ -147,6 +148,7 @@ class KindBehaviour(models.Model):
         related_name="behaviours",
         help_text="RELATES: the relation type; with a target the same for every one, without one each entity's own relations",
     )
+    relation_id: int | None
     storage_temperature = models.FloatField(
         null=True,
         blank=True,
@@ -554,9 +556,11 @@ class Entity(Described, Made):
     """One thing in the world: Mouse 7, Slice 3, Cell 12, AAV lot 2291."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    organization_id: int
     kind = models.ForeignKey(
         EntityKind, on_delete=models.PROTECT, related_name="entities"
     )
+    kind_id: int
     name = models.CharField(max_length=1000)
     description = models.TextField(null=True, blank=True)
     part_of = models.ForeignKey(
@@ -711,6 +715,7 @@ class Mention(Made):
         blank=True,
         related_name="+",
     )
+    anchor_id: int | None
     annotation = models.ForeignKey(
         "core.Annotation",
         on_delete=models.CASCADE,
@@ -1019,6 +1024,7 @@ class InstanceMention(Mention):
     entity = models.ForeignKey(
         Entity, on_delete=models.PROTECT, related_name="mentions"
     )
+    entity_id: int
     event = models.ForeignKey(
         MeasurementEvent,
         on_delete=models.PROTECT,
@@ -1080,6 +1086,7 @@ class ClassMention(Mention):
     kind = models.ForeignKey(
         EntityKind, on_delete=models.PROTECT, related_name="mentions"
     )
+    kind_id: int
 
     class Meta(Mention.Meta):
         indexes = [
@@ -1159,6 +1166,7 @@ class ProtocolMedia(models.Model):
     store = models.ForeignKey(
         "datalayer.MediaStore", on_delete=models.PROTECT, related_name="protocol_links"
     )
+    store_id: int
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

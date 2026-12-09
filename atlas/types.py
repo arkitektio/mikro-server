@@ -1,4 +1,5 @@
 import datetime
+from typing import cast
 
 import kante
 import strawberry
@@ -40,8 +41,13 @@ class AtlasStructure(OrgScoped):
     def claimed_datasets(
         self, info: Info, below: bool = True, coarser: bool = False
     ) -> list[core_types.ArrayDataset]:
-        ids = logic.claimed_dataset_ids(self, below=below, coarser=coarser)
-        return list(core_models.ArrayDataset.objects.filter(pk__in=ids))
+        ids = logic.claimed_dataset_ids(
+            cast(models.AtlasStructure, self), below=below, coarser=coarser
+        )
+        return cast(
+            list[core_types.ArrayDataset],
+            list(core_models.ArrayDataset.objects.filter(pk__in=ids)),
+        )
 
     @kante.django_field(description="Its ancestors, nearest first")
     def ancestors(self, info: Info) -> list["AtlasStructure"]:

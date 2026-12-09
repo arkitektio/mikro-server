@@ -606,7 +606,7 @@ def _layer_look(layer: "models.Layer") -> tuple["models.ArrayLens", dict]:
         axis = scene_logic._intensity_axis(dataset)
         channels = [
             scene_logic._channel_of(dataset, lens_id, axis)
-            if axis is not None
+            if axis is not None and lens_id is not None
             else False
             for lens_id in (layer.red_lens_id, layer.green_lens_id, layer.blue_lens_id)
         ]
@@ -686,7 +686,7 @@ def set_default_display(
                 defaults={**fields, "creator": info.context.request.user},
             )
         scene_logic.refresh_display_colors([dataset.pk])
-    return display
+    return cast(types.DefaultDisplay | None, display)
 
 
 class SetLensDefaultSceneInputModel(BaseModel):

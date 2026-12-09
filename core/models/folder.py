@@ -178,7 +178,7 @@ class File(Described, MadeWith):
 
     provenance = ProvenanceField()
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta):
         indexes = [
             GinIndex(
                 fields=["stored_descriptors"],
@@ -319,7 +319,7 @@ class FileLink(Described, MadeWith):
 
     provenance = ProvenanceField()
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta):
         """One partial unique constraint per container."""
 
         # One partial constraint per container, because the key spans a different column each

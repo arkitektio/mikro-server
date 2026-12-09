@@ -15,6 +15,7 @@ from strawberry_django.pagination import OffsetPaginationInput
 from core import enums, models, types
 from core import filters as core_filters
 from core.logic import column_options as column_options_logic
+from core.logic.organization import organization_row
 from core.scoping import get_for_org
 from core.utils import paginate_list
 
@@ -81,7 +82,7 @@ def _options(
     """
     specs = column_options_logic.build_column_options(
         system,
-        info.context.request.organization,
+        organization_row(info.context.request.organization),
         max_join_depth=max_join_depth,
     )
     return _narrow(specs, filters, pagination)
@@ -120,7 +121,7 @@ def _network_options(
     collection = get_for_org(models.NetworkCollection, info, id=network_collection)
     specs = column_options_logic.build_network_column_options(
         collection,
-        info.context.request.organization,
+        organization_row(info.context.request.organization),
         max_join_depth=max_join_depth,
     )
     return _narrow(specs, filters, pagination)
@@ -311,7 +312,7 @@ def _annotation_options(
         return []
     specs = column_options_logic.build_column_options(
         system,
-        info.context.request.organization,
+        organization_row(info.context.request.organization),
         max_join_depth=max_join_depth,
         max_depth=0,
     )

@@ -421,8 +421,9 @@ def _authored_edges() -> int:
     return models.Transformation.objects.exclude(input__in=crop_spaces).count()
 
 
-def _channel_pinned(lens_id: int) -> int:
+def _channel_pinned(lens_id: int | None) -> int:
     """The dataset channel a single-channel lens keeps."""
+    assert lens_id is not None, "the layer draws through no lens here"
     lens = models.ArrayLens.objects.get(pk=lens_id)
     return next(slice_.start for slice_ in lens.slices_list if slice_.axis == "c")
 

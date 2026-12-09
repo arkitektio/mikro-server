@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Annotated, Literal, Union
+from typing import Annotated, Generic, Literal, Union
 
 from pydantic import (
     AfterValidator,
@@ -13,6 +13,7 @@ from pydantic import (
     StringConstraints,
     model_validator,
 )
+from typing_extensions import TypeVar
 
 from devicekit.models import SettingModel
 from devicekit.models import canonical as _canonical
@@ -126,11 +127,16 @@ AssetRef = Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")]
 
 
 # ---- Optical element base + subtypes (inline fields, no nested params) ----
-class OpticalElementBaseModel(BaseModel):
+#: The kind an element model holds. Each subclass binds it to its own `Literal` member,
+#: which narrows the base's `kind` compatibly and is what the union discriminates on.
+KindT = TypeVar("KindT", bound=ElementKind, covariant=True, default=ElementKind)
+
+
+class OpticalElementBaseModel(BaseModel, Generic[KindT]):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     id: str  # authored: part of the instrument's content, and what a state names
     label: str
-    kind: ElementKind
+    kind: KindT
     pose: Pose3DModel | None = None
     ports: list[LightPortModel] = Field(default_factory=list)
     manufacturer: str | None = None
@@ -143,19 +149,21 @@ class OpticalElementBaseModel(BaseModel):
     asset_pose: Pose3DModel | None = None  # the model's frame in the element's
 
 
-class LampElementModel(OpticalElementBaseModel):
+class LampElementModel(OpticalElementBaseModel[Literal[ElementKind.LAMP]]):
     kind: Literal[ElementKind.LAMP] = ElementKind.LAMP
     channel: ChannelKind | None = ChannelKind.FREE_SPACE
     lamp_type: str | None = None  # e.g., LED, Halogen, Xenon, Mercury, etc.
 
 
-class OtherSourceElementModel(OpticalElementBaseModel):
+class OtherSourceElementModel(
+    OpticalElementBaseModel[Literal[ElementKind.OTHER_SOURCE]]
+):
     kind: Literal[ElementKind.OTHER_SOURCE] = ElementKind.OTHER_SOURCE
     channel: ChannelKind | None = ChannelKind.FREE_SPACE
     lamp_type: str | None = None  # e.g., LED, Halogen, Xenon, Mercury, etc.
 
 
-class LaserElementModel(OpticalElementBaseModel):
+class LaserElementModel(OpticalElementBaseModel[Literal[ElementKind.LASER]]):
     kind: Literal[ElementKind.LASER] = ElementKind.LASER
     nominal_wavelength: quantities.Length
     channel: ChannelKind | None = ChannelKind.FREE_SPACE
@@ -166,23 +174,25 @@ class LaserElementModel(OpticalElementBaseModel):
     has_q_switch: bool | None = None
 
 
-class DetectorElementModel(OpticalElementBaseModel):
+class DetectorElementModel(OpticalElementBaseModel[Literal[ElementKind.DETECTOR]]):
     kind: Literal[ElementKind.DETECTOR] = ElementKind.DETECTOR
     nepd_w_per_sqrt_hz: float | None = None
 
 
-class PinholeElementModel(OpticalElementBaseModel):
+class PinholeElementModel(OpticalElementBaseModel[Literal[ElementKind.PINHOLE]]):
     kind: Literal[ElementKind.PINHOLE] = ElementKind.PINHOLE
 
 
-class MirrorElementModel(OpticalElementBaseModel):
+class MirrorElementModel(OpticalElementBaseModel[Literal[ElementKind.MIRROR]]):
     kind: Literal[ElementKind.MIRROR] = ElementKind.MIRROR
     angle_deg: float | None = None
     band: SpectrumModel | None = None
     surfaces: Surfaces = Field(default_factory=list)
 
 
-class BeamSplitterElementModel(OpticalElementBaseModel):
+class BeamSplitterElementModel(
+    OpticalElementBaseModel[Literal[ElementKind.BEAM_SPLITTER]]
+):
     kind: Literal[ElementKind.BEAM_SPLITTER] = ElementKind.BEAM_SPLITTER
     r_fraction: float = 0.5
     t_fraction: float = 0.5
@@ -190,24 +200,24 @@ class BeamSplitterElementModel(OpticalElementBaseModel):
     surfaces: Surfaces = Field(default_factory=list)
 
 
-class LensElementModel(OpticalElementBaseModel):
+class LensElementModel(OpticalElementBaseModel[Literal[ElementKind.LENS]]):
     kind: Literal[ElementKind.LENS] = ElementKind.LENS
     focal_length: quantities.Length | None = None  # nominal, as the vendor states it
     surfaces: Surfaces = Field(default_factory=list)
 
 
-class CCDElementModel(OpticalElementBaseModel):
+class CCDElementModel(OpticalElementBaseModel[Literal[ElementKind.CCD]]):
     kind: Literal[ElementKind.CCD] = ElementKind.CCD
     pixel_size: quantities.Length | None = None
     resolution: tuple[int, int] | None = None  # (width, height)
 
 
-class SampleElementModel(OpticalElementBaseModel):
+class SampleElementModel(OpticalElementBaseModel[Literal[ElementKind.SAMPLE]]):
     kind: Literal[ElementKind.SAMPLE] = ElementKind.SAMPLE
     description: str | None = None
 
 
-class FilterElementModel(OpticalElementBaseModel):
+class FilterElementModel(OpticalElementBaseModel[Literal[ElementKind.FILTER]]):
     kind: Literal[ElementKind.FILTER] = ElementKind.FILTER
     description: str | None = None
     filter_kind: FilterKind | None = None
@@ -215,12 +225,12 @@ class FilterElementModel(OpticalElementBaseModel):
     surfaces: Surfaces = Field(default_factory=list)
 
 
-class OtherElementModel(OpticalElementBaseModel):
+class OtherElementModel(OpticalElementBaseModel[Literal[ElementKind.OTHER]]):
     kind: Literal[ElementKind.OTHER] = ElementKind.OTHER
     description: str | None = None
 
 
-class ObjectiveElementModel(OpticalElementBaseModel):
+class ObjectiveElementModel(OpticalElementBaseModel[Literal[ElementKind.OBJECTIVE]]):
     kind: Literal[ElementKind.OBJECTIVE] = ElementKind.OBJECTIVE
     magnification: float | None = None
     numerical_aperture: float | None = None
@@ -233,7 +243,7 @@ class ObjectiveElementModel(OpticalElementBaseModel):
     surfaces: Surfaces = Field(default_factory=list)
 
 
-class ShutterElementModel(OpticalElementBaseModel):
+class ShutterElementModel(OpticalElementBaseModel[Literal[ElementKind.SHUTTER]]):
     """A blocker: open or closed, and how fast it switches.
 
     An AOTF or an EOM used purely as a gate is one of these -- which is what the payload
@@ -245,14 +255,14 @@ class ShutterElementModel(OpticalElementBaseModel):
     shutter_type: str | None = None  # e.g., mechanical, AOTF, EOM
 
 
-class PolarizerElementModel(OpticalElementBaseModel):
+class PolarizerElementModel(OpticalElementBaseModel[Literal[ElementKind.POLARIZER]]):
     """A polarization filter, at an angle."""
 
     kind: Literal[ElementKind.POLARIZER] = ElementKind.POLARIZER
     extinction_ratio: float | None = None
 
 
-class WaveplateElementModel(OpticalElementBaseModel):
+class WaveplateElementModel(OpticalElementBaseModel[Literal[ElementKind.WAVEPLATE]]):
     """A retarder: a fraction of a wave, at an angle."""
 
     kind: Literal[ElementKind.WAVEPLATE] = ElementKind.WAVEPLATE
@@ -260,13 +270,13 @@ class WaveplateElementModel(OpticalElementBaseModel):
     design_wavelength: quantities.Length | None = None
 
 
-class ApertureElementModel(OpticalElementBaseModel):
+class ApertureElementModel(OpticalElementBaseModel[Literal[ElementKind.APERTURE]]):
     """A stop: a hole of some diameter. A pinhole with no confocal claim attached."""
 
     kind: Literal[ElementKind.APERTURE] = ElementKind.APERTURE
 
 
-class CustomElementModel(OpticalElementBaseModel):
+class CustomElementModel(OpticalElementBaseModel[Literal[ElementKind.CUSTOM]]):
     """An element no other kind fits, named by what it is (an SLM, a grating, a DMD)."""
 
     kind: Literal[ElementKind.CUSTOM] = ElementKind.CUSTOM
@@ -389,6 +399,8 @@ def instrument_ref(graph: LightpathGraphModel) -> str:
     unit spelling nor order makes a second instrument.
     """
     data = _canonical(graph.model_dump(mode="json"))
+    if not isinstance(data, dict):
+        raise TypeError("A graph dumps to a JSON object")
     for element in data["elements"]:
         element["ports"].sort(key=lambda port: port["id"])
         # Added after refs were stored: unset, it must not change them.

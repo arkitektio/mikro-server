@@ -149,7 +149,8 @@ def _expiries(info: Info) -> tuple[dict[int, str], dict[int, datetime.date]]:
             logic.kind_expiries(request.organization),
         )
         try:
-            request._mikro_expiries = found
+            # kante's UniversalRequest is a slots dataclass: this raises, never caches.
+            request._mikro_expiries = found  # pyright: ignore[reportAttributeAccessIssue]
         except AttributeError:
             pass
     return found
@@ -437,7 +438,9 @@ class Entity(OrgScoped):
             if values != last:
                 out.append(
                     AttributeChange(
-                        date=row.history_date, user=row.history_user, attributes=values
+                        date=row.history_date,
+                        user=row.history_user,
+                        attributes=cast(JSON, values),
                     )
                 )
                 last = values

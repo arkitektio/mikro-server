@@ -82,7 +82,7 @@ def model_of(kind: str) -> type:
     return NON_CONTAINER_MODELS.get(kind) or MODEL_BY_KEY[kind]
 
 
-def node_pk(kind: str, raw: object) -> int | None:  # noqa: ARG001 -- every kind's pk is an integer
+def node_pk(kind: str, raw: int | str | None) -> int | None:  # noqa: ARG001 -- every kind's pk is an integer
     """A node's pk as Python keys it: the walk carries every pk as text, and every kind's is an integer."""
     if raw is None:
         return None

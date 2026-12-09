@@ -787,14 +787,20 @@ def checked_values(
             raise ValueError(
                 f"{what}: `{key}` is one of {spec.get('choices')}, not {value!r}"
             )
-        if type_ == "PEAKS":
+        if type_ == "PEAKS" and isinstance(value, dict):
             value = _peaks(value, f"{what}: `{key}`")
-        if type_ == "KINDS" and not all(
-            isinstance(i, (str, int)) and not isinstance(i, bool) and str(i).isdigit()
-            for i in value
+        if (
+            type_ == "KINDS"
+            and isinstance(value, list)
+            and not all(
+                isinstance(i, (str, int))
+                and not isinstance(i, bool)
+                and str(i).isdigit()
+                for i in value
+            )
         ):
             raise ValueError(f"{what}: `{key}` is a list of kind ids, not {value!r}")
-        if type_ == "DATE":
+        if type_ == "DATE" and isinstance(value, str):
             try:
                 value = datetime.date.fromisoformat(value).isoformat()
             except ValueError:

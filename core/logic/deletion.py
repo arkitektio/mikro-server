@@ -35,6 +35,7 @@ from kante.types import Info
 from core import models
 from core.logic import compositions as compositions_logic
 from core.logic import lineage as lineage_logic
+from core.logic.organization import organization_row
 
 #: How far a cascade reaches. A closure the walk cuts short is refused rather than half deleted.
 MAX_DEPTH = lineage_logic.MAX_DEPTH
@@ -338,7 +339,7 @@ def own_part(info: Info, planned: Plan) -> Plan:
     everything made from those. What another app or a person made from the targets is left out."""
     from core.mutations._generic import apps_of, client_app
 
-    organization = info.context.request.organization
+    organization = organization_row(info.context.request.organization)
     app = client_app(info)
     nearest = [casualty for casualty in planned.casualties if casualty.depth == 1]
     rows = instances(((c.kind, c.pk) for c in nearest), organization)
@@ -381,7 +382,7 @@ def preflight(
     Run in a transaction that is rolled back: the internal shape links are removed so the
     collector sees what the delete itself would, and nothing of it is kept.
     """
-    organization = info.context.request.organization
+    organization = organization_row(info.context.request.organization)
     key = (kind, lineage_logic.node_pk(kind, target.pk))
     planned = plan([key], organization=organization)
     if keep_target and own_only:
@@ -433,7 +434,7 @@ def delete_with_lineage(
     The target's own owner and guard checks have already run (``make_delete``). Every casualty
     is held to the same, all before anything is deleted, so a refusal leaves everything in place.
     """
-    organization = info.context.request.organization
+    organization = organization_row(info.context.request.organization)
     planned = plan([(kind, target.pk)], organization=organization)
     if planned.casualties and not cascade:
         raise ValueError(refusal(planned))
@@ -454,7 +455,8 @@ def _checked_casualties(
 ) -> dict[NodeKey, Model]:
     """The rows behind a plan's casualties, every one held to its owner and delete guards -- or a refusal."""
     casualties = instances(
-        ((c.kind, c.pk) for c in planned.casualties), info.context.request.organization
+        ((c.kind, c.pk) for c in planned.casualties),
+        organization_row(info.context.request.organization),
     )
     blockers = _checks(info, casualties, owner)
     if blockers:
@@ -517,7 +519,10 @@ def delete_derived(
     goes. With ``own_only``, only what the request's app made from it (:func:`own_part`).
     Answers the keys deleted, nearest first; nothing made from it deletes nothing.
     """
-    planned = plan([(kind, target.pk)], organization=info.context.request.organization)
+    planned = plan(
+        [(kind, target.pk)],
+        organization=organization_row(info.context.request.organization),
+    )
     if own_only:
         planned = own_part(info, planned)
     if not planned.casualties:

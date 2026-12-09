@@ -1,3 +1,5 @@
+from typing import cast
+
 import kante
 import strawberry
 from arkitekt_datalayer.datalayer import get_current_datalayer
@@ -135,7 +137,7 @@ def update_file(info: Info, input: UpdateFileInput) -> types.File:
     file = get_for_org(models.File, info, id=parsed.id)
     file.name = name
     file.save()
-    return strawberry.cast(types.File, file)
+    return cast(types.File, strawberry.cast(types.File, file))
 
 
 delete_file = make_delete(

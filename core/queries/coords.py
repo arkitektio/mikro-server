@@ -1,5 +1,7 @@
 """Queries over the coordinate graph itself, rather than over one of its nodes."""
 
+from typing import cast
+
 import strawberry
 from django.db.models import Prefetch, prefetch_related_objects
 from kante.types import Info
@@ -8,6 +10,7 @@ from core import enums, models, types
 from core.logic import attribute_plans as attribute_plans_logic
 from core.logic import graph as graph_logic
 from core.logic import join_walk
+from core.logic.organization import organization_row
 from core.scoping import get_for_org
 from core.types.array_dataset import _FULL_LENSES_ATTR
 
@@ -35,7 +38,7 @@ def coordinate_graph(
 
     systems, transformations = graph_logic.traverse(
         root,
-        organization=info.context.request.organization,
+        organization=organization_row(info.context.request.organization),
         max_depth=max_depth,
         direction=direction,
     )
@@ -74,7 +77,7 @@ def lineage_graph(
 
     nodes, edges = graph_logic.lineage_graph(
         root,
-        organization=info.context.request.organization,
+        organization=organization_row(info.context.request.organization),
         max_depth=max_depth,
     )
     _prefetch_residents(
@@ -158,7 +161,9 @@ def _sample_step(sample: "attribute_plans_logic.SampleSpec") -> types.SampleStep
     if isinstance(sample.store, models.KonnektionStore):
         return types.NetworkSample(store=sample.store, **shared)
     if isinstance(sample.store, models.AnnotationCollection):
-        return types.AnnotationSample(collection=sample.store, **shared)
+        return types.AnnotationSample(
+            collection=cast(types.AnnotationCollection, sample.store), **shared
+        )
     return types.ArraySample(store=sample.store, **shared)
 
 
@@ -230,7 +235,7 @@ def attribute_plans(
     root = get_for_org(models.CoordinateSystem, info, id=system)
     specs = attribute_plans_logic.build_attribute_plans(
         root,
-        organization=info.context.request.organization,
+        organization=organization_row(info.context.request.organization),
         max_depth=max_depth,
         max_join_depth=max(0, min(max_join_depth, join_walk.MAX_JOIN_DEPTH)),
         tables=tables,
@@ -263,7 +268,7 @@ def row_plan(
     root = get_for_org(models.TableDataset, info, id=table)
     spec = attribute_plans_logic.build_row_plan(
         root,
-        organization=info.context.request.organization,
+        organization=organization_row(info.context.request.organization),
         max_join_depth=max(0, min(max_join_depth, join_walk.MAX_JOIN_DEPTH)),
     )
     return types.RowPlan(

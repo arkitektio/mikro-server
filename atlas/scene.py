@@ -100,7 +100,10 @@ def entity_atlas_view(
     data = [
         AtlasData(
             dataset=d,
-            structures=logic.claimed_structures([d.coordinate_system_id], atlas),
+            structures=logic.claimed_structures(
+                [] if d.coordinate_system_id is None else [d.coordinate_system_id],
+                atlas,
+            ),
             placed=d.coordinate_system_id in placed_edges,
         )
         for d in datasets

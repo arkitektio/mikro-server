@@ -1,3 +1,5 @@
+from typing import cast
+
 import kante
 import strawberry
 from kante.types import Info
@@ -8,6 +10,7 @@ from core.input_unions import prose_errors
 from core.inputs.validators import Alpha
 from core.logic import attribute_plans as attribute_plans_logic
 from core.logic import graph as graph_logic
+from core.logic.organization import organization_row
 from core.mutations import layer as layer_mutations
 from core.mutations._sources import lens_of_kind
 from core.render import color_by as color_by_models
@@ -76,7 +79,7 @@ def build_annotation_color_bys(
     """
     if color_bys is None:
         return None
-    organization = info.context.request.organization
+    organization = organization_row(info.context.request.organization)
     return layer_mutations.build_color_bys(
         info,
         system,
@@ -118,7 +121,7 @@ def create_annotation_layer(
         color_bys, model.active_color_by, fallback="draw each shape in its own colours"
     )
 
-    return models.Layer.objects.create(
+    layer = models.Layer.objects.create(
         annotation_color_bys=color_bys,
         active_color_by=model.active_color_by,
         kind=enums.LayerKind.ANNOTATION,
@@ -129,6 +132,7 @@ def create_annotation_layer(
         visible=model.visible if model.visible is not None else True,
         order=model.order or 0,
     )
+    return cast(types.AnnotationLayer, layer)
 
 
 class UpdateAnnotationLayerInputModel(BaseModel):
@@ -224,7 +228,7 @@ def update_annotation_layer(
         layer.active_color_by = model.active_color_by
 
     if model.blending is not None:
-        layer.blending = model.blending
+        layer.blending = enums.BlendingChoices(model.blending.value)
     if model.opacity is not None:
         layer.opacity = model.opacity
     if model.visible is not None:
@@ -232,4 +236,4 @@ def update_annotation_layer(
     if model.order is not None:
         layer.order = model.order
     layer.save()
-    return layer
+    return cast(types.AnnotationLayer, layer)

@@ -4,6 +4,8 @@ Points into core; core never imports this app. The atlas owns no space: its fram
 coordinate system and its structure space is its structure table's.
 """
 
+from typing import TYPE_CHECKING
+
 from arkitekt_service.service.described import Described
 from authentikate.models import Organization
 from django.contrib.postgres.indexes import GinIndex
@@ -14,11 +16,18 @@ from django_choices_field import TextChoicesField
 from atlas import enums
 from core.made import Made
 
+if TYPE_CHECKING:
+    from django.db.models.fields.related_descriptors import RelatedManager
+
 
 class Atlas(Described, Made):
     """One atlas version: a frame, its volumes, and the structures its annotation indexes."""
 
+    if TYPE_CHECKING:
+        volumes: "RelatedManager[AtlasVolume]"
+
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    organization_id: int
     name = models.CharField(max_length=1000)
     version = models.CharField(max_length=200, null=True, blank=True)
     description = models.TextField(null=True, blank=True)
@@ -31,12 +40,14 @@ class Atlas(Described, Made):
         related_name="atlases",
         help_text="The shared space its volumes are registered into and samples align to",
     )
+    frame_id: int
     structure_table = models.ForeignKey(
         "core.TableDataset",
         on_delete=models.PROTECT,
         related_name="atlases",
         help_text="One row per structure; its INDEX axis is the structure space annotation volumes key",
     )
+    structure_table_id: int
     reference = models.TextField(
         null=True,
         blank=True,
@@ -85,9 +96,11 @@ class AtlasVolume(Made):
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     atlas = models.ForeignKey(Atlas, on_delete=models.CASCADE, related_name="volumes")
+    atlas_id: int
     dataset = models.ForeignKey(
         "core.ArrayDataset", on_delete=models.PROTECT, related_name="atlas_volumes"
     )
+    dataset_id: int
     role = TextChoicesField(choices_enum=enums.VolumeRoleChoices)  # pyright: ignore[reportCallIssue]
     resolution = models.FloatField(
         null=True, blank=True, help_text="Voxel size in the frame's length unit"
@@ -109,6 +122,7 @@ class AtlasStructure(models.Model):
     """One structure of an atlas: a row of its structure table, kept here for the tree."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    organization_id: int
     atlas = models.ForeignKey(
         Atlas, on_delete=models.CASCADE, related_name="structures"
     )

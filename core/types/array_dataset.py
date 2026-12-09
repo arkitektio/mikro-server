@@ -262,19 +262,25 @@ class ArrayDataset(OrgScoped):
             "space at all, because a file has none. Both can be non-empty and complete"
         ),
         prefetch_related=["file_links__file"],
+        graphql_type=list[
+            Annotated["FileLink", strawberry.lazy("core.types.file_link")]
+        ],
     )
     def source_files(
-        self, info: Info, filters: filters.FileLinkFilter | None = strawberry.UNSET
-    ) -> list[Annotated["FileLink", strawberry.lazy("core.types.file_link")]]:
+        self,
+        root: models.ArrayDataset,
+        info: Info,
+        filters: filters.FileLinkFilter | None = strawberry.UNSET,
+    ) -> list[models.FileLink]:
         """The links naming a file this dataset was produced from."""
         if not filters:
             prefetched = file_link_logic.prefetched_links(
-                self, enums.FileLinkDirectionChoices.SOURCE
+                root, enums.FileLinkDirectionChoices.SOURCE
             )
             if prefetched is not None:
                 return prefetched
         return apply_link_filters(
-            file_link_logic.links_for(self, enums.FileLinkDirectionChoices.SOURCE),
+            file_link_logic.links_for(root, enums.FileLinkDirectionChoices.SOURCE),
             filters,
             info,
         )
@@ -282,19 +288,25 @@ class ArrayDataset(OrgScoped):
     @kante.django_field(
         description="The files written out of this dataset: an OME-TIFF export, a rendered snapshot registered as a file. The mirror of `sourceFiles`",
         prefetch_related=["file_links__file"],
+        graphql_type=list[
+            Annotated["FileLink", strawberry.lazy("core.types.file_link")]
+        ],
     )
     def exports(
-        self, info: Info, filters: filters.FileLinkFilter | None = strawberry.UNSET
-    ) -> list[Annotated["FileLink", strawberry.lazy("core.types.file_link")]]:
+        self,
+        root: models.ArrayDataset,
+        info: Info,
+        filters: filters.FileLinkFilter | None = strawberry.UNSET,
+    ) -> list[models.FileLink]:
         """The links naming a file written out of this dataset."""
         if not filters:
             prefetched = file_link_logic.prefetched_links(
-                self, enums.FileLinkDirectionChoices.RENDITION
+                root, enums.FileLinkDirectionChoices.RENDITION
             )
             if prefetched is not None:
                 return prefetched
         return apply_link_filters(
-            file_link_logic.links_for(self, enums.FileLinkDirectionChoices.RENDITION),
+            file_link_logic.links_for(root, enums.FileLinkDirectionChoices.RENDITION),
             filters,
             info,
         )
@@ -495,34 +507,39 @@ class ArrayDataset(OrgScoped):
             "segmentation back into the image it was cut from. Null when the two never meet"
         )
     )
-    def placement_on(self, info: Info, lens: strawberry.ID) -> LensPlacement | None:
+    def placement_on(
+        self, root: models.ArrayDataset, info: Info, lens: strawberry.ID
+    ) -> LensPlacement | None:
         """The dataset's route onto a lens, composed."""
         target = for_org(models.Lens, info).filter(pk=lens).first()
-        if target is None or self.coordinate_system is None:
+        if target is None or root.coordinate_system is None:
             return None
         return LensPlacement.of(
-            space_graph.placement_onto(info, self.coordinate_system, target)
+            space_graph.placement_onto(info, root.coordinate_system, target)
         )
 
     @kante.django_field(
         description=(
             "The lens keeping exactly one channel of this dataset, by its position along the channel axis: the selection a scene draws that channel through. "
             "Only one that exists -- a scene staged over the dataset makes them -- and null for a position the dataset does not have or no lens keeps yet"
-        )
+        ),
+        graphql_type=Optional["ArrayLens"],
     )
-    def channel_lens(self, info: Info, index: int) -> Optional["ArrayLens"]:
-        axis = scene_logic._intensity_axis(self)
+    def channel_lens(
+        self, root: models.ArrayDataset, info: Info, index: int
+    ) -> models.ArrayLens | None:
+        axis = scene_logic._intensity_axis(root)
         if (
             axis is None
-            or not 0 <= index < self.shape_list[self.axis_names.index(axis)]
+            or not 0 <= index < root.shape_list[root.axis_names.index(axis)]
         ):
             return None
         slices = coords_logic.normalize_slices(
-            self.shape_list,
-            self.axis_names,
+            root.shape_list,
+            root.axis_names,
             [base_models.SliceInputModel(axis=axis, start=index, stop=index + 1)],
         )
-        return models.ArrayLens.objects.filter(dataset=self, slices=slices).first()
+        return models.ArrayLens.objects.filter(dataset=root, slices=slices).first()
 
     @kante.django_field(
         prefetch_related=[_NOMINATING_LENS_PREFETCH],
@@ -634,8 +651,10 @@ class DataArray(OrgScoped):
 
 
 def _named_instrument(
-    spoke: object, info: Info, modality: enums.InstrumentModality
-) -> Optional["Instrument"]:
+    spoke: models.OptikitState | models.RigState | models.MrState | models.CtState,
+    info: Info,
+    modality: enums.InstrumentModality,
+) -> models.Instrument | None:
     """The instrument of this modality a state spoke names by ref."""
     ref = (spoke.state or {}).get("instrument")
     if ref is None:
@@ -658,23 +677,28 @@ class OptikitState:
     id: auto
 
     @kante.django_field(
-        description="The recorded microscope state: the instrument's ref, how its elements were set, stage, focus and environment"
+        description="The recorded microscope state: the instrument's ref, how its elements were set, stage, focus and environment",
+        graphql_type=OptikitStateGraph,
     )
-    def state(self, info: Info) -> OptikitStateGraph:
+    def state(self, root: models.OptikitState, info: Info) -> OptikitStateModel:
         """The recorded microscope state."""
-        return OptikitStateModel(**self.state)
+        return OptikitStateModel(**root.state)
 
     @kante.django_field(
-        description="The instrument the state names, null when it names none"
+        description="The instrument the state names, null when it names none",
+        graphql_type=Optional["Instrument"],
     )
-    def instrument(self, info: Info) -> Optional["Instrument"]:
-        return _named_instrument(self, info, enums.InstrumentModality.OPTICAL)
+    def instrument(
+        self, root: models.OptikitState, info: Info
+    ) -> models.Instrument | None:
+        return _named_instrument(root, info, enums.InstrumentModality.OPTICAL)
 
     @kante.django_field(
-        description="The light path at this coordinate: the instrument's part this state engaged. An element drops out when disengaged, or when another of its group is engaged"
+        description="The light path at this coordinate: the instrument's part this state engaged. An element drops out when disengaged, or when another of its group is engaged",
+        graphql_type=LightpathGraph | None,
     )
-    def path(self, info: Info) -> LightpathGraph | None:
-        state = OptikitStateModel(**self.state)
+    def path(self, root: models.OptikitState, info: Info) -> LightpathGraphModel | None:
+        state = OptikitStateModel(**root.state)
         if state.instrument is None:
             return None
         instrument = (
@@ -698,17 +722,19 @@ class RigState:
     id: auto
 
     @kante.django_field(
-        description="The recorded rig state: clamp mode, holding level and the amplifier's measurements as quantities, everything else as per-device named settings"
+        description="The recorded rig state: clamp mode, holding level and the amplifier's measurements as quantities, everything else as per-device named settings",
+        graphql_type=RigStateGraph,
     )
-    def state(self, info: Info) -> RigStateGraph:
+    def state(self, root: models.RigState, info: Info) -> RigStateModel:
         """The recorded rig state."""
-        return RigStateModel(**self.state)
+        return RigStateModel(**root.state)
 
     @kante.django_field(
-        description="The instrument the state names, null when it names none"
+        description="The instrument the state names, null when it names none",
+        graphql_type=Optional["Instrument"],
     )
-    def instrument(self, info: Info) -> Optional["Instrument"]:
-        return _named_instrument(self, info, enums.InstrumentModality.RIG)
+    def instrument(self, root: models.RigState, info: Info) -> models.Instrument | None:
+        return _named_instrument(root, info, enums.InstrumentModality.RIG)
 
 
 @kante.django_type(
@@ -722,17 +748,19 @@ class MrState:
     id: auto
 
     @kante.django_field(
-        description="The recorded scanner state: field, sequence timing and encoding as quantities, everything else as per-device named settings"
+        description="The recorded scanner state: field, sequence timing and encoding as quantities, everything else as per-device named settings",
+        graphql_type=MrStateGraph,
     )
-    def state(self, info: Info) -> MrStateGraph:
+    def state(self, root: models.MrState, info: Info) -> MrStateModel:
         """The recorded scanner state."""
-        return MrStateModel(**self.state)
+        return MrStateModel(**root.state)
 
     @kante.django_field(
-        description="The instrument the state names, null when it names none"
+        description="The instrument the state names, null when it names none",
+        graphql_type=Optional["Instrument"],
     )
-    def instrument(self, info: Info) -> Optional["Instrument"]:
-        return _named_instrument(self, info, enums.InstrumentModality.MR)
+    def instrument(self, root: models.MrState, info: Info) -> models.Instrument | None:
+        return _named_instrument(root, info, enums.InstrumentModality.MR)
 
 
 @kante.django_type(
@@ -746,17 +774,19 @@ class CtState:
     id: auto
 
     @kante.django_field(
-        description="The recorded scanner state: tube, exposure and reconstruction as quantities, everything else as per-device named settings"
+        description="The recorded scanner state: tube, exposure and reconstruction as quantities, everything else as per-device named settings",
+        graphql_type=CtStateGraph,
     )
-    def state(self, info: Info) -> CtStateGraph:
+    def state(self, root: models.CtState, info: Info) -> CtStateModel:
         """The recorded scanner state."""
-        return CtStateModel(**self.state)
+        return CtStateModel(**root.state)
 
     @kante.django_field(
-        description="The instrument the state names, null when it names none"
+        description="The instrument the state names, null when it names none",
+        graphql_type=Optional["Instrument"],
     )
-    def instrument(self, info: Info) -> Optional["Instrument"]:
-        return _named_instrument(self, info, enums.InstrumentModality.CT)
+    def instrument(self, root: models.CtState, info: Info) -> models.Instrument | None:
+        return _named_instrument(root, info, enums.InstrumentModality.CT)
 
 
 @kante.django_type(
@@ -807,40 +837,52 @@ class Instrument(OrgScoped):
     @kante.django_field(
         description="When its datasets were first acquired: where it starts as a revision. Null when none says"
     )
-    def first_used(self, info: Info) -> datetime.datetime | None:
-        return instrument_logic.in_use(self)[0]
+    def first_used(
+        self, root: models.Instrument, info: Info
+    ) -> datetime.datetime | None:
+        return instrument_logic.in_use(root)[0]
 
     @kante.django_field(
         description="When its datasets were last acquired. Null when none says"
     )
-    def last_used(self, info: Info) -> datetime.datetime | None:
-        return instrument_logic.in_use(self)[1]
+    def last_used(
+        self, root: models.Instrument, info: Info
+    ) -> datetime.datetime | None:
+        return instrument_logic.in_use(root)[1]
 
     @kante.django_field(
-        description="Its light path: elements, edges and groups. Empty unless OPTICAL"
+        description="Its light path: elements, edges and groups. Empty unless OPTICAL",
+        graphql_type=LightpathGraph,
     )
-    def graph(self, info: Info) -> LightpathGraph:
-        if self.modality != enums.InstrumentModality.OPTICAL.value:
+    def graph(self, root: models.Instrument, info: Info) -> LightpathGraphModel:
+        if root.modality != enums.InstrumentModality.OPTICAL.value:
             return LightpathGraphModel()
-        return LightpathGraphModel(**self.graph)
+        return LightpathGraphModel(**root.graph)
 
     @kante.django_field(
-        description="Its components, connections and groups. Null when OPTICAL"
+        description="Its components, connections and groups. Null when OPTICAL",
+        graphql_type=DeviceGraph | None,
     )
-    def device_graph(self, info: Info) -> DeviceGraph | None:
-        if self.modality == enums.InstrumentModality.OPTICAL.value:
+    def device_graph(
+        self, root: models.Instrument, info: Info
+    ) -> DeviceGraphModel | None:
+        if root.modality == enums.InstrumentModality.OPTICAL.value:
             return None
-        return DeviceGraphModel(**self.graph)
+        return DeviceGraphModel(**root.graph)
 
     @kante.django_field(
-        description="The array datasets acquired on it: a state of its modality at one of their anchors names it. Newest first"
+        description="The array datasets acquired on it: a state of its modality at one of their anchors names it. Newest first",
+        graphql_type=list[ArrayDataset],
     )
     def datasets(
-        self, info: Info, pagination: OffsetPaginationInput | None = None
-    ) -> list[ArrayDataset]:
+        self,
+        root: models.Instrument,
+        info: Info,
+        pagination: OffsetPaginationInput | None = None,
+    ) -> list[models.ArrayDataset]:
         datasets = (
             for_org(models.ArrayDataset, info)
-            .filter(id__in=instrument_logic.acquired_dataset_ids(self))
+            .filter(id__in=instrument_logic.acquired_dataset_ids(root))
             .order_by("-created_at", "-id")
         )
         if pagination is not None:
@@ -853,10 +895,10 @@ class Instrument(OrgScoped):
         return list(datasets)
 
     @kante.django_field(description="How many datasets `datasets` lists")
-    def dataset_count(self, info: Info) -> int:
+    def dataset_count(self, root: models.Instrument, info: Info) -> int:
         return (
             for_org(models.ArrayDataset, info)
-            .filter(id__in=instrument_logic.acquired_dataset_ids(self))
+            .filter(id__in=instrument_logic.acquired_dataset_ids(root))
             .count()
         )
 
@@ -867,10 +909,13 @@ class Instrument(OrgScoped):
         return list(self.parts.order_by("kind", "key"))
 
     @kante.django_field(
-        description="The uploaded models the elements name as `asset`, one per ref. A ref nothing matches yet is absent"
+        description="The uploaded models the elements name as `asset`, one per ref. A ref nothing matches yet is absent",
+        graphql_type=list[KulisseStore],
     )
-    def assets(self, info: Info) -> list[KulisseStore]:
-        refs = {e.get("asset") for e in self.graph.get("elements", [])} - {None}
+    def assets(
+        self, root: models.Instrument, info: Info
+    ) -> list[datalayer_models.KulisseStore]:
+        refs = {e.get("asset") for e in root.graph.get("elements", [])} - {None}
         if not refs:
             return []
         stores = for_org(datalayer_models.KulisseStore, info)
@@ -916,28 +961,34 @@ class Part(OrgScoped):
         return list(self.aliases.order_by("key"))
 
     @kante.django_field(
-        description="The part it stands for: the one it was merged into, else itself"
+        description="The part it stands for: the one it was merged into, else itself",
+        graphql_type="Part",
     )
-    def stands_for(self, info: Info) -> "Part":
-        return instrument_logic.standing_for(self)
+    def stands_for(self, root: models.Part, info: Info) -> models.Part:
+        return instrument_logic.standing_for(root)
 
     @kante.django_field(
-        description="The instruments with it, or with a part merged into it. Newest first"
+        description="The instruments with it, or with a part merged into it. Newest first",
+        graphql_type=list[Instrument],
     )
-    def instruments(self, info: Info) -> list[Instrument]:
+    def instruments(self, root: models.Part, info: Info) -> list[models.Instrument]:
         return list(
-            instrument_logic.part_instruments(self).order_by("-created_at", "-id")
+            instrument_logic.part_instruments(root).order_by("-created_at", "-id")
         )
 
     @kante.django_field(
-        description="The array datasets acquired on an instrument with it. Newest first"
+        description="The array datasets acquired on an instrument with it. Newest first",
+        graphql_type=list[ArrayDataset],
     )
     def datasets(
-        self, info: Info, pagination: OffsetPaginationInput | None = None
-    ) -> list[ArrayDataset]:
+        self,
+        root: models.Part,
+        info: Info,
+        pagination: OffsetPaginationInput | None = None,
+    ) -> list[models.ArrayDataset]:
         datasets = (
             for_org(models.ArrayDataset, info)
-            .filter(id__in=instrument_logic.part_dataset_ids(self))
+            .filter(id__in=instrument_logic.part_dataset_ids(root))
             .order_by("-created_at", "-id")
         )
         if pagination is not None:
@@ -950,10 +1001,10 @@ class Part(OrgScoped):
         return list(datasets)
 
     @kante.django_field(description="How many datasets `datasets` lists")
-    def dataset_count(self, info: Info) -> int:
+    def dataset_count(self, root: models.Part, info: Info) -> int:
         return (
             for_org(models.ArrayDataset, info)
-            .filter(id__in=instrument_logic.part_dataset_ids(self))
+            .filter(id__in=instrument_logic.part_dataset_ids(root))
             .count()
         )
 
@@ -974,20 +1025,25 @@ class Setup(OrgScoped):
     created_at: datetime.datetime = kante.django_field(description="When it was made")
 
     @kante.django_field(
-        description="Its instruments, oldest revision first: by when their datasets were first acquired, else by when they were stored"
+        description="Its instruments, oldest revision first: by when their datasets were first acquired, else by when they were stored",
+        graphql_type=list[Instrument],
     )
-    def revisions(self, info: Info) -> list[Instrument]:
-        return instrument_logic.revisions(self)
+    def revisions(self, root: models.Setup, info: Info) -> list[models.Instrument]:
+        return instrument_logic.revisions(root)
 
     @kante.django_field(
-        description="The array datasets acquired on any of its revisions. Newest first"
+        description="The array datasets acquired on any of its revisions. Newest first",
+        graphql_type=list[ArrayDataset],
     )
     def datasets(
-        self, info: Info, pagination: OffsetPaginationInput | None = None
-    ) -> list[ArrayDataset]:
+        self,
+        root: models.Setup,
+        info: Info,
+        pagination: OffsetPaginationInput | None = None,
+    ) -> list[models.ArrayDataset]:
         datasets = (
             for_org(models.ArrayDataset, info)
-            .filter(instrument_logic.setup_datasets(self))
+            .filter(instrument_logic.setup_datasets(root))
             .order_by("-created_at", "-id")
         )
         if pagination is not None:
@@ -1000,10 +1056,10 @@ class Setup(OrgScoped):
         return list(datasets)
 
     @kante.django_field(description="How many datasets `datasets` lists")
-    def dataset_count(self, info: Info) -> int:
+    def dataset_count(self, root: models.Setup, info: Info) -> int:
         return (
             for_org(models.ArrayDataset, info)
-            .filter(instrument_logic.setup_datasets(self))
+            .filter(instrument_logic.setup_datasets(root))
             .count()
         )
 
@@ -1627,14 +1683,19 @@ class ArrayLens(Lens, OrgScoped):
         ),
     )
     def display_colors(
-        self, info: Info, scene: strawberry.ID | None = None
+        self,
+        root: models.ArrayLens,
+        info: Info,
+        scene: strawberry.ID | None = None,
     ) -> list[scalars.RGBAColor | None]:
         if (
             scene is not None
-            and scope_queryset(models.Scene.objects, info).filter(pk=scene).exists()
+            and scope_queryset(models.Scene.objects.all(), info)
+            .filter(pk=scene)
+            .exists()
         ):
-            return scene_logic.scene_display_colors(info, int(scene), self)
-        return list(self.display_colors or [])
+            return scene_logic.scene_display_colors(info, int(scene), root)
+        return list(root.display_colors or [])
 
     @kante.django_field(
         description=(
@@ -2914,7 +2975,10 @@ class AnnotationCollection:
         description="Every column an annotation layer over this collection can be coloured by -- the same set `createAnnotationLayer(colorBys:)` accepts: tables this collection keys, never tables keyed by what the shapes were drawn over"
     )
     def color_by_options(
-        self, info: Info, max_join_depth: int = 1
+        self,
+        root: models.AnnotationCollection,
+        info: Info,
+        max_join_depth: int = 1,
     ) -> list[Annotated["ColorByOption", strawberry.lazy("core.types.column_options")]]:
         """The picker's candidates, built by the walk the write path validates against."""
         from core.queries.column_options import (
@@ -2923,7 +2987,7 @@ class AnnotationCollection:
         )
 
         return _color_by_options(
-            _annotation_options(info, self, max_join_depth=max_join_depth)
+            _annotation_options(info, root, max_join_depth=max_join_depth)
         )
 
     @classmethod
@@ -3099,12 +3163,14 @@ class Annotation:
             "server can answer it -- what every app placing a traced path on an image used to walk itself. Null when the two never meet"
         )
     )
-    def placement_on(self, info: Info, lens: strawberry.ID) -> LensPlacement | None:
+    def placement_on(
+        self, root: models.Annotation, info: Info, lens: strawberry.ID
+    ) -> LensPlacement | None:
         """The annotation's route onto a lens, composed."""
         target = for_org(models.Lens, info).filter(pk=lens).first()
         if target is None:
             return None
-        return LensPlacement.of(space_graph.annotation_placement(info, self, target))
+        return LensPlacement.of(space_graph.annotation_placement(info, root, target))
 
     @kante.django_field(
         description=(
@@ -3244,13 +3310,16 @@ class AnnotationLayer(Layer):
     @kante.django_field(
         field_name="annotation_color_bys",
         description="The colourings this layer offers, in the order a picker should show them. Each names a column of a table keyed by this collection: a shape takes the value of the row its `index` keys. Empty means there is nothing to pick",
+        graphql_type=list[LabelColorBy],
     )
-    def color_bys(self, info: Info) -> list[LabelColorBy]:
+    def color_bys(
+        self, root: models.Layer, info: Info
+    ) -> list[color_by_models.LabelColorByModel]:
         """The published picker, rehydrated from its stored dumps."""
         del info
         return [
             color_by_models.LabelColorByModel(**entry)
-            for entry in (self.annotation_color_bys or [])
+            for entry in (root.annotation_color_bys or [])
         ]
 
     @classmethod
@@ -3307,13 +3376,16 @@ class PointLayer(Layer):
     @kante.django_field(
         field_name="point_color_bys",
         description="The colourings this layer offers, in the order a picker should show them. Each names a column of a table this layer's ids key into, or one slice of a sparse matrix they index, already checked to be reachable. Empty means there is nothing to pick",
+        graphql_type=list[LabelColorBy],
     )
-    def color_bys(self, info: Info) -> list[LabelColorBy]:
+    def color_bys(
+        self, root: models.Layer, info: Info
+    ) -> list[color_by_models.LabelColorByModel]:
         """The published picker, rehydrated from its stored dumps."""
         del info
         return [
             color_by_models.LabelColorByModel(**entry)
-            for entry in (self.point_color_bys or [])
+            for entry in (root.point_color_bys or [])
         ]
 
     active_filter_bys: list[int] = kante.django_field(

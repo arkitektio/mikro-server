@@ -72,7 +72,9 @@ class Command(BaseCommand):
                     }
                 elif kind == enums.LayerKind.RGB.value and axis is not None:
                     channels = [
-                        scene_logic._channel_of(dataset, lens_id, axis)
+                        False
+                        if lens_id is None
+                        else scene_logic._channel_of(dataset, lens_id, axis)
                         for lens_id in (
                             layer.red_lens_id,
                             layer.green_lens_id,

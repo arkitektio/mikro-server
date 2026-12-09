@@ -1169,7 +1169,9 @@ def _write_anchor_spokes(
         models.DefaultDisplay.objects.update_or_create(
             anchor=anchor, defaults=input.default_display.fields()
         )
-        scene_logic.refresh_display_colors([anchor.dataset_id])
+        # A table's or a sparse dataset's anchor has no dataset, and no array lens to colour.
+        if anchor.dataset_id is not None:
+            scene_logic.refresh_display_colors([anchor.dataset_id])
 
     if input.acquisition_window:
         # Saving it derives the container's acquisition columns again (core/signals.py).

@@ -132,7 +132,7 @@ class SparseDataset(Described, MadeWith):
     )
     provenance = ProvenanceField()
 
-    class Meta:
+    class Meta(Described.Meta, MadeWith.Meta):
         """Meta options for the sparse dataset."""
 
         ordering = ["-created_at"]

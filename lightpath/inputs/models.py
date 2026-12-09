@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Generic, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -15,6 +15,7 @@ from lightpath.enums import (
     PulseKind,
 )
 from lightpath.objects import models as object_models
+from lightpath.objects.models import KindT
 
 
 class Vec3InputModel(BaseModel):
@@ -74,14 +75,14 @@ class LightPortInputModel(BaseModel):
 # is, and the stored JSON is by construction a shape the read side can rebuild.
 
 
-class OpticalElementInputBase(BaseModel):
+class OpticalElementInputBase(BaseModel, Generic[KindT]):
     """The fields every element carries, whatever its kind."""
 
     model_config = ConfigDict(extra="forbid")
 
     id: str
     label: str
-    kind: ElementKind
+    kind: KindT
     pose: Pose3DInputModel | None = None
     ports: list[LightPortInputModel] = Field(default_factory=list)
     manufacturer: str | None = None
@@ -126,7 +127,7 @@ def _band(band_min: int | None, band_max: int | None) -> dict[str, int | None] |
     return {"min": band_min, "max": band_max}
 
 
-class LaserElementInputModel(OpticalElementInputBase):
+class LaserElementInputModel(OpticalElementInputBase[Literal[ElementKind.LASER]]):
     """A laser: a wavelength, and how it pulses. Its power is state."""
 
     kind: Literal[ElementKind.LASER] = ElementKind.LASER
@@ -152,7 +153,7 @@ class LaserElementInputModel(OpticalElementInputBase):
         )
 
 
-class LampElementInputModel(OpticalElementInputBase):
+class LampElementInputModel(OpticalElementInputBase[Literal[ElementKind.LAMP]]):
     """A lamp: an incoherent source."""
 
     kind: Literal[ElementKind.LAMP] = ElementKind.LAMP
@@ -168,7 +169,9 @@ class LampElementInputModel(OpticalElementInputBase):
         )
 
 
-class OtherSourceElementInputModel(OpticalElementInputBase):
+class OtherSourceElementInputModel(
+    OpticalElementInputBase[Literal[ElementKind.OTHER_SOURCE]]
+):
     """A source that is neither a laser nor a lamp."""
 
     kind: Literal[ElementKind.OTHER_SOURCE] = ElementKind.OTHER_SOURCE
@@ -184,7 +187,7 @@ class OtherSourceElementInputModel(OpticalElementInputBase):
         )
 
 
-class DetectorElementInputModel(OpticalElementInputBase):
+class DetectorElementInputModel(OpticalElementInputBase[Literal[ElementKind.DETECTOR]]):
     """A point detector: a PMT, an APD."""
 
     kind: Literal[ElementKind.DETECTOR] = ElementKind.DETECTOR
@@ -197,7 +200,7 @@ class DetectorElementInputModel(OpticalElementInputBase):
         )
 
 
-class CCDElementInputModel(OpticalElementInputBase):
+class CCDElementInputModel(OpticalElementInputBase[Literal[ElementKind.CCD]]):
     """An array detector: a CCD, a CMOS."""
 
     kind: Literal[ElementKind.CCD] = ElementKind.CCD
@@ -212,7 +215,7 @@ class CCDElementInputModel(OpticalElementInputBase):
         )
 
 
-class MirrorElementInputModel(OpticalElementInputBase):
+class MirrorElementInputModel(OpticalElementInputBase[Literal[ElementKind.MIRROR]]):
     """A mirror, at an angle, over a coating band."""
 
     kind: Literal[ElementKind.MIRROR] = ElementKind.MIRROR
@@ -231,7 +234,9 @@ class MirrorElementInputModel(OpticalElementInputBase):
         )
 
 
-class BeamSplitterElementInputModel(OpticalElementInputBase):
+class BeamSplitterElementInputModel(
+    OpticalElementInputBase[Literal[ElementKind.BEAM_SPLITTER]]
+):
     """A splitter: what it reflects, what it transmits."""
 
     kind: Literal[ElementKind.BEAM_SPLITTER] = ElementKind.BEAM_SPLITTER
@@ -252,7 +257,7 @@ class BeamSplitterElementInputModel(OpticalElementInputBase):
         )
 
 
-class LensElementInputModel(OpticalElementInputBase):
+class LensElementInputModel(OpticalElementInputBase[Literal[ElementKind.LENS]]):
     """A lens: its nominal focal length and, if known, its prescription."""
 
     kind: Literal[ElementKind.LENS] = ElementKind.LENS
@@ -268,7 +273,9 @@ class LensElementInputModel(OpticalElementInputBase):
         )
 
 
-class ObjectiveElementInputModel(OpticalElementInputBase):
+class ObjectiveElementInputModel(
+    OpticalElementInputBase[Literal[ElementKind.OBJECTIVE]]
+):
     """A microscope objective."""
 
     kind: Literal[ElementKind.OBJECTIVE] = ElementKind.OBJECTIVE
@@ -294,7 +301,7 @@ class ObjectiveElementInputModel(OpticalElementInputBase):
         )
 
 
-class PinholeElementInputModel(OpticalElementInputBase):
+class PinholeElementInputModel(OpticalElementInputBase[Literal[ElementKind.PINHOLE]]):
     """A confocal pinhole. Its diameter is state."""
 
     kind: Literal[ElementKind.PINHOLE] = ElementKind.PINHOLE
@@ -304,7 +311,7 @@ class PinholeElementInputModel(OpticalElementInputBase):
         return object_models.PinholeElementModel(**self._base_kwargs())
 
 
-class ApertureElementInputModel(OpticalElementInputBase):
+class ApertureElementInputModel(OpticalElementInputBase[Literal[ElementKind.APERTURE]]):
     """A stop, with no confocal claim attached. Its diameter is state."""
 
     kind: Literal[ElementKind.APERTURE] = ElementKind.APERTURE
@@ -314,7 +321,7 @@ class ApertureElementInputModel(OpticalElementInputBase):
         return object_models.ApertureElementModel(**self._base_kwargs())
 
 
-class FilterElementInputModel(OpticalElementInputBase):
+class FilterElementInputModel(OpticalElementInputBase[Literal[ElementKind.FILTER]]):
     """A spectral filter."""
 
     kind: Literal[ElementKind.FILTER] = ElementKind.FILTER
@@ -334,7 +341,9 @@ class FilterElementInputModel(OpticalElementInputBase):
         )
 
 
-class PolarizerElementInputModel(OpticalElementInputBase):
+class PolarizerElementInputModel(
+    OpticalElementInputBase[Literal[ElementKind.POLARIZER]]
+):
     """A polarization filter. Its angle is state."""
 
     kind: Literal[ElementKind.POLARIZER] = ElementKind.POLARIZER
@@ -347,7 +356,9 @@ class PolarizerElementInputModel(OpticalElementInputBase):
         )
 
 
-class WaveplateElementInputModel(OpticalElementInputBase):
+class WaveplateElementInputModel(
+    OpticalElementInputBase[Literal[ElementKind.WAVEPLATE]]
+):
     """A retarder: a fraction of a wave. Its angle is state."""
 
     kind: Literal[ElementKind.WAVEPLATE] = ElementKind.WAVEPLATE
@@ -363,7 +374,7 @@ class WaveplateElementInputModel(OpticalElementInputBase):
         )
 
 
-class ShutterElementInputModel(OpticalElementInputBase):
+class ShutterElementInputModel(OpticalElementInputBase[Literal[ElementKind.SHUTTER]]):
     """A blocker; an AOTF or EOM used as a gate is one. Open or not is state."""
 
     kind: Literal[ElementKind.SHUTTER] = ElementKind.SHUTTER
@@ -376,7 +387,7 @@ class ShutterElementInputModel(OpticalElementInputBase):
         )
 
 
-class SampleElementInputModel(OpticalElementInputBase):
+class SampleElementInputModel(OpticalElementInputBase[Literal[ElementKind.SAMPLE]]):
     """The sample itself, as a station on the path."""
 
     kind: Literal[ElementKind.SAMPLE] = ElementKind.SAMPLE
@@ -389,7 +400,7 @@ class SampleElementInputModel(OpticalElementInputBase):
         )
 
 
-class OtherElementInputModel(OpticalElementInputBase):
+class OtherElementInputModel(OpticalElementInputBase[Literal[ElementKind.OTHER]]):
     """Anything the vocabulary above does not name."""
 
     kind: Literal[ElementKind.OTHER] = ElementKind.OTHER
@@ -402,7 +413,7 @@ class OtherElementInputModel(OpticalElementInputBase):
         )
 
 
-class CustomElementInputModel(OpticalElementInputBase):
+class CustomElementInputModel(OpticalElementInputBase[Literal[ElementKind.CUSTOM]]):
     """An element no other kind fits, named by what it is."""
 
     kind: Literal[ElementKind.CUSTOM] = ElementKind.CUSTOM
@@ -519,5 +530,10 @@ class LightpathGraphInputModel(BaseModel):
         return object_models.LightpathGraphModel(
             elements=[element.to_element() for element in self.elements],
             edges=[edge.to_edge() for edge in self.edges],
-            groups=[group.model_dump() for group in self.groups],
+            groups=[
+                object_models.ElementGroupModel(
+                    name=group.name, elements=list(group.elements)
+                )
+                for group in self.groups
+            ],
         )
