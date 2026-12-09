@@ -3,7 +3,7 @@
 An entity's rows are written once, when it is made, from its `part_of` chain; `part_of` is never
 changed afterwards. A row for every ancestor and for itself (depth 0), so "it or what it is part
 of" and "it or its parts" are one condition each. `rebuild` derives the whole table from
-`part_of` again: what `repair_entity_ancestry` runs, and what migration 0030 ran first.
+`part_of` again: what `repair_entity_tables` runs, and what migration 0030 ran first.
 """
 
 from collections.abc import Iterable

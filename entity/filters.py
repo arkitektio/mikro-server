@@ -2,11 +2,14 @@ import datetime
 
 import kante
 import strawberry
+import strawberry_django
 from django.db.models import Q, QuerySet
 from kante.types import Info
 from strawberry import auto
 from strawberry_django.filters import FilterLookup
 
+from core import filters as core_filters
+from core import models as core_models
 from core.filters import (
     REQUIRES_DESCRIPTION,
     CreatedWithAppFilterMixin,
@@ -16,7 +19,7 @@ from core.filters import (
 )
 from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput
-from core.scoping import get_for_org
+from core.scoping import for_org, get_for_org
 from entity import ancestry, enums, logic, models, storage
 from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
@@ -24,14 +27,30 @@ from entity.inputs import KindIdentifierInput
 
 @strawberry.input(description="Entities that underwent a protocol (any version of it)")
 class UnderwentInput:
-    protocol: strawberry.ID
+    protocol: strawberry.ID | None = strawberry.field(
+        default=None, description="The protocol, any version; omitted, any event"
+    )
     role: str | None = None
-    after: datetime.datetime | None = None
-    before: datetime.datetime | None = None
+    after: datetime.datetime | None = strawberry.field(
+        default=None, description="Only events that started at or after this"
+    )
+    before: datetime.datetime | None = strawberry.field(
+        default=None, description="Only events that started before this (strictly)"
+    )
+    applied: "EntityFilter | None" = strawberry.field(
+        default=None,
+        description="Only events that applied (an APPLIED role) an entity matching this: a lot of a kind carrying Alexa 488",
+    )
     inherited: bool = strawberry.field(
         default=True,
         description="Count what an entity is part of: a cell was injected because its mouse was",
     )
+
+
+def matching(info: Info, given: "EntityFilter") -> QuerySet:
+    """The ids of the request's entities a nested entity filter admits: a subquery for the outer statement."""
+    rows = strawberry_django.filters.apply(given, for_org(models.Entity, info), info)
+    return rows.values("pk")
 
 
 @strawberry.input(description="An entity and how deep below it")
@@ -57,6 +76,10 @@ class StoredInInput:
     deep: bool = strawberry.field(
         default=False,
         description="Through its racks and boxes: everything in Freezer −80 #2",
+    )
+    inherited: bool = strawberry.field(
+        default=True,
+        description="Where it is, is where the nearest of it and what it is part of that is placed is: a cell is where its slide is",
     )
 
 
@@ -180,7 +203,7 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
     )
     def stored_in(self, info: Info, value: StoredInInput, prefix: str) -> Q:
         where = get_for_org(models.Storage, info, pk=value.storage)
-        return storage.stored_in_q(prefix, where, value.deep)
+        return storage.stored_in_q(prefix, where, value.deep, value.inherited)
 
     @kante.filter_field(
         description="True: only entities stored somewhere now. False: only those nobody has put away"
@@ -286,10 +309,11 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
     def underwent(self, info: Info, value: UnderwentInput, prefix: str) -> Q:
         ids = logic.underwent_entity_ids(
             info,
-            protocol=str(value.protocol),
+            protocol=str(value.protocol) if value.protocol else None,
             role=value.role,
             after=value.after,
             before=value.before,
+            applied=matching(info, value.applied) if value.applied else None,
             inherited=value.inherited,
         )
         return Q(**{f"{prefix}id__in": ids})
@@ -401,10 +425,11 @@ class InstanceMentionFilter(IdsFilterMixin):
     def underwent(self, info: Info, value: UnderwentInput, prefix: str) -> Q:
         ids = logic.underwent_entity_ids(
             info,
-            protocol=str(value.protocol),
+            protocol=str(value.protocol) if value.protocol else None,
             role=value.role,
             after=value.after,
             before=value.before,
+            applied=matching(info, value.applied) if value.applied else None,
             inherited=value.inherited,
         )
         return Q(**{f"{prefix}entity_id__in": ids})
@@ -756,3 +781,19 @@ class PlacementFilter(IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}event_id": value}) | Q(
             **{f"{prefix}removal_event_id": value}
         )
+
+
+@kante.filter_type(core_models.ArrayDataset, name="MeasuredArrayDatasetFilter")
+class MeasuredArrayDatasetFilter(core_filters.ArrayDatasetFilter):
+    """An array dataset filter that also asks about the things a dataset measures: the entity app's, so core stays unaware of it."""
+
+    @kante.filter_field(
+        description="Only datasets measuring (a MEASURES mention on any of their anchors) an entity matching this: what it was the image of"
+    )
+    def about(self, info: Info, value: EntityFilter, prefix: str) -> Q:
+        measured = models.InstanceMention.objects.filter(
+            verb=enums.InstanceVerbChoices.MEASURES,
+            anchor__isnull=False,
+            entity_id__in=matching(info, value),
+        ).values("anchor__dataset_id")
+        return Q(**{f"{prefix}pk__in": measured})

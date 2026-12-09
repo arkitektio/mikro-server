@@ -623,7 +623,7 @@ class EntityAncestry(models.Model):
     """One row per entity and each thing it is part of, itself included at depth 0: a `part_of` walk is a join.
 
     Written when an entity is made (`part_of` is never changed afterwards), gone with it by
-    CASCADE; `repair_entity_ancestry` rebuilds it from `part_of`.
+    CASCADE; `repair_entity_tables` rebuilds it from `part_of`.
     """
 
     ancestor = models.ForeignKey(
@@ -1178,11 +1178,22 @@ class Participant(models.Model):
         Entity, on_delete=models.PROTECT, related_name="participations"
     )
     role = models.CharField(max_length=200)
+    direction = models.CharField(
+        max_length=20,
+        null=True,
+        blank=True,
+        help_text="How its role takes part (ACTED_ON, APPLIED, OUT), as the version the event followed declared it: stored, since both are fixed, so a filter reads it in SQL",
+    )
     parameters = models.JSONField(default=dict)
 
     class Meta:
         constraints = [
             models.UniqueConstraint(
                 fields=["event", "entity", "role"], name="one_participation_per_role"
+            )
+        ]
+        indexes = [
+            models.Index(
+                fields=["direction", "entity"], name="participant_direction_idx"
             )
         ]

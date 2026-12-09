@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from django.db import IntegrityError, transaction
-from django.db.models import Case, DateField, Q, QuerySet, Value, When
+from django.db.models import Case, DateField, Exists, OuterRef, Q, QuerySet, Value, When
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast
 from kante.types import Info
@@ -1179,6 +1179,7 @@ def record_event(
                 event=event,
                 entity=entity,
                 role=spec.role,
+                direction=role.get("direction"),
                 parameters=own,
             )
     return event
@@ -1220,6 +1221,22 @@ def applied_roles(declared: list[dict]) -> frozenset[str]:
         for key, role in roles_of(declared).items()
         if role["direction"] == "APPLIED"
     )
+
+
+def fill_directions() -> int:
+    """Give every participant missing one its role's direction, from the version its event followed: how many."""
+    filled = 0
+    rows = models.Participant.objects.filter(direction__isnull=True).values_list(
+        "pk", "role", "event__protocol_version__roles", "event__protocol__roles"
+    )
+    for pk, role, pinned, current in rows.iterator():
+        declared = roles_of(pinned if pinned is not None else current or [])
+        direction = (declared.get(role) or {}).get("direction")
+        if direction:
+            filled += models.Participant.objects.filter(pk=pk).update(
+                direction=direction
+            )
+    return filled
 
 
 def applied_roles_by_event(events: Iterable[int]) -> dict[int, frozenset[str]]:
@@ -1268,19 +1285,32 @@ def playable_protocol_ids(info: Info, entity: str) -> list[int]:
 def underwent_entity_ids(
     info: Info,
     *,
-    protocol: str,
+    protocol: str | None = None,
     role: str | None = None,
     after: datetime.datetime | None = None,
     before: datetime.datetime | None = None,
+    applied: QuerySet | None = None,
     inherited: bool = True,
 ) -> QuerySet:
-    """The ids of the entities that underwent a protocol (any version), or are part of one that did: a subquery."""
-    proto = get_for_org(models.Protocol, info, pk=protocol)
-    events = current_events(for_org(models.ProtocolEvent, info).filter(protocol=proto))
+    """The ids of the entities that underwent a protocol (any version; omitted, any event), or are part of one that did: a subquery.
+
+    ``applied`` keeps the events that applied (an APPLIED role) one of these entities; ``before`` is strict.
+    """
+    events = current_events(for_org(models.ProtocolEvent, info))
+    if protocol is not None:
+        events = events.filter(protocol=get_for_org(models.Protocol, info, pk=protocol))
     if after is not None:
         events = events.filter(start__gte=after)
     if before is not None:
-        events = events.filter(start__lte=before)
+        events = events.filter(start__lt=before)
+    if applied is not None:
+        events = events.filter(
+            Exists(
+                models.Participant.objects.filter(
+                    event=OuterRef("pk"), direction="APPLIED", entity_id__in=applied
+                )
+            )
+        )
     participations = models.Participant.objects.filter(event__in=events.values("pk"))
     if role is not None:
         participations = participations.filter(role=role)

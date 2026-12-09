@@ -49,6 +49,7 @@ from core.types.lenses import lens_types
 from embeddings.strawberry import scalar_map as embedding_scalars
 from entity import design_mutations as entity_design
 from entity import feature_options as entity_feature_options
+from entity import filters as entity_filters
 from entity import mutations as entity_mutations
 from entity import storage_mutations as entity_storage
 from entity import tags as entity_tags
@@ -309,6 +310,10 @@ class Query:
     )
     relations: list[entity_types.Relation] = field(
         description="List relations between entities; archived ones (their source's kind no longer relates that way) are left out"
+    )
+    measured_array_datasets: list[types.ArrayDataset] = field(
+        filters=entity_filters.MeasuredArrayDatasetFilter,
+        description="List array datasets, filtered also by what they are about: `about` takes an entity filter (what underwent which protocol with what applied, where it is stored, ...)",
     )
     storages: list[entity_types.Storage] = field(
         description="List storages: where things are kept (rooms, freezers, racks, boxes)"

@@ -69,4 +69,4 @@ async def test_the_repair_job_rebuilds_the_table_and_changes_nothing_the_second_
     assert await sync_to_async(ancestry.rebuild)() == (2, 1)
     assert await sync_to_async(_rows)() == before
     assert await sync_to_async(ancestry.rebuild)() == (0, 0)
-    await sync_to_async(call_command)("repair_entity_ancestry")
+    await sync_to_async(call_command)("repair_entity_tables")

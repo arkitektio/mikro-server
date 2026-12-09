@@ -20,6 +20,7 @@ from collections.abc import Iterable, Sequence
 from django.db import connection
 from django.db.models import (
     Count,
+    Exists,
     Expression,
     F,
     OuterRef,
@@ -856,12 +857,22 @@ def stored_q(prefix: str, value: bool) -> Q:
     return q if value else ~q
 
 
-def stored_in_q(prefix: str, storage: models.Storage, deep: bool) -> Q:
+def stored_in_q(
+    prefix: str, storage: models.Storage, deep: bool, inherited: bool = False
+) -> Q:
+    """Entities in this storage (and, ``deep``, below it) now; ``inherited``, by the nearest placed of each and what it is part of."""
     where = Q(storage_id__in=subtree(storage.pk)) if deep else Q(storage_id=storage.pk)
-    return Q(
-        **{
-            f"{prefix}pk__in": models.Placement.objects.filter(
-                where, removed_at__isnull=True
-            ).values("entity_id")
-        }
+    here = models.Placement.objects.filter(where, removed_at__isnull=True)
+    if not inherited:
+        return Q(**{f"{prefix}pk__in": here.values("entity_id")})
+    placed = models.Placement.objects.filter(removed_at__isnull=True)
+    # A nearer placed ancestor (or itself) wins: the slide in the basement, not the mouse it came from.
+    nearer = models.EntityAncestry.objects.filter(
+        descendant_id=OuterRef("descendant_id"),
+        depth__lt=OuterRef("depth"),
+        ancestor_id__in=placed.values("entity_id"),
     )
+    located = models.EntityAncestry.objects.filter(
+        ancestor_id__in=here.values("entity_id")
+    ).exclude(Exists(nearer))
+    return Q(**{f"{prefix}pk__in": located.values("descendant_id")})
