@@ -203,6 +203,10 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
     def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}kind_id": value})
 
+    @kante.filter_field(description="Only entities of one of these kinds (their ids); empty, any")
+    def kinds(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
+        return Q(**{f"{prefix}kind_id__in": value}) if value else Q()
+
     @kante.filter_field(description="Only entities of this kind (its key)")
     def kind_key(self, info: Info, value: str, prefix: str) -> Q:
         return Q(**{f"{prefix}kind__key": value})
