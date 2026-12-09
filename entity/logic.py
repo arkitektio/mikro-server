@@ -519,19 +519,82 @@ def checked_values(
 MAX_DOCUMENT_BYTES = 512 * 1024
 
 
+#: A picture in a document: ``{type: "img", media: <MediaStore id>, caption?, width?}``.
+IMAGE = "img"
+
+
 def document_text(document: object) -> str:
-    """A rich-text document's text: one line per block."""
+    """A rich-text document's text: one line per block, blocks inside blocks (columns) included, a picture by its caption."""
 
     def text(node: object) -> str:
         if not isinstance(node, dict):
             return ""
         if isinstance(node.get("text"), str):
             return node["text"]
-        return "".join(text(child) for child in node.get("children") or [])
+        if node.get("type") == IMAGE:
+            caption = node.get("caption")
+            return caption if isinstance(caption, str) else ""
+        children = [c for c in node.get("children") or [] if isinstance(c, dict)]
+        if any(isinstance(c.get("text"), str) for c in children):
+            return "".join(text(child) for child in children)  # a block of text and inlines
+        return "\n".join(t for t in (text(child) for child in children) if t)
 
     if not isinstance(document, list):
         return ""
-    return "\n".join(text(block) for block in document).strip()
+    return "\n".join(t for t in (text(block) for block in document) if t).strip()
+
+
+def _nodes(nodes: object) -> Iterable[dict]:
+    """Every element of a document, nested ones included."""
+    for node in nodes if isinstance(nodes, list) else []:
+        if isinstance(node, dict):
+            yield node
+            yield from _nodes(node.get("children"))
+
+
+def document_media(document: object) -> list[str]:
+    """The media stores a document's pictures show, in order, each once."""
+    ids = (n.get("media") for n in _nodes(document) if n.get("type") == IMAGE)
+    return list(dict.fromkeys(str(i) for i in ids if i))
+
+
+def check_media(info: Info, document: object) -> list[Any]:
+    """The stores a document's pictures show: each this organization's, an uploaded picture, not deleted data."""
+    for node in _nodes(document):
+        if node.get("type") == IMAGE and not node.get("media"):
+            if node.get("url"):
+                raise ValueError(
+                    "A picture in the steps links to somewhere else: upload the picture instead, so it stays with the protocol"
+                )
+            raise ValueError(
+                "A picture in the steps has not finished uploading: wait for it, then save"
+            )
+    ids = document_media(document)
+    if not ids:
+        return []
+    stores = {
+        str(s.pk): s
+        for s in for_org(core_models.MediaStore, info).filter(pk__in=ids)
+    }
+    for id_ in ids:
+        store = stores.get(id_)
+        if store is None or not store.populated or store.orphaned_at is not None:
+            raise ValueError(
+                f"A picture in the steps ({id_}) is not an upload of this organization's that finished"
+            )
+        if not (store.content_type or "").startswith("image/"):
+            raise ValueError(
+                f"'{store.original_file_name or id_}' in the steps is not a picture ({store.content_type})"
+            )
+    return [stores[i] for i in ids]
+
+
+def link_media(protocol: models.Protocol, stores: Sequence[Any]) -> None:
+    """Keep the pictures a save showed with the protocol. Never unlinked by an edit: older versions still show them."""
+    models.ProtocolMedia.objects.bulk_create(
+        [models.ProtocolMedia(protocol=protocol, store=s) for s in stores],
+        ignore_conflicts=True,
+    )
 
 
 def described(
@@ -632,6 +695,7 @@ def update_protocol(
     if action is not None:
         protocol.action = action or None
     _check_declarations(info, protocol.roles, protocol.parameters)
+    media = check_media(info, protocol.document)
     if change is not None and len(change) > 100:
         raise ValueError("Say what changed in at most 100 characters")
     if change is None and before == [
@@ -639,7 +703,9 @@ def update_protocol(
     ]:
         return protocol  # nothing changed: no new version
     protocol._change_reason = change  # pyright: ignore[reportAttributeAccessIssue]
-    protocol.save()
+    with transaction.atomic():
+        protocol.save()
+        link_media(protocol, media)
     return protocol
 
 
@@ -655,17 +721,21 @@ def create_protocol(
 ) -> models.Protocol:
     description, document = described(description, document)
     _check_declarations(info, roles, parameters)
+    media = check_media(info, document)
     ctx = CreationContext.from_info(info)
-    return models.Protocol.objects.create(
-        organization=ctx.organization,
-        name=name,
-        description=description,
-        document=document,
-        roles=roles,
-        parameters=parameters,
-        action=action,
-        creator=ctx.user,
-    )
+    with transaction.atomic():
+        protocol = models.Protocol.objects.create(
+            organization=ctx.organization,
+            name=name,
+            description=description,
+            document=document,
+            roles=roles,
+            parameters=parameters,
+            action=action,
+            creator=ctx.user,
+        )
+        link_media(protocol, media)
+    return protocol
 
 
 @dataclasses.dataclass(frozen=True)

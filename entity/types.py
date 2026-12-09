@@ -11,7 +11,8 @@ from strawberry.scalars import JSON
 
 from core import types as core_types
 from core.logic.descriptor_filter import DescriptorOperator
-from core.scoping import get_for_org
+from core import models as core_models
+from core.scoping import for_org, get_for_org
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Client, Task, User
 from core.types.lineage import MeasuredNode
@@ -28,6 +29,7 @@ from entity import (
     order,
     readouts,
 )
+from arkitekt_datalayer.types import MediaStore
 from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
 
@@ -663,6 +665,19 @@ class ProtocolVersion:
     roles: list[ProtocolRole]
     parameters: list[Parameter]
 
+    @strawberry.field(
+        description="The pictures its document shows (`media` of its `img` nodes), in order"
+    )
+    async def media(self, info: Info) -> list[MediaStore]:
+        ids = logic.document_media(self.document)
+        if not ids:
+            return []
+        found = {
+            str(s.pk): s
+            async for s in for_org(core_models.MediaStore, info).filter(pk__in=ids)
+        }
+        return [cast(MediaStore, found[i]) for i in ids if i in found]
+
     @classmethod
     def of(cls, row: object, number: int) -> "ProtocolVersion":
         r: object = row
@@ -724,6 +739,13 @@ class Protocol(OrgScoped):
     @kante.django_field(description="The parameters each event carries")
     def parameters(self, info: Info) -> list[Parameter]:
         return _parameters(self.parameters)
+
+    @kante.django_field(
+        description="Every picture any of its versions showed: kept while the protocol is"
+    )
+    def media(self, info: Info) -> list[MediaStore]:
+        links = cast(models.Protocol, self).media_links.select_related("store")  # pyright: ignore[reportAttributeAccessIssue]
+        return [cast(MediaStore, link.store) for link in links.order_by("created_at", "id")]
 
     events: list["ProtocolEvent"] = kante.django_field(
         description="Its events, every version followed"

@@ -3,6 +3,7 @@ from typing import cast
 
 import kante
 import strawberry
+from arkitekt_datalayer import storage
 from django.db import transaction
 from django.db.models import ProtectedError
 from kante.types import Info
@@ -806,7 +807,11 @@ def delete_protocol(info: Info, input: DeleteProtocolInput) -> strawberry.ID:
     protocol = get_for_org(models.Protocol, info, pk=input.id)
     assert_app_may_delete(info, protocol)
     try:
-        protocol.delete()
+        with transaction.atomic():
+            # Its pictures become candidates for the datalayer's purge, which re-checks referrers.
+            pictures = storage.stores_orphaned_by(protocol)
+            protocol.delete()
+            storage.flag_orphaned(pictures)
     except ProtectedError as error:
         raise ValueError(
             f"Events or newer versions still cite '{protocol.name}'"

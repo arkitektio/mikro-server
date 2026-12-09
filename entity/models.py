@@ -660,6 +660,30 @@ class Protocol(Described, Made):
         return self.name
 
 
+class ProtocolMedia(models.Model):
+    """A picture a protocol's document showed in some version: kept while the protocol is.
+
+    Added the first time a save shows the store and never removed by a later edit, so every
+    version (and every event pinned to one) still shows its pictures. It is also what tells the
+    datalayer the store is in use: an id inside the document's JSON is invisible to it.
+    """
+
+    protocol = models.ForeignKey(
+        Protocol, on_delete=models.CASCADE, related_name="media_links"
+    )
+    store = models.ForeignKey(
+        "datalayer.MediaStore", on_delete=models.PROTECT, related_name="protocol_links"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["protocol", "store"], name="one_link_per_protocol_picture"
+            )
+        ]
+
+
 class ProtocolEvent(Described, Made):
     """One time a protocol was done. Immutable: corrected or retracted by a superseding event."""
 

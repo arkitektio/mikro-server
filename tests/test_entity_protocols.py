@@ -696,3 +696,162 @@ async def test_the_migration_names_stored_kinds_by_id(
         ["Mouse"],
         ["Mouse"],
     )
+
+
+async def _picture(ctx: HttpContext, key: str, **kwargs: object) -> str:
+    """A finished image upload of `ctx`'s organization, as `finishMediaUpload` leaves it."""
+    from arkitekt_datalayer.models import MediaStore
+
+    fields: dict = {
+        "path": f"s3://media/{key}",
+        "key": key,
+        "bucket": "media",
+        "content_type": "image/png",
+        "populated": True,
+        **kwargs,
+    }
+    store = await MediaStore.objects.acreate(
+        organization=ctx.request.organization, **fields
+    )
+    return str(store.pk)
+
+
+def _steps(*blocks: dict) -> list[dict]:
+    return list(blocks)
+
+
+def _p(text: str) -> dict:
+    return {"type": "p", "children": [{"text": text}]}
+
+
+def _img(media: str | None, caption: str = "", **extra: object) -> dict:
+    node: dict = {"type": "img", "caption": caption, "children": [{"text": ""}], **extra}
+    if media is not None:
+        node["media"] = media
+    return node
+
+
+UPDATE = "mutation U($input: UpdateProtocolInput!) { updateProtocol(input: $input) { id } }"
+
+
+async def test_a_picture_stays_with_every_version_that_showed_it(
+    authenticated_context: HttpContext,
+) -> None:
+    from entity import models as entity_models
+
+    ctx = authenticated_context
+    gel = await _picture(ctx, "gel.png")
+    setup = await _picture(ctx, "setup.png")
+    made = await run(
+        ctx,
+        PROTOCOL,
+        {
+            "input": {
+                "name": "Western blot",
+                "roles": [],
+                "parameters": [],
+                "document": _steps(_p("Load the gel"), _img(gel, "Lanes 1–10")),
+            }
+        },
+    )
+    protocol = made["createProtocol"]["id"]
+    await run(
+        ctx,
+        UPDATE,
+        {
+            "input": {
+                "id": protocol,
+                "document": _steps(_p("Load the gel"), _img(setup, "The tank")),
+            }
+        },
+    )
+
+    seen = (
+        await run(
+            ctx,
+            """query Q($p: ID!) {
+              protocol(id: $p) { description media { id } versions { number media { id key } } }
+            }""",
+            {"p": protocol},
+        )
+    )["protocol"]
+    assert seen["description"] == "Load the gel\nThe tank"
+    assert [m["id"] for m in seen["media"]] == [gel, setup]
+    assert seen["versions"] == [
+        {"number": 2, "media": [{"id": setup, "key": "setup.png"}]},
+        {"number": 1, "media": [{"id": gel, "key": "gel.png"}]},
+    ]
+    assert await entity_models.ProtocolMedia.objects.filter(protocol_id=protocol).acount() == 2
+
+
+async def test_a_picture_must_be_a_finished_upload_of_the_organization(
+    authenticated_context: HttpContext, other_org_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+
+    async def refusal(*blocks: dict) -> str:
+        return await errors(
+            ctx,
+            PROTOCOL,
+            {"input": {"name": "Blot", "roles": [], "parameters": [], "document": list(blocks)}},
+        )
+
+    theirs = await _picture(other_org_context, "theirs.png")
+    unfinished = await _picture(ctx, "half.png", populated=False)
+    pdf = await _picture(ctx, "sheet.pdf", content_type="application/pdf")
+
+    assert "not an upload of this organization's" in await refusal(_img(theirs))
+    assert "not an upload of this organization's" in await refusal(_img(unfinished))
+    assert "is not a picture" in await refusal(_img(pdf))
+    assert "not finished uploading" in await refusal(_img(None))
+    assert "links to somewhere else" in await refusal(_img(None, url="data:image/png;base64,AAAA"))
+
+
+async def test_the_description_reads_blocks_inside_columns_line_by_line(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    columns = {
+        "type": "column_group",
+        "children": [
+            {"type": "column", "children": [_p("Left")]},
+            {"type": "column", "children": [_p("Right"), _p("")]},
+        ],
+    }
+    link = {
+        "type": "p",
+        "children": [
+            {"text": "See "},
+            {"type": "a", "url": "https://x", "children": [{"text": "here"}]},
+            {"text": "."},
+        ],
+    }
+    made = await run(
+        ctx,
+        """mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { description } }""",
+        {"input": {"name": "Cols", "roles": [], "parameters": [], "document": [columns, link]}},
+    )
+    assert made["createProtocol"]["description"] == "Left\nRight\nSee here."
+
+
+async def test_deleting_a_protocol_lets_its_pictures_go(
+    authenticated_context: HttpContext,
+) -> None:
+    from arkitekt_datalayer.models import MediaStore
+
+    ctx = authenticated_context
+    gel = await _picture(ctx, "gone.png")
+    protocol = (
+        await run(
+            ctx,
+            PROTOCOL,
+            {"input": {"name": "Gone", "roles": [], "parameters": [], "document": [_img(gel)]}},
+        )
+    )["createProtocol"]["id"]
+    await run(
+        ctx,
+        "mutation D($input: DeleteProtocolInput!) { deleteProtocol(input: $input) }",
+        {"input": {"id": protocol}},
+    )
+    store = await MediaStore.objects.aget(pk=gel)
+    assert store.orphaned_at is not None
