@@ -18,6 +18,9 @@ from entity.logic import (
     admits,
     current_events,
     descendant_ids,
+    kind_keys,
+    kinds_by_id,
+    org_kinds,
     roles_of,
 )
 
@@ -69,10 +72,7 @@ def check_rule(info: Info, rule: dict, what: str) -> None:
         )
     with_ = rule.get("with") or {}
     if with_.get("kind"):
-        if not models.EntityKind.objects.filter(
-            organization=protocol.organization, key=with_["kind"]
-        ).exists():
-            raise ValueError(f"{what}: there is no kind `{with_['kind']}`")
+        with_["kind"] = str(org_kinds(info, [with_["kind"]], what)[0].pk)
     if with_.get("entity"):
         get_for_org(models.Entity, info, pk=with_["entity"])
 
@@ -160,7 +160,7 @@ def matching(organization: int, rule: dict) -> set[int]:
         # Another participant of the same event: a lot, or any reagent of a kind.
         other = Q(entity_id=with_["entity"]) if with_.get("entity") else Q()
         if with_.get("kind"):
-            other &= Q(entity__kind__key=with_["kind"])
+            other &= Q(entity__kind_id=with_["kind"])
         partners = models.Participant.objects.filter(other, event__in=events)
         participations = participations.filter(
             event__in=partners.values("event")
@@ -177,17 +177,7 @@ def matching(organization: int, rule: dict) -> set[int]:
 # --- layout ---------------------------------------------------------------------------------
 
 
-def _kind(info: Info, key: str) -> models.EntityKind:
-    """An existing kind: a design names kinds, it never makes one."""
-    kind = models.EntityKind.objects.filter(
-        organization_id=info.context.request.organization.id, key=key
-    ).first()
-    if kind is None:
-        raise ValueError(f"There is no kind `{key}`")
-    return kind
-
-
-def _overlap(info: Info, a: dict, b: dict) -> bool:
+def _overlap(a: dict, b: dict) -> bool:
     """Whether some entity could fill both slots."""
     if not (a.get("kinds") or a.get("categories")) or not (
         b.get("kinds") or b.get("categories")
@@ -197,11 +187,12 @@ def _overlap(info: Info, a: dict, b: dict) -> bool:
         return True
     if set(a.get("categories") or []) & set(b.get("categories") or []):
         return True
+    known = kinds_by_id([*(a.get("kinds") or []), *(b.get("kinds") or [])])
     for kinds, categories in (
         (a.get("kinds") or [], b.get("categories") or []),
         (b.get("kinds") or [], a.get("categories") or []),
     ):
-        if any(_kind(info, key).category in categories for key in kinds):
+        if any(i in known and known[i].category in categories for i in kinds):
             return True
     return False
 
@@ -216,8 +207,12 @@ def check_layout(info: Info, layout: list[dict]) -> None:
             raise ValueError(
                 f"A slot key is a word (letters, digits, _): not `{slot['key']}`"
             )
-        for key in slot.get("kinds") or []:
-            _kind(info, key)
+        slot["kinds"] = [
+            str(kind.pk)
+            for kind in org_kinds(
+                info, slot.get("kinds") or [], f"Slot `{slot['key']}`"
+            )
+        ]
         if slot.get("max") is not None and slot["max"] < (slot.get("min") or 0):
             raise ValueError(
                 f"Slot `{slot['key']}` holds at most {slot['max']} but at least {slot['min']}"
@@ -226,7 +221,7 @@ def check_layout(info: Info, layout: list[dict]) -> None:
             check_rule(info, slot["include"], f"Slot `{slot['key']}`")
     for i, a in enumerate(layout):
         for b in layout[i + 1 :]:
-            if _overlap(info, a, b):
+            if _overlap(a, b):
                 raise ValueError(
                     f"Slots `{a['key']}` and `{b['key']}` could take the same entity; give each its own kinds"
                 )
@@ -243,7 +238,7 @@ def takes(layout: list[dict]) -> str:
         + (
             " or ".join(
                 [
-                    *(slot.get("kinds") or []),
+                    *kind_keys(slot.get("kinds") or []),
                     *(c.lower() for c in slot.get("categories") or []),
                 ]
             )
@@ -336,7 +331,8 @@ def check_blind_attributes(info: Info, specs: list[dict]) -> None:
     """Each kind once, and only attributes it declares."""
     seen: set[str] = set()
     for spec in specs:
-        kind = _kind(info, spec["kind"])
+        kind = org_kinds(info, [spec["kind"]], "Blinded attributes")[0]
+        spec["kind"] = str(kind.pk)
         if kind.key in seen:
             raise ValueError(f"The kind {kind.key} is blinded once")
         seen.add(kind.key)

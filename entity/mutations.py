@@ -742,8 +742,9 @@ class RoleInput:
         default=None,
         description="Omitted: APPLIED when everything it admits is a reagent (its categories and its kinds'), ACTED_ON otherwise",
     )
-    kinds: list[str] | None = strawberry.field(
-        default=None, description="Kind keys it admits; with `categories` empty, any"
+    kinds: list[strawberry.ID] | None = strawberry.field(
+        default=None,
+        description="The kinds (their ids) it admits; with `categories` empty, any",
     )
     categories: list[enums.KindCategory] | None = strawberry.field(
         default=None,
@@ -814,13 +815,19 @@ def delete_protocol(info: Info, input: DeleteProtocolInput) -> strawberry.ID:
 
 
 @strawberry.input(
-    description="An entity in a role: an existing one (`entity`), or for an OUT role a new one (`kindKey`, `name`)"
+    description="An entity in a role: an existing one (`entity`), or for an OUT role a new one (`kind` or `kindKey`, `name`)"
 )
 class ParticipantInput:
     role: str
     entity: strawberry.ID | None = None
     parameters: strawberry.scalars.JSON | None = None
-    kind_key: str | None = None
+    kind: strawberry.ID | None = strawberry.field(
+        default=None, description="(OUT) a new entity's kind (its id)"
+    )
+    kind_key: str | None = strawberry.field(
+        default=None,
+        description="(OUT) a new entity's kind by key, made on first ask: for apps; else `kind`",
+    )
     name: str | None = None
     part_of: strawberry.ID | None = None
     reference: str | None = None
@@ -855,6 +862,7 @@ def record_protocol_event(
                 entity=p.entity,
                 parameters=cast(dict[str, object], p.parameters or {}),
                 kind=p.kind_key,
+                kind_id=str(p.kind) if p.kind is not None else None,
                 name=p.name,
                 part_of=p.part_of,
                 reference=p.reference,

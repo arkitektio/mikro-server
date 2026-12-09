@@ -279,6 +279,37 @@ def resolve_kind(
     return ensure_kind(info, key)  # type: ignore[arg-type]
 
 
+def org_kinds(info: Info, ids: Iterable[object], what: str) -> list[models.EntityKind]:
+    """The organization's kinds by id, each once, in order: a reference names a kind, it never makes one."""
+    wanted = list(dict.fromkeys(str(i) for i in ids))
+    found = {
+        str(kind.pk): kind
+        for kind in models.EntityKind.objects.filter(
+            organization_id=info.context.request.organization.id,
+            pk__in=[i for i in wanted if i.isdigit()],
+        )
+    }
+    missing = [i for i in wanted if i not in found]
+    if missing:
+        raise ValueError(f"{what}: there is no kind {', '.join(missing)}")
+    return [found[i] for i in wanted]
+
+
+def kinds_by_id(ids: Iterable[object]) -> dict[str, models.EntityKind]:
+    """Stored kind ids to their kinds, in one query; a deleted one is left out."""
+    wanted = {str(i) for i in ids if str(i).isdigit()}
+    if not wanted:
+        return {}
+    return {str(k.pk): k for k in models.EntityKind.objects.filter(pk__in=wanted)}
+
+
+def kind_keys(ids: Iterable[object]) -> list[str]:
+    """Stored kind ids as their keys, for a sentence; a deleted one reads as its id."""
+    ids = [str(i) for i in ids]
+    known = kinds_by_id(ids)
+    return [known[i].key if i in known else f"kind {i}" for i in ids]
+
+
 def create_entity(
     info: Info,
     *,
@@ -546,7 +577,8 @@ def _check_declarations(info: Info, roles: list[dict], parameters: list[dict]) -
     check_fields(parameters, "parameter")
     for role in roles:
         check_fields(role.get("parameters") or [], f"role `{role['key']}` parameter")
-        kinds = [ensure_kind(info, key) for key in role.get("kinds") or []]
+        kinds = org_kinds(info, role.get("kinds") or [], f"Role `{role['key']}`")
+        role["kinds"] = [str(kind.pk) for kind in kinds]
         if not role.get("direction"):
             role["direction"] = inferred_direction(
                 role, [kind.category for kind in kinds]
@@ -641,8 +673,9 @@ class ParticipantSpec:
     role: str
     entity: str | None = None
     parameters: dict = dataclasses.field(default_factory=dict)
-    #: (OUT) a new entity: its kind key, name, and optionally what it is part of.
+    #: (OUT) a new entity: its kind (`kind_id`, or a key made on first ask), name, and optionally what it is part of.
     kind: str | None = None
+    kind_id: str | None = None
     name: str | None = None
     part_of: str | None = None
     reference: str | None = None
@@ -702,11 +735,14 @@ def record_event(
             raise ValueError(
                 f"Protocol '{proto.name}' has no role `{spec.role}`; it has {sorted(roles)}"
             )
-        if (spec.entity is None) == (spec.kind is None):
+        new = spec.kind is not None or spec.kind_id is not None
+        if (spec.entity is None) != new or (
+            spec.kind is not None and spec.kind_id is not None
+        ):
             raise ValueError(
-                f"A participant names an existing `entity` or a new one's `kind`, exactly one (role `{spec.role}`)"
+                f"A participant names an existing `entity` or a new one's `kind` (or `kindKey`), exactly one (role `{spec.role}`)"
             )
-        if spec.kind is not None and role["direction"] != "OUT":
+        if new and role["direction"] != "OUT":
             raise ValueError(
                 f"Only an OUT role brings out a new entity; `{spec.role}` is {role['direction']}"
             )
@@ -742,24 +778,32 @@ def record_event(
             if spec.entity is not None:
                 entity = get_for_org(models.Entity, info, pk=spec.entity)
             else:
-                # A kind new to a role admitting one category is made of that category.
-                admitted = role.get("categories") or []
-                category = (
-                    admitted[0]
-                    if len(admitted) == 1 and spec.kind not in (role.get("kinds") or [])
-                    else None
-                )
+                if spec.kind_id is not None:
+                    kind = get_for_org(models.EntityKind, info, pk=spec.kind_id)
+                else:
+                    # A kind new to a role admitting one category is made of that category.
+                    admitted = role.get("categories") or []
+                    named = models.EntityKind.objects.filter(
+                        organization=ctx.organization, key=spec.kind
+                    ).first()
+                    category = (
+                        admitted[0]
+                        if len(admitted) == 1
+                        and not (named and str(named.pk) in (role.get("kinds") or []))
+                        else None
+                    )
+                    kind = ensure_kind(info, spec.kind, category=category)  # type: ignore[arg-type]
                 entity = create_entity(
                     info,
-                    kind=ensure_kind(info, spec.kind, category=category),  # type: ignore[arg-type]
-                    name=spec.name or f"{spec.kind} of {proto.name}",
+                    kind=kind,
+                    name=spec.name or f"{kind.key} of {proto.name}",
                     part_of=spec.part_of,
                     reference=spec.reference,
                 )
             if not admits(role, entity.kind):
                 takes = " or ".join(
                     [
-                        *(role.get("kinds") or []),
+                        *kind_keys(role.get("kinds") or []),
                         *(c.lower() for c in role.get("categories") or []),
                     ]
                 )
@@ -828,7 +872,11 @@ def applied_roles_by_event(events: Iterable[int]) -> dict[int, frozenset[str]]:
 def admits(role: dict, kind: models.EntityKind) -> bool:
     """Whether an entity of ``kind`` can fill ``role``: a role naming no kinds and no categories takes anything."""
     kinds, categories = role.get("kinds") or [], role.get("categories") or []
-    return not (kinds or categories) or kind.key in kinds or kind.category in categories
+    return (
+        not (kinds or categories)
+        or str(kind.pk) in kinds
+        or kind.category in categories
+    )
 
 
 def playable_protocol_ids(info: Info, entity: str) -> list[int]:

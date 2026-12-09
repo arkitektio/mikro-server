@@ -162,12 +162,12 @@ def slot_kinds(project: models.Project, slot: str | None) -> list[models.EntityK
             f"The project has no slot `{slot}`; it has {sorted(s['key'] for s in layout) or 'none'}"
         )
     spec = next((s for s in layout if s["key"] == slot), layout[0] if layout else None)
-    keys = (spec or {}).get("kinds") or []
+    ids = (spec or {}).get("kinds") or []
     found = models.EntityKind.objects.filter(
         organization_id=project.organization_id,  # pyright: ignore[reportAttributeAccessIssue]
-        key__in=keys,
+        pk__in=ids,
     )
-    if keys:
+    if ids:
         return list(found)
     rows = design.subjects(project, slot)
     return list(models.EntityKind.objects.filter(entities__pk__in=rows).distinct())

@@ -128,7 +128,7 @@ def _compute(info: Info) -> View:
             keys = frozenset(spec["attributes"])
             attribute_keys.update(keys)
             of_kind = models.Entity.objects.filter(
-                pk__in=list(subjects), kind__key=spec["kind"]
+                pk__in=list(subjects), kind_id=spec["kind"]
             ).values_list("pk", flat=True)
             for pk in of_kind:
                 attributes[pk] = attributes.get(pk, frozenset()) | keys

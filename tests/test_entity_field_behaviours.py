@@ -164,12 +164,12 @@ async def test_the_implicit_role_applies_any_kind(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    await kind(ctx, "Mouse")
+    mouse_kind = await kind(ctx, "Mouse")
     await kind(ctx, "HEK293", category="SUBJECT")
     await kind(ctx, "Ketamine", category="REAGENT")
     transplant = {
         "name": "Transplant",
-        "roles": [{"key": "host", "kinds": ["Mouse"], "min": 1}],
+        "roles": [{"key": "host", "kinds": [mouse_kind], "min": 1}],
     }
     proto = (await run(ctx, PROTOCOL, {"input": transplant}))["createProtocol"]["id"]
 
@@ -210,12 +210,12 @@ async def test_the_migration_renames_only_the_implicit_role(
     from entity import models
 
     ctx = authenticated_context
-    await kind(ctx, "Mouse")
+    mouse_kind = await kind(ctx, "Mouse")
     mouse = (await run(ctx, ENTITY, {"input": {"kindKey": "Mouse", "name": "M1"}}))[
         "createEntity"
     ]["id"]
-    bare = {"name": "Injection", "roles": [{"key": "subject", "kinds": ["Mouse"]}]}
-    own = {"name": "Staining", "roles": [{"key": "reagent", "kinds": ["Mouse"]}]}
+    bare = {"name": "Injection", "roles": [{"key": "subject", "kinds": [mouse_kind]}]}
+    own = {"name": "Staining", "roles": [{"key": "reagent", "kinds": [mouse_kind]}]}
     bare_id = (await run(ctx, PROTOCOL, {"input": bare}))["createProtocol"]["id"]
     own_id = (await run(ctx, PROTOCOL, {"input": own}))["createProtocol"]["id"]
 

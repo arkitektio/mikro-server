@@ -17,6 +17,12 @@ async def run(ctx: HttpContext, query: str, variables: dict) -> dict:
     return result.data
 
 
+async def kind_id(ctx: HttpContext, key: str) -> str:
+    """A kind's id: a protocol or a design names kinds by id."""
+    query = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id } }"
+    return (await run(ctx, query, {"input": {"key": key}}))["ensureEntityKind"]["id"]
+
+
 ENTITY = "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id } }"
 PROTOCOL = (
     "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id } }"
@@ -55,7 +61,12 @@ async def test_a_protocol_is_inherited_down_part_of_until_it_is_retracted(
                 "input": {
                     "name": "Injection",
                     "roles": [
-                        {"key": "subject", "kinds": ["Animal"], "min": 1, "max": 1}
+                        {
+                            "key": "subject",
+                            "kinds": [await kind_id(ctx, "Animal")],
+                            "min": 1,
+                            "max": 1,
+                        }
                     ],
                 }
             },
@@ -256,7 +267,7 @@ async def test_an_event_reads_the_protocol_version_it_followed(
         "createEntity"
     ]["id"]
     roles = [
-        {"key": "subject", "kinds": ["Animal"], "min": 1, "max": 1},
+        {"key": "subject", "kinds": [await kind_id(ctx, "Animal")], "min": 1, "max": 1},
         {"key": "virus", "categories": ["REAGENT"], "min": 1, "max": 1},
     ]
     inject = (
@@ -367,7 +378,7 @@ async def test_attributes_and_role_parameters_follow_their_declarations(
         "roles": [
             {
                 "key": "subject",
-                "kinds": ["Mouse"],
+                "kinds": [await kind_id(ctx, "Mouse")],
                 "parameters": [{"key": "dose", "type": "FLOAT", "unit": "mg/kg"}],
             }
         ],
@@ -404,7 +415,9 @@ async def test_a_blinded_attribute_is_left_out(
     design = {
         "name": "Study",
         "entities": [mouse_id],
-        "blindAttributes": [{"kind": "Mouse", "attributes": ["genotype"]}],
+        "blindAttributes": [
+            {"kind": await kind_id(owner, "Mouse"), "attributes": ["genotype"]}
+        ],
         "blind": ["2"],
     }
     await run(
@@ -433,8 +446,8 @@ async def _injection(ctx: HttpContext) -> tuple[str, str, str]:
     protocol = {
         "name": "Injection",
         "roles": [
-            {"key": "subject", "kinds": ["Mouse"], "min": 1},
-            {"key": "virus", "kinds": ["AAV"]},
+            {"key": "subject", "kinds": [await kind_id(ctx, "Mouse")], "min": 1},
+            {"key": "virus", "kinds": [await kind_id(ctx, "AAV")]},
             {"key": "slices", "direction": "OUT", "categories": ["SPECIMEN"]},
         ],
     }
@@ -462,7 +475,11 @@ async def test_a_role_without_a_direction_is_applied_when_it_admits_only_reagent
     update = """
     mutation U($input: UpdateProtocolInput!) { updateProtocol(input: $input) { id } }
     """
-    turned = {"key": "subject", "kinds": ["Mouse"], "direction": "APPLIED"}
+    turned = {
+        "key": "subject",
+        "kinds": [await kind_id(ctx, "Mouse")],
+        "direction": "APPLIED",
+    }
     await run(ctx, update, {"input": {"id": proto, "roles": [turned]}})
     roles = (await run(ctx, ROLES, {"id": proto}))["protocol"]["roles"]
     assert roles[0] == {"key": "subject", "direction": "APPLIED", "implicit": False}
@@ -533,3 +550,149 @@ async def test_the_migration_splits_in_by_what_a_role_admits() -> None:
     for role, direction in cases:
         assert split({**role, "direction": "IN"}, kinds)["direction"] == direction
     assert split({"key": "out", "direction": "OUT"}, kinds)["direction"] == "OUT"
+
+
+async def test_kinds_are_named_by_id_and_read_back_as_kinds(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    mouse, aav = await kind_id(ctx, "Mouse"), await kind_id(ctx, "AAV")
+    assert "there is no kind 999999" in await errors(
+        ctx,
+        PROTOCOL,
+        {"input": {"name": "X", "roles": [{"key": "subject", "kinds": ["999999"]}]}},
+    )
+    protocol = {
+        "name": "Injection",
+        "roles": [
+            {"key": "subject", "kinds": [mouse], "min": 1},
+            {"key": "virus", "kinds": [aav]},
+            {"key": "pup", "direction": "OUT", "kinds": [mouse]},
+        ],
+    }
+    proto = (await run(ctx, PROTOCOL, {"input": protocol}))["createProtocol"]["id"]
+    read = "query R($id: ID!) { protocol(id: $id) { roles { key kinds { key } } } }"
+    roles = (await run(ctx, read, {"id": proto}))["protocol"]["roles"]
+    assert [(r["key"], [k["key"] for k in r["kinds"]]) for r in roles] == [
+        ("subject", ["Mouse"]),
+        ("virus", ["AAV"]),
+        ("pup", ["Mouse"]),
+        ("applied", []),
+    ]
+
+    # A new OUT participant is named by its kind's id; a kind the role does not admit is refused.
+    dam = (await run(ctx, ENTITY, {"input": {"kind": mouse, "name": "Dam"}}))[
+        "createEntity"
+    ]["id"]
+    event = {
+        "protocol": proto,
+        "start": "2026-12-01T09:00:00Z",
+        "participants": [
+            {"role": "subject", "entity": dam},
+            {"role": "pup", "kind": mouse, "name": "Pup 1"},
+        ],
+    }
+    await run(ctx, EVENT, {"input": event})
+    event["participants"][1] = {"role": "pup", "kind": aav, "name": "Odd"}
+    assert "takes Mouse, not the AAV" in await errors(ctx, EVENT, {"input": event})
+
+    design = {
+        "name": "Study",
+        "layout": [
+            {
+                "key": "mice",
+                "kinds": [mouse],
+                "include": {"protocol": proto, "role": "subject", "withKind": aav},
+            }
+        ],
+    }
+    query = """
+    mutation D($input: DesignProjectInput!) {
+      designProject(input: $input) {
+        layout { key kinds { key } include { withKind { key } } members { name } }
+      }
+    }
+    """
+    await run(
+        ctx,
+        EVENT,
+        {
+            "input": {
+                **event,
+                "participants": [
+                    {"role": "subject", "entity": dam},
+                    {
+                        "role": "virus",
+                        "entity": (
+                            await run(
+                                ctx, ENTITY, {"input": {"kind": aav, "name": "Lot"}}
+                            )
+                        )["createEntity"]["id"],
+                    },
+                ],
+            }
+        },
+    )
+    layout = (await run(ctx, query, {"input": design}))["designProject"]["layout"]
+    assert layout == [
+        {
+            "key": "mice",
+            "kinds": [{"key": "Mouse"}],
+            "include": {"withKind": {"key": "AAV"}},
+            "members": [{"name": "Dam"}],
+        }
+    ]
+
+
+async def test_the_migration_names_stored_kinds_by_id(
+    authenticated_context: HttpContext,
+) -> None:
+    import importlib
+
+    from asgiref.sync import sync_to_async
+    from django.apps import apps
+
+    from entity import models
+
+    ctx = authenticated_context
+    mouse = await kind_id(ctx, "Mouse")
+    migration = importlib.import_module("entity.migrations.0020_kind_refs_by_id")
+
+    def stored_by_key() -> tuple[int, int]:
+        """A protocol and a project as stored before: kinds by key."""
+        org = ctx.request.organization
+        protocol = models.Protocol.objects.create(
+            organization=org,
+            name="Old",
+            roles=[{"key": "subject", "direction": "ACTED_ON", "kinds": ["Mouse"]}],
+        )
+        rule = {"protocol": str(protocol.pk), "with": {"kind": "Mouse"}}
+        project = models.Project.objects.create(
+            organization=org,
+            name="Old",
+            layout=[{"key": "mice", "kinds": ["Mouse"], "include": rule}],
+            groups=[{"key": "a", "rule": rule}],
+            blind_attributes=[{"kind": "Mouse", "attributes": ["genotype"]}],
+        )
+        return protocol.pk, project.pk
+
+    protocol, project = await sync_to_async(stored_by_key)()
+    await sync_to_async(migration.to_ids)(apps, None)
+
+    def stored() -> tuple[list, list, list, list]:
+        p = models.Project.objects.get(pk=project)
+        return (
+            models.Protocol.objects.get(pk=protocol).roles[0]["kinds"],
+            p.layout[0]["kinds"] + [p.layout[0]["include"]["with"]["kind"]],
+            [p.groups[0]["rule"]["with"]["kind"]],
+            [p.blind_attributes[0]["kind"]],
+        )
+
+    assert await sync_to_async(stored)() == ([mouse], [mouse, mouse], [mouse], [mouse])
+    await sync_to_async(migration.to_keys)(apps, None)
+    assert await sync_to_async(stored)() == (
+        ["Mouse"],
+        ["Mouse", "Mouse"],
+        ["Mouse"],
+        ["Mouse"],
+    )

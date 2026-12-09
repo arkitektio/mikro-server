@@ -606,7 +606,9 @@ class EntityFeature:
 class ProtocolRole:
     key: str
     direction: enums.RoleDirection
-    kinds: list[str]
+    kinds: list["EntityKind"] = strawberry.field(
+        description="The kinds it admits; with `categories` empty, any"
+    )
     categories: list[enums.KindCategory]
     min: int
     max: int | None
@@ -621,18 +623,23 @@ class ProtocolRole:
 
 def _roles(specs: list[dict]) -> list[ProtocolRole]:
     """The declared roles, then the implicit `applied` unless one is declared."""
+    roles = logic.roles_of(specs).values()
+    known = logic.kinds_by_id(k for r in roles for k in r.get("kinds") or [])
     return [
         ProtocolRole(
             key=r["key"],
             direction=enums.RoleDirection(r["direction"]),
-            kinds=r.get("kinds") or [],
+            kinds=cast(
+                "list[EntityKind]",
+                [known[k] for k in r.get("kinds") or [] if k in known],
+            ),
             categories=[enums.KindCategory(c) for c in r.get("categories") or []],
             min=r.get("min") or 0,
             max=r.get("max"),
             parameters=_parameters(r.get("parameters") or []),
             implicit=r is logic.IMPLICIT_ROLE,
         )
-        for r in logic.roles_of(specs).values()
+        for r in roles
     ]
 
 
@@ -861,7 +868,7 @@ class EventRule:
     has: list[AttributeCondition] = strawberry.field(
         description="Attributes its entities hold: genotype = KO"
     )
-    with_kind: str | None = strawberry.field(
+    with_kind: "EntityKind | None" = strawberry.field(
         description="Another participant of that event is of this kind (a reagent's)"
     )
     with_entity: strawberry.ID | None = strawberry.field(
@@ -886,7 +893,12 @@ class EventRule:
                 AttributeCondition(attribute=c["attribute"], equals=c["equals"])
                 for c in rule.get("has") or []
             ],
-            with_kind=with_.get("kind"),
+            with_kind=cast(
+                "EntityKind | None",
+                logic.kinds_by_id([with_["kind"]]).get(str(with_["kind"]))
+                if with_.get("kind")
+                else None,
+            ),
             with_entity=strawberry.ID(str(with_["entity"]))
             if with_.get("entity")
             else None,
@@ -901,7 +913,9 @@ class EventRule:
 class ProjectSlot:
     key: str
     label: str | None
-    kinds: list[str]
+    kinds: list["EntityKind"] = strawberry.field(
+        description="The kinds that go in; with `categories` empty, any"
+    )
     categories: list[enums.KindCategory]
     min: int
     max: int | None
@@ -1109,12 +1123,19 @@ class ProjectBlinding:
     unblinded_by: User | None
 
 
-def _slot_type(slot: "design.Slot", entities: dict[int, models.Entity]) -> ProjectSlot:
+def _slot_type(
+    slot: "design.Slot",
+    entities: dict[int, models.Entity],
+    kinds: dict[str, models.EntityKind],
+) -> ProjectSlot:
     spec = slot.spec
     return ProjectSlot(
         key=spec["key"],
         label=spec.get("label"),
-        kinds=spec.get("kinds") or [],
+        kinds=cast(
+            "list[EntityKind]",
+            [kinds[k] for k in spec.get("kinds") or [] if k in kinds],
+        ),
         categories=[enums.KindCategory(c) for c in spec.get("categories") or []],
         min=spec.get("min") or 0,
         max=spec.get("max"),
@@ -1165,7 +1186,10 @@ class Project(OrgScoped):
         found = design.slots(project)
         ids = {pk for slot in found for pk in slot.members}
         entities = {e.pk: e for e in models.Entity.objects.filter(pk__in=ids)}
-        return [_slot_type(slot, entities) for slot in found]
+        kinds = logic.kinds_by_id(
+            k for slot in found for k in slot.spec.get("kinds") or []
+        )
+        return [_slot_type(slot, entities, kinds) for slot in found]
 
     @kante.django_field(
         description="Its experimental groups, decided by recorded events; empty for a user blind to it"
@@ -1244,13 +1268,7 @@ class Project(OrgScoped):
     @kante.django_field(description="The attributes its blinded users are kept from")
     def blind_attributes(self, info: Info) -> list[BlindAttributes]:
         specs = cast(models.Project, self).blind_attributes or []
-        kinds = {
-            k.key: k
-            for k in models.EntityKind.objects.filter(
-                organization=cast(models.Project, self).organization,
-                key__in=[s["kind"] for s in specs],
-            )
-        }
+        kinds = logic.kinds_by_id(s["kind"] for s in specs)
         return [
             BlindAttributes(
                 kind=cast(EntityKind, kinds[s["kind"]]), attributes=s["attributes"]

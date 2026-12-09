@@ -376,3 +376,23 @@ async def test_a_kind_has_default_measures_of_features_it_declares(
             }
         },
     )
+
+
+async def test_a_slot_names_the_kinds_its_readout_reads_by_id(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    _, kind = await neuron(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
+    design = """
+    mutation D($input: DesignProjectInput!) { designProject(input: $input) { id } }
+    """
+    layout = [{"key": "cells", "kinds": [kind], "min": 0}]
+    project = (await run(ctx, design, {"input": {"name": "AIS", "layout": layout}}))[
+        "designProject"
+    ]["id"]
+    # No members yet: what its rows may be is the slot's kinds, read by id.
+    readout = {"project": project, "slot": "cells", "measures": [measure("ais_length")]}
+    assert (await run(ctx, SET, {"input": readout}))["setProjectReadout"][
+        "version"
+    ] == 1

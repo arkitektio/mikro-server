@@ -37,8 +37,9 @@ class EventRuleInput:
     has: list[AttributeConditionInput] | None = strawberry.field(
         default=None, description="Attributes they hold: genotype = KO"
     )
-    with_kind: str | None = strawberry.field(
-        default=None, description="Another participant is of this kind (a reagent's)"
+    with_kind: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="Another participant is of this kind (its id): a reagent's",
     )
     with_entity: strawberry.ID | None = strawberry.field(
         default=None, description="Another participant is this entity (a lot)"
@@ -53,7 +54,10 @@ class EventRuleInput:
 class ProjectSlotInput:
     key: str
     label: str | None = None
-    kinds: list[str] | None = None
+    kinds: list[strawberry.ID] | None = strawberry.field(
+        default=None,
+        description="The kinds (their ids) that go in; with `categories` empty, any",
+    )
     categories: list[enums.KindCategory] | None = None
     min: int = 0
     max: int | None = None
@@ -85,7 +89,7 @@ class BlindToInput:
     description="Attributes of a kind blinded users are kept from, on the members and their parts"
 )
 class BlindAttributesInput:
-    kind: str = strawberry.field(description="The kind's key")
+    kind: strawberry.ID = strawberry.field(description="The kind (its id)")
     attributes: list[str]
 
 
@@ -128,7 +132,7 @@ def _rule(rule: EventRuleInput) -> dict:
     with_ = {
         k: v
         for k, v in (
-            ("kind", rule.with_kind),
+            ("kind", rule.with_kind and str(rule.with_kind)),
             ("entity", rule.with_entity and str(rule.with_entity)),
         )
         if v
@@ -145,7 +149,7 @@ def _slot(slot: ProjectSlotInput) -> dict:
     return {
         "key": slot.key,
         "label": slot.label,
-        "kinds": slot.kinds or [],
+        "kinds": [str(k) for k in slot.kinds or []],
         "categories": [c.value for c in slot.categories or []],
         "min": slot.min,
         "max": slot.max,
@@ -218,7 +222,7 @@ def _design(info: Info, input: DesignProjectInput) -> models.Project:
         design.check_blind_to(info, project.blind_to)
     if input.blind_attributes is not None:
         project.blind_attributes = [
-            {"kind": b.kind, "attributes": list(dict.fromkeys(b.attributes))}
+            {"kind": str(b.kind), "attributes": list(dict.fromkeys(b.attributes))}
             for b in input.blind_attributes
         ]
         design.check_blind_attributes(info, project.blind_attributes)
