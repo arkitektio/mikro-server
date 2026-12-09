@@ -168,16 +168,31 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         return q
 
     @kante.filter_field(
-        description="Only entities expiring on or before this date (their kind EXPIRES): the lots to use up or reorder"
+        description="Only entities expiring on or before this date (their kind EXPIRES, on one day or each its own): the lots to use up or reorder"
     )
     def expires_before(self, info: Info, value: datetime.date, prefix: str) -> Q:
-        return Q(**{f"{prefix}expires_on__lte": value})
+        return logic.expiring_q(info.context.request.organization, value, prefix)
 
     @kante.filter_field(
-        description="Only entities carrying this kind of their own (its id): the mice with a YFP reporter"
+        description="Only entities bearing this kind (its id), as their kind does or each its own: the mice with a YFP reporter"
     )
-    def carries(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return Q(**{f"{prefix}carried__kind_id": value})
+    def bears(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        q = Q(
+            **{
+                f"{prefix}kind__behaviours__type": "BEARS",
+                f"{prefix}kind__behaviours__target_id": value,
+            }
+        )
+        for kind, column in logic.marked_columns(
+            "BEARS", info.context.request.organization
+        ).items():
+            q |= Q(
+                **{
+                    f"{prefix}kind_id": kind,
+                    f"{prefix}attributes__{column}__contains": [str(value)],
+                }
+            )
+        return q
 
     @kante.filter_field(description="Only entities of this kind (its id)")
     def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:

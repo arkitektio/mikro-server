@@ -1,6 +1,6 @@
-"""Behaviours that give each of a kind's entities a field: EXPIRES (an expiry date) and CARRIES
-(kinds of its own, which channel labelling counts as part of the sample); and the implicit
-`applied` role, which takes any kind."""
+"""Behaviours the same for every entity of a kind, or different for each (then a column holds each
+one's own: an expiry day, the kinds it bears); columns taken away are archived, not lost; and the
+implicit `applied` role, which takes any kind."""
 
 import importlib
 
@@ -14,9 +14,21 @@ from tests import seed
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
 
 KIND = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id } }"
-UPDATE_KIND = "mutation U($input: UpdateEntityKindInput!) { updateEntityKind(input: $input) { behaviours { type perEntity } } }"
-ENTITY = "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id expiresOn carries { key } } }"
-UPDATE = "mutation U($input: UpdateEntityInput!) { updateEntity(input: $input) { expiresOn carries { key } } }"
+UPDATE_KIND = """
+mutation U($input: UpdateEntityKindInput!) {
+  updateEntityKind(input: $input) {
+    attributes { key type } archivedAttributes { key type }
+    behaviours { type perEntity attribute expiresOn }
+  }
+}
+"""
+DELETE_COLUMN = """
+mutation D($input: DeleteKindAttributeInput!) {
+  deleteKindAttribute(input: $input) { archivedAttributes { key } }
+}
+"""
+ENTITY = "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id expiresOn attributes } }"
+UPDATE = "mutation U($input: UpdateEntityInput!) { updateEntity(input: $input) { expiresOn attributes } }"
 PROTOCOL = (
     "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id } }"
 )
@@ -29,6 +41,12 @@ query R($d: ID!) {
   }
 }
 """
+SOON = """
+query S($before: Date!) {
+  entities(filters: {expiresBefore: $before}, ordering: [{expiresOn: ASC}]) { name expiresOn }
+}
+"""
+EACH_EXPIRES = {"each": {"type": "EXPIRES"}}
 
 
 async def run(ctx: HttpContext, query: str, variables: dict) -> dict:
@@ -50,51 +68,149 @@ async def kind(ctx: HttpContext, key: str, **facts: object) -> str:
     ]
 
 
-async def test_an_expiring_kind_gives_its_lots_a_date_to_list_them_by(
+async def test_each_lot_expires_on_its_own_day_in_the_column_its_kind_marks(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    aav = await kind(ctx, "AAV", category="REAGENT", behaviours=[{"expires": True}])
+    aav = await kind(ctx, "AAV", category="REAGENT", behaviours=[EACH_EXPIRES])
+    columns = await run(ctx, UPDATE_KIND, {"input": {"id": aav}})
+    assert columns["updateEntityKind"]["attributes"] == [
+        {"key": "expires_on", "type": "DATE"}
+    ], "an expiry different for each lot declares its column"
+    assert columns["updateEntityKind"]["behaviours"] == [
+        {
+            "type": "EXPIRES",
+            "perEntity": True,
+            "attribute": "expires_on",
+            "expiresOn": None,
+        }
+    ]
+    for name, day in (("Lot 2", "2027-06-01"), ("Lot 1", "2027-01-15")):
+        lot = {"kindKey": "AAV", "name": name, "attributes": {"expires_on": day}}
+        assert (await run(ctx, ENTITY, {"input": lot}))["createEntity"][
+            "expiresOn"
+        ] == day
+    await run(ctx, ENTITY, {"input": {"kindKey": "AAV", "name": "Lot 3"}})
+
+    # A kind whose every one expires on one day: its entities list by that day.
+    await kind(ctx, "Buffer", behaviours=[{"expires": "2027-02-01"}])
+    await run(ctx, ENTITY, {"input": {"kindKey": "Buffer", "name": "PBS"}})
     await kind(ctx, "Mouse")
-    early = {"kindKey": "AAV", "name": "Lot 1", "expiresOn": "2027-01-15"}
-    late = {"kindKey": "AAV", "name": "Lot 2", "expiresOn": "2027-06-01"}
-    for lot in (late, early):
-        made = (await run(ctx, ENTITY, {"input": lot}))["createEntity"]
-        assert made["expiresOn"] == lot["expiresOn"]
-    never = {"kindKey": "AAV", "name": "Lot 3"}
-    await run(ctx, ENTITY, {"input": never})
+    await run(ctx, ENTITY, {"input": {"kindKey": "Mouse", "name": "M1"}})
 
-    mouse = {"kindKey": "Mouse", "name": "M1", "expiresOn": "2027-01-01"}
-    assert "Mouse does not expire" in await refused(ctx, ENTITY, {"input": mouse})
+    listed = (await run(ctx, SOON, {"before": "2027-03-01"}))["entities"]
+    assert listed == [
+        {"name": "Lot 1", "expiresOn": "2027-01-15"},
+        {"name": "PBS", "expiresOn": "2027-02-01"},
+    ]
 
-    soon = """
-    query S($before: Date!) {
-      entities(filters: {expiresBefore: $before}, ordering: [{expiresOn: ASC}]) { name expiresOn }
-    }
-    """
-    listed = (await run(ctx, soon, {"before": "2027-03-01"}))["entities"]
-    assert listed == [{"name": "Lot 1", "expiresOn": "2027-01-15"}]
-
-    assert "clear them before it stops expiring" in await refused(
-        ctx, UPDATE_KIND, {"input": {"id": aav, "behaviours": []}}
+    # Taking the behaviour away leaves the column and its values; archiving the column needs both.
+    assert "take that behaviour away before archiving it" in await refused(
+        ctx, UPDATE_KIND, {"input": {"id": aav, "attributes": []}}
     )
+    dropped = await run(
+        ctx, UPDATE_KIND, {"input": {"id": aav, "attributes": [], "behaviours": []}}
+    )
+    assert dropped["updateEntityKind"]["archivedAttributes"] == [
+        {"key": "expires_on", "type": "DATE"}
+    ]
+    assert (await run(ctx, SOON, {"before": "2027-03-01"}))["entities"] == [
+        {"name": "PBS", "expiresOn": "2027-02-01"}
+    ]
 
 
-async def test_an_expiry_is_changed_and_cleared(
+async def test_an_existing_column_can_be_marked_and_a_wrong_one_is_refused(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    await kind(ctx, "AAV", behaviours=[{"expires": True}])
-    lot = {"kindKey": "AAV", "name": "Lot 1", "expiresOn": "2027-01-15"}
-    lot_id = (await run(ctx, ENTITY, {"input": lot}))["createEntity"]["id"]
-    renamed = {"id": lot_id, "name": "Lot 1b"}
-    kept = (await run(ctx, UPDATE, {"input": renamed}))["updateEntity"]
-    assert kept["expiresOn"] == "2027-01-15", "an update leaving it out keeps it"
-    cleared = await run(ctx, UPDATE, {"input": {"id": lot_id, "expiresOn": None}})
-    assert cleared["updateEntity"]["expiresOn"] is None
+    lot = await kind(
+        ctx,
+        "Antibody",
+        attributes=[
+            {"key": "best_before", "type": "DATE"},
+            {"key": "clone", "type": "STRING"},
+        ],
+    )
+    assert "`clone` is a STRING" in await refused(
+        ctx,
+        UPDATE_KIND,
+        {
+            "input": {
+                "id": lot,
+                "behaviours": [{"each": {"type": "EXPIRES", "attribute": "clone"}}],
+            }
+        },
+    )
+    marked = await run(
+        ctx,
+        UPDATE_KIND,
+        {
+            "input": {
+                "id": lot,
+                "behaviours": [
+                    {"each": {"type": "EXPIRES", "attribute": "best_before"}}
+                ],
+            }
+        },
+    )
+    assert [a["key"] for a in marked["updateEntityKind"]["attributes"]] == [
+        "best_before",
+        "clone",
+    ], "no new column when one is named"
+    made = {
+        "kindKey": "Antibody",
+        "name": "Lot 7",
+        "attributes": {"best_before": "2027-04-01"},
+    }
+    assert (await run(ctx, ENTITY, {"input": made}))["createEntity"][
+        "expiresOn"
+    ] == "2027-04-01"
 
 
-async def test_a_carried_reporter_shows_in_its_slices_channels(
+async def test_an_archived_column_keeps_its_values_until_an_admin_deletes_it(
+    authenticated_context: HttpContext, editor_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    mouse = await kind(ctx, "Mouse", attributes=[{"key": "genotype", "type": "STRING"}])
+    m1 = {"kindKey": "Mouse", "name": "M1", "attributes": {"genotype": "KO"}}
+    m1_id = (await run(ctx, ENTITY, {"input": m1}))["createEntity"]["id"]
+
+    archived = await run(ctx, UPDATE_KIND, {"input": {"id": mouse, "attributes": []}})
+    assert archived["updateEntityKind"]["archivedAttributes"] == [
+        {"key": "genotype", "type": "STRING"}
+    ]
+    read = "query R($id: ID!) { entity(id: $id) { attributes } }"
+    assert (await run(ctx, read, {"id": m1_id}))["entity"]["attributes"] == {
+        "genotype": "KO"
+    }, "its values stay"
+    assert "declares no attribute genotype" in await refused(
+        ctx, UPDATE, {"input": {"id": m1_id, "attributes": {"genotype": "WT"}}}
+    )
+    assert "its type stays" in await refused(
+        ctx,
+        UPDATE_KIND,
+        {"input": {"id": mouse, "attributes": [{"key": "genotype", "type": "INT"}]}},
+    )
+    restored = await run(
+        ctx,
+        UPDATE_KIND,
+        {"input": {"id": mouse, "attributes": [{"key": "genotype", "type": "STRING"}]}},
+    )
+    assert restored["updateEntityKind"]["archivedAttributes"] == []
+
+    await run(ctx, UPDATE_KIND, {"input": {"id": mouse, "attributes": []}})
+    delete = {"input": {"kind": mouse, "key": "genotype"}}
+    assert (
+        await schema.execute(
+            DELETE_COLUMN, context_value=editor_context, variable_values=delete
+        )
+    ).errors, "only an admin deletes a column"
+    gone = await run(ctx, DELETE_COLUMN, delete)
+    assert gone["deleteKindAttribute"]["archivedAttributes"] == []
+    assert (await run(ctx, read, {"id": m1_id}))["entity"]["attributes"] == {}
+
+
+async def test_a_reporter_each_mouse_bears_of_its_own_shows_in_its_slices_channels(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
@@ -103,28 +219,26 @@ async def test_a_carried_reporter_shows_in_its_slices_channels(
         "YFP",
         behaviours=[{"fluoresces": {"excitation": "514 nm", "emission": "527 nm"}}],
     )
-    mouse_kind = await kind(ctx, "Mouse", behaviours=[{"carries": True}])
-    behaviours = (
-        await run(
-            ctx,
-            "query Q($id: ID!) { entityKind(id: $id) { behaviours { type perEntity } } }",
-            {"id": mouse_kind},
-        )
-    )["entityKind"]["behaviours"]
-    assert behaviours == [{"type": "CARRIES", "perEntity": True}]
-
-    mouse = {"kindKey": "Mouse", "name": "Mouse 7", "carries": [yfp]}
+    mouse_kind = await kind(ctx, "Mouse", behaviours=[{"each": {"type": "BEARS"}}])
+    mouse = {"kindKey": "Mouse", "name": "Mouse 7", "attributes": {"bears": [yfp]}}
     made = (await run(ctx, ENTITY, {"input": mouse}))["createEntity"]
-    assert made["carries"] == [{"key": "YFP"}]
+    assert made["attributes"] == {"bears": [yfp]}
+    assert "cannot name its own kind" in await refused(
+        ctx,
+        ENTITY,
+        {
+            "input": {
+                "kindKey": "Mouse",
+                "name": "M8",
+                "attributes": {"bears": [mouse_kind]},
+            }
+        },
+    )
     slice_ = {"kindKey": "Slice", "name": "Slice 3", "partOf": made["id"]}
     slice_id = (await run(ctx, ENTITY, {"input": slice_}))["createEntity"]["id"]
-    sliced = {"kindKey": "Slice", "name": "Slice 4", "carries": [yfp]}
-    assert "Slice carries nothing of its own" in await refused(
-        ctx, ENTITY, {"input": sliced}
-    )
 
-    carriers = "query C($k: ID!) { entities(filters: {carries: $k}) { name } }"
-    assert (await run(ctx, carriers, {"k": yfp}))["entities"] == [{"name": "Mouse 7"}]
+    bearers = "query C($k: ID!) { entities(filters: {bears: $k}) { name } }"
+    assert (await run(ctx, bearers, {"k": yfp}))["entities"] == [{"name": "Mouse 7"}]
 
     stack = await seed.create_array_dataset(ctx, "reporter", shapes=[[1, 8, 8]])
     org = ctx.request.organization
@@ -149,11 +263,13 @@ async def test_a_carried_reporter_shows_in_its_slices_channels(
     ][0]
     assert channel["fluorophores"] == [{"kind": {"key": "YFP"}}]
     assert channel["shows"] == [{"kind": {"key": "Mouse"}, "path": [{"key": "YFP"}]}], (
-        "the slice is part of a mouse carrying YFP: the mouse shows itself"
+        "the slice is part of a mouse bearing YFP: the mouse shows itself"
     )
 
-    cleared = await run(ctx, UPDATE, {"input": {"id": made["id"], "carries": []}})
-    assert cleared["updateEntity"]["carries"] == []
+    cleared = await run(
+        ctx, UPDATE, {"input": {"id": made["id"], "attributes": {"bears": None}}}
+    )
+    assert cleared["updateEntity"]["attributes"] == {}
     channel = (await run(ctx, LABELLING, {"d": str(stack.pk)}))["channelLabelling"][
         "channels"
     ][0]

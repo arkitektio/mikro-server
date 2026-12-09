@@ -38,16 +38,19 @@ class BehaviourTypeChoices(models.TextChoices):
     )
     EXPIRES = (
         "EXPIRES",
-        "Its entities expire: each one (a lot, a prep) carries its own expiry date",
-    )
-    CARRIES = (
-        "CARRIES",
-        "Its entities bear kinds of their own, chosen per entity: a reporter mouse, a transfected line",
+        "Expires: every one on one day, or each (a lot, a prep) on its own",
     )
 
 
-#: Behaviours that give each of the kind's entities a field, rather than stating a fact of the kind.
-ENTITY_FIELD_BEHAVIOURS = frozenset({"EXPIRES", "CARRIES"})
+#: What a behaviour different for each entity marks: the type of the column holding each one's own value.
+COLUMN_TYPES = {"FLUORESCES": "PEAKS", "BINDS": "KINDS", "BEARS": "KINDS", "EXPIRES": "DATE"}
+#: The column it declares when none is named.
+DEFAULT_COLUMNS = {
+    "FLUORESCES": "peaks",
+    "BINDS": "binds",
+    "BEARS": "bears",
+    "EXPIRES": "expires_on",
+}
 
 
 class BondVerbChoices(models.TextChoices):
@@ -98,14 +101,13 @@ class KindCategory(str, Enum):
 
 
 @strawberry.enum(
-    description="What a kind does. Facts of the kind, as channel labelling reads them: FLUORESCES (its peaks), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG). Fields of each of its entities: EXPIRES (each has an expiry date), CARRIES (each bears kinds chosen per entity: a reporter mouse)"
+    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP), EXPIRES (a day)"
 )
 class BehaviourType(str, Enum):
     FLUORESCES = "FLUORESCES"
     BINDS = "BINDS"
     BEARS = "BEARS"
     EXPIRES = "EXPIRES"
-    CARRIES = "CARRIES"
 
 
 @strawberry.enum(
@@ -160,6 +162,8 @@ class ParameterType(str, Enum):
     BOOL = "BOOL"
     CHOICE = "CHOICE"
     DATE = "DATE"
+    KINDS = "KINDS"
+    PEAKS = "PEAKS"
 
 
 #: Which source each verb takes.

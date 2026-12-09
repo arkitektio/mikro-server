@@ -137,23 +137,47 @@ def kind_features(kind: models.EntityKind) -> list[KindFeature]:
     ]
 
 
+def _expiries(info: Info) -> tuple[dict[int, str], dict[int, datetime.date]]:
+    """The organization's expiry columns and days by kind, once per request."""
+    request = info.context.request
+    found = getattr(request, "_mikro_expiries", None)
+    if found is None:
+        found = (
+            logic.marked_columns("EXPIRES", request.organization),
+            logic.kind_expiries(request.organization),
+        )
+        try:
+            request._mikro_expiries = found
+        except AttributeError:
+            pass
+    return found
+
+
 def _bonded(kind: object, verb: str) -> list:
-    rows = models.KindBehaviour.objects.filter(kind=kind, type=verb)
+    rows = models.KindBehaviour.objects.filter(
+        kind=kind, type=verb, attribute__isnull=True
+    )
     return [b.target for b in rows.select_related("target").order_by("target__key")]
 
 
 @strawberry.type(
-    description="One thing a kind does: FLUORESCES (its peaks), BINDS or BEARS a `target` kind; or a field each of its entities gets: EXPIRES (an expiry date), CARRIES (kinds of its own)"
+    description="One thing a kind does: FLUORESCES (its peaks), BINDS or BEARS a `target` kind, EXPIRES (on a day); the same for every one of its entities, or different for each, when `attribute` names the column holding each one's own"
 )
 class KindBehaviour:
     id: strawberry.ID
     type: enums.BehaviourType
+    attribute: str | None = strawberry.field(
+        description="Different for each entity: the column holding each one's own (its peaks, the kinds it binds or bears, its expiry day)"
+    )
+    expires_on: datetime.date | None = strawberry.field(
+        description="EXPIRES, the same for every one: the day they expire"
+    )
 
     @strawberry.field(
-        description="Whether it gives each of the kind's entities a field (EXPIRES, CARRIES) rather than stating a fact of the kind"
+        description="Whether it is different for each of the kind's entities (then `attribute` names the column)"
     )
     def per_entity(self) -> bool:
-        return self.type.value in enums.ENTITY_FIELD_BEHAVIOURS
+        return self.attribute is not None
 
     target: "EntityKind | None" = strawberry.field(
         description="BINDS, BEARS: the kind it binds or bears"
@@ -198,6 +222,8 @@ class EntityKind(OrgScoped):
                 target=cast("EntityKind | None", r.target),
                 excitation=r.excitation,
                 emission=r.emission,
+                expires_on=r.expires_on,
+                attribute=r.attribute,
             )
             for r in rows.order_by("type", "target__key", "emission")
         ]
@@ -237,6 +263,13 @@ class EntityKind(OrgScoped):
     )
     def attributes(self, info: Info) -> list[Parameter]:
         return _parameters(cast(models.EntityKind, self).attributes)
+
+    @kante.django_field(
+        only=["archived_attributes"],
+        description="Columns taken away: hidden, their values kept on its entities; declared again, restored. An admin deletes one for good",
+    )
+    def archived_attributes(self, info: Info) -> list[Parameter]:
+        return _parameters(cast(models.EntityKind, self).archived_attributes)
 
     @kante.django_field(
         only=["measures"],
@@ -316,20 +349,21 @@ class Entity(OrgScoped):
         entity = cast(models.Entity, self)
         return cast(JSON, blinding.visible(info, entity.pk, entity.attributes))
 
-    expires_on: datetime.date | None = kante.django_field(
-        description="When it expires (a lot, a prep); only for a kind that EXPIRES"
-    )
-
     @kante.django_field(
-        description="The kinds it bears of its own (Mouse 7: YFP); only for a kind that CARRIES. Channel labelling counts them as part of the sample",
-        prefetch_related=["carried__kind"],
+        only=["attributes", "kind_id"],
+        description="When it expires: its own day (the column its kind marks), else its kind's; null when its kind does not expire or you are blind to it",
     )
-    def carries(self, info: Info) -> list[EntityKind]:
-        # `.all()` reads what a list prefetched: one query for every row's.
-        carried = cast(models.Entity, self).carried.all()  # pyright: ignore[reportAttributeAccessIssue]
-        return cast(
-            list[EntityKind], sorted((c.kind for c in carried), key=lambda k: k.key)
+    def expires_on(self, info: Info) -> datetime.date | None:
+        entity = cast(models.Entity, self)
+        columns, days = _expiries(info)
+        kind = entity.kind_id  # pyright: ignore[reportAttributeAccessIssue]
+        own = blinding.visible(info, entity.pk, entity.attributes or {}).get(
+            columns.get(kind, "")
         )
+        if own:
+            return datetime.date.fromisoformat(own)
+        hidden = blinding.view_of(info).attributes.get(entity.pk) or ()
+        return None if columns.get(kind) in hidden else days.get(kind)
 
     @kante.django_field(
         description="The attributes you are blind to: kept from you by a project it is in"

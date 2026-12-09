@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from core import models as core_models
 from core.logic.channels import normalize
 from core.scoping import get_for_org
-from entity import enums, logic, models
+from entity import blinding, enums, logic, models
 from optikit.models import ChannelSpectrumModel, OptikitStateModel
 
 #: How far a recorded wavelength may sit from a peak (pm): the Imaris converter's 25 nm.
@@ -111,8 +111,9 @@ class Behaviours:
     @classmethod
     def of(cls, organization_id: int) -> "Behaviours":
         found = cls()
+        # Those different for each entity are read off the entities a sample holds.
         for row in models.KindBehaviour.objects.filter(
-            kind__organization_id=organization_id
+            kind__organization_id=organization_id, attribute__isnull=True
         ).values_list("kind_id", "type", "target_id", "excitation", "emission"):
             found.add(*row)
         return found
@@ -276,12 +277,23 @@ def channel_labelling(info: Info, dataset_id: str) -> Labelling:
         models.Entity.objects.filter(pk__in=context).values_list("kind_id", flat=True)
     )
     bonds = Behaviours.of(dataset.organization_id)
-    # What an entity carries of its own (Mouse 7 bears YFP) is borne by its kind, for this sample:
-    # the sample's entities and those applied to it.
-    for kind_id, carried in models.CarriedKind.objects.filter(
-        entity_id__in=set(context) | applied_entities
-    ).values_list("entity__kind_id", "kind_id"):
-        bonds.add(kind_id, "BEARS", carried)
+    # What an entity does of its own (Mouse 7 bears YFP) its kind does, for this sample: the sample's
+    # entities and those applied to it, as the viewer may see them (a blinded reporter stays hidden).
+    for kind_id, type_, value in logic.own_values(
+        models.Entity.objects.filter(pk__in=set(context) | applied_entities),
+        lambda entity, values: blinding.visible(info, entity, values),
+    ):
+        if type_ == "FLUORESCES":
+            excitation = value.get("excitation")  # type: ignore[union-attr]
+            bonds.add(
+                kind_id,
+                type_,
+                excitation=None if excitation is None else round(excitation * 1000),
+                emission=round(value["emission"] * 1000),  # type: ignore[index]
+            )
+        elif type_ in ("BINDS", "BEARS"):
+            for target in value:  # type: ignore[union-attr]
+                bonds.add(kind_id, type_, int(target))
 
     asserted = models.ClassMention.objects.filter(
         anchor__in=[c.anchor for c in channels if c.anchor is not None],

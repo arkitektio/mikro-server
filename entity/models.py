@@ -47,6 +47,11 @@ class EntityKind(Described, Made):
         blank=True,
         help_text="What its entities record: `[{key, type, unit, choices}]`, as protocol parameters",
     )
+    archived_attributes = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Columns taken away: their values stay on its entities until an admin deletes them; declared again, restored",
+    )
     measures = models.JSONField(
         default=list,
         blank=True,
@@ -72,6 +77,16 @@ class EntityKind(Described, Made):
 
     def __str__(self) -> str:
         return self.key
+
+
+#: A behaviour the same for every entity of its kind; one different for each marks a column, and holds nothing else.
+_FOR_KIND = Q(attribute__isnull=True)
+_BARE = dict(
+    target__isnull=True,
+    excitation__isnull=True,
+    emission__isnull=True,
+    expires_on__isnull=True,
+)
 
 
 class KindBehaviour(models.Model):
@@ -101,35 +116,61 @@ class KindBehaviour(models.Model):
         blank=True,
         help_text="FLUORESCES: its emission peak",
     )
+    expires_on = models.DateField(
+        null=True,
+        blank=True,
+        help_text="EXPIRES, for the whole kind: the day every one of its entities expires",
+    )
+    attribute = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="Different for each entity: the column holding each one's own value (its peaks, the kinds it binds or bears, its expiry); its target, peaks and date are then unset",
+    )
 
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=~Q(type="FLUORESCES")
-                | Q(emission__isnull=False, target__isnull=True),
+                condition=_FOR_KIND | Q(**_BARE), name="each_ones_own_marks_a_column"
+            ),
+            models.CheckConstraint(
+                condition=~(Q(type="FLUORESCES") & _FOR_KIND)
+                | Q(emission__isnull=False, target__isnull=True, expires_on__isnull=True),
                 name="fluoresces_has_emission",
             ),
             models.CheckConstraint(
-                condition=~Q(type__in=["BINDS", "BEARS"])
+                condition=~(Q(type__in=["BINDS", "BEARS"]) & _FOR_KIND)
                 | Q(
-                    target__isnull=False, emission__isnull=True, excitation__isnull=True
+                    target__isnull=False,
+                    emission__isnull=True,
+                    excitation__isnull=True,
+                    expires_on__isnull=True,
                 ),
                 name="a_bond_has_a_target",
             ),
             models.CheckConstraint(
-                condition=~Q(type__in=["EXPIRES", "CARRIES"])
+                condition=~(Q(type="EXPIRES") & _FOR_KIND)
                 | Q(
-                    target__isnull=True, emission__isnull=True, excitation__isnull=True
+                    expires_on__isnull=False,
+                    target__isnull=True,
+                    emission__isnull=True,
+                    excitation__isnull=True,
                 ),
-                name="an_entity_field_is_bare",
+                name="expires_has_a_day",
             ),
             models.CheckConstraint(
                 condition=~Q(target=models.F("kind")), name="behaviour_not_to_itself"
             ),
             models.UniqueConstraint(
-                fields=["kind", "type", "target", "excitation", "emission"],
+                fields=["kind", "type", "target", "excitation", "emission", "expires_on"],
+                condition=_FOR_KIND,
                 nulls_distinct=False,
                 name="one_behaviour_each",
+            ),
+            models.UniqueConstraint(
+                fields=["kind", "type"],
+                condition=Q(attribute__isnull=False),
+                name="one_column_per_behaviour",
             ),
         ]
 
@@ -192,11 +233,6 @@ class Entity(Described, Made):
         blank=True,
         help_text="Its values of what its kind declares: `{genotype: 'KO'}`",
     )
-    expires_on = models.DateField(
-        null=True,
-        blank=True,
-        help_text="When it expires (a lot, a prep); only for a kind that EXPIRES",
-    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     provenance = ProvenanceField()
@@ -205,11 +241,6 @@ class Entity(Described, Made):
         ordering = ["-created_at"]
         indexes = [
             _desc_gin("entity_desc_gin"),
-            models.Index(
-                fields=["organization", "expires_on"],
-                condition=Q(expires_on__isnull=False),
-                name="entity_expires_idx",
-            ),
             GinIndex(
                 fields=["attributes"],
                 name="entity_attributes_gin",
@@ -233,22 +264,6 @@ class Entity(Described, Made):
 
     def __str__(self) -> str:
         return self.name
-
-
-class CarriedKind(models.Model):
-    """A kind one entity bears of its own (Mouse 7 bears YFP); only for an entity whose kind CARRIES."""
-
-    entity = models.ForeignKey(Entity, on_delete=models.CASCADE, related_name="carried")
-    kind = models.ForeignKey(
-        EntityKind, on_delete=models.PROTECT, related_name="carried_by"
-    )
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(
-                fields=["entity", "kind"], name="one_carried_kind_each"
-            ),
-        ]
 
 
 class Mention(Made):

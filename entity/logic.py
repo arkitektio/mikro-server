@@ -4,11 +4,14 @@ import dataclasses
 import datetime
 import json
 import re
-from collections.abc import Iterable, Sequence
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
 from django.db import IntegrityError, connection, transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Case, DateField, Q, QuerySet, Value, When
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Cast
 from kante.types import Info
 
 from core import enums as core_enums
@@ -31,7 +34,29 @@ _PARAMETER_TYPES = {
     "BOOL": (bool,),
     "CHOICE": (str,),
     "DATE": (str,),
+    "KINDS": (list,),
+    "PEAKS": (dict,),
 }
+
+
+def _peaks(value: dict, what: str) -> dict:
+    """Peaks as stored: `{"excitation"?: nm, "emission": nm}`."""
+    if set(value) - {"excitation", "emission"} or not isinstance(
+        value.get("emission"), (int, float)
+    ):
+        raise ValueError(
+            f"{what} is peaks in nm, {{excitation?, emission}}, not {value!r}"
+        )
+    excitation = value.get("excitation")
+    if excitation is not None and not isinstance(excitation, (int, float)):
+        raise ValueError(f"{what}: an excitation peak is in nm, not {excitation!r}")
+    _check_peaks(
+        None if excitation is None else excitation * 1000, value["emission"] * 1000
+    )
+    return {
+        **({"excitation": excitation} if excitation is not None else {}),
+        "emission": value["emission"],
+    }
 
 
 # --- kinds and entities ------------------------------------------------------------------
@@ -111,22 +136,66 @@ def fluoresces(kind: models.EntityKind) -> bool:
 
 
 def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
-    """A behaviour as `(type, target id, excitation, emission)`, checked."""
+    """A behaviour as `(type, target id, excitation, emission, expires on, column)`, checked.
+
+    With ``each`` it is different for each entity and marks a column; otherwise its value is the kind's.
+    """
     type_ = spec["type"]
+    if spec.get("each"):
+        return (type_, None, None, None, None, _marked_column(kind, type_, spec.get("attribute")))
     if type_ == FLUORESCES:
-        for name in ("excitation", "emission"):
-            value = spec.get(name)
-            if value is not None and not PEAK_WINDOW[0] <= value <= PEAK_WINDOW[1]:
-                raise ValueError(f"An {name} peak lies between 200 and 1500 nm")
+        _check_peaks(spec.get("excitation"), spec.get("emission"))
         if spec.get("emission") is None:
             raise ValueError(f"{kind.key} fluoresces: give at least its emission peak")
-        return (type_, None, spec.get("excitation"), spec["emission"])
-    if type_ in enums.ENTITY_FIELD_BEHAVIOURS:
-        return (type_, None, None, None)
+        return (type_, None, spec.get("excitation"), spec["emission"], None, None)
+    if type_ == "EXPIRES":
+        if spec.get("expires_on") is None:
+            raise ValueError(f"Say the day every {kind.key} expires, or make it each one's own")
+        return (type_, None, None, None, spec["expires_on"], None)
     target = get_for_org(models.EntityKind, info, pk=spec["target"])
     if target.pk == kind.pk:
         raise ValueError(f"{kind.key} cannot {type_.lower().rstrip('s')} itself")
-    return (type_, target.pk, None, None)
+    return (type_, target.pk, None, None, None, None)
+
+
+def _check_peaks(excitation: object, emission: object) -> None:
+    for name, value in (("excitation", excitation), ("emission", emission)):
+        if value is not None and not PEAK_WINDOW[0] <= value <= PEAK_WINDOW[1]:  # type: ignore[operator]
+            raise ValueError(f"An {name} peak lies between 200 and 1500 nm")
+
+
+def _marked_column(kind: models.EntityKind, type_: str, key: str | None) -> str:
+    """The column a behaviour different for each entity marks: the one named, else its default, declared (or restored from the archive) if the kind has none."""
+    column_type, default = enums.COLUMN_TYPES[type_], enums.DEFAULT_COLUMNS[type_]
+    word = type_.lower()
+    active = {a["key"]: a for a in kind.attributes}
+    if key is None and default not in active:
+        archived = next(
+            (a for a in kind.archived_attributes if a["key"] == default), None
+        )
+        if archived is not None and archived["type"] != column_type:
+            raise ValueError(
+                f"{kind.key} has an archived `{default}` {archived['type']}; name a {column_type} column for what each one {word}"
+            )
+        kind.archived_attributes = [
+            a for a in kind.archived_attributes if a["key"] != default
+        ]
+        kind.attributes = [
+            *kind.attributes,
+            archived or {"key": default, "type": column_type},
+        ]
+        kind.save(update_fields=["attributes", "archived_attributes"])
+        return default
+    key = key or default
+    if key not in active:
+        raise ValueError(
+            f"{kind.key} has no column `{key}`; it has {sorted(active) or 'none'}"
+        )
+    if active[key]["type"] != column_type:
+        raise ValueError(
+            f"What each {kind.key} {word} is a {column_type} column; `{key}` is a {active[key]['type']}"
+        )
+    return key
 
 
 def _set_behaviours(
@@ -134,13 +203,25 @@ def _set_behaviours(
 ) -> None:
     """Add these behaviours, or (not ``add``) make them all it does. A fluorophore something relies on keeps fluorescing."""
     wanted = {_behaviour_key(info, kind, spec) for spec in specs}
+    columns = [key[0] for key in wanted if key[5] is not None]
+    if len(columns) != len(set(columns)):
+        raise ValueError(f"{kind.key} marks one column for each thing each one does")
     rows = models.KindBehaviour.objects.filter(kind=kind)
-    have = {(r.type, r.target_id, r.excitation, r.emission): r for r in rows}
-    glows = {key for key in have if key[0] == FLUORESCES}
-    if add and glows and any(k[0] == FLUORESCES and k not in glows for k in wanted):
+    have = {
+        (r.type, r.target_id, r.excitation, r.emission, r.expires_on, r.attribute): r
+        for r in rows
+    }
+    glows = {key for key in have if key[0] == FLUORESCES and key[5] is None}
+    if add and glows and any(
+        k[0] == FLUORESCES and k[5] is None and k not in glows for k in wanted
+    ):
         # Two sources disagreeing on its peaks: one is wrong, not a second fluorescence.
         raise ValueError(
             f"{kind.key} already fluoresces at other peaks; change them with `updateEntityKind`"
+        )
+    if add and set(columns) & {k[0] for k in have if k[5] is not None and k not in wanted}:
+        raise ValueError(
+            f"{kind.key} already marks another column for that; change it with `updateEntityKind`"
         )
     if not add:
         stale = [r.pk for key, r in have.items() if key not in wanted]
@@ -151,74 +232,104 @@ def _set_behaviours(
                 raise ValueError(
                     f"Channels or reagents rely on {kind.key} as a fluorophore; it keeps fluorescing"
                 )
-        dropped = {str(key[0]) for key in have if key not in wanted}
-        _check_fields_unheld(kind, dropped & enums.ENTITY_FIELD_BEHAVIOURS)
         models.KindBehaviour.objects.filter(pk__in=stale).delete()
     models.KindBehaviour.objects.bulk_create(
         [
             models.KindBehaviour(
-                kind=kind, type=t, target_id=target, excitation=ex, emission=em
+                kind=kind,
+                type=t,
+                target_id=target,
+                excitation=ex,
+                emission=em,
+                expires_on=day,
+                attribute=column,
             )
-            for t, target, ex, em in wanted - set(have)
+            for t, target, ex, em, day, column in wanted - set(have)
         ]
     )
-
-
-def _check_fields_unheld(kind: models.EntityKind, dropped: set[str]) -> None:
-    """A kind keeps EXPIRES or CARRIES while any of its entities holds the field."""
-    entities = models.Entity.objects.filter(kind=kind)
-    if "EXPIRES" in dropped and entities.filter(expires_on__isnull=False).exists():
-        raise ValueError(
-            f"Entities of {kind.key} have an expiry date; clear them before it stops expiring"
-        )
-    if (
-        "CARRIES" in dropped
-        and models.CarriedKind.objects.filter(entity__kind=kind).exists()
-    ):
-        raise ValueError(
-            f"Entities of {kind.key} carry kinds of their own; clear them before it stops carrying"
-        )
 
 
 def has_behaviour(kind: models.EntityKind, type_: str) -> bool:
     return models.KindBehaviour.objects.filter(kind=kind, type=type_).exists()
 
 
-#: An entity field left as it is.
-KEEP: Any = object()
+def marked_columns(type_: str, organization: object = None) -> dict[int, str]:
+    """Each kind's column for what each of its entities does (``type_``): kind id → column key."""
+    rows = models.KindBehaviour.objects.filter(type=type_, attribute__isnull=False)
+    if organization is not None:
+        rows = rows.filter(kind__organization=organization)
+    return dict(rows.values_list("kind_id", "attribute"))  # pyright: ignore[reportArgumentType]
 
 
-def set_entity_fields(
-    info: Info,
-    entity: models.Entity,
-    *,
-    expires_on: datetime.date | None = KEEP,
-    carries: list[str] | None = None,
-) -> None:
-    """Set the fields its kind's behaviours give it: an expiry (``None`` clears), the kinds it carries (replaces the list)."""
-    kind = entity.kind
-    if expires_on is not KEEP:
-        if expires_on is not None and not has_behaviour(kind, "EXPIRES"):
-            raise ValueError(
-                f"{kind.key} does not expire: give the kind the EXPIRES behaviour first"
-            )
-        entity.expires_on = expires_on
-        entity.save(update_fields=["expires_on"])
-    if carries is not None:
-        if carries and not has_behaviour(kind, "CARRIES"):
-            raise ValueError(
-                f"{kind.key} carries nothing of its own: give the kind the CARRIES behaviour first"
-            )
-        wanted = {get_for_org(models.EntityKind, info, pk=pk).pk for pk in carries}
-        if kind.pk in wanted:
-            raise ValueError(f"{entity.name} cannot carry its own kind")
-        models.CarriedKind.objects.filter(entity=entity).exclude(
-            kind_id__in=wanted
-        ).delete()
-        models.CarriedKind.objects.bulk_create(
-            [models.CarriedKind(entity=entity, kind_id=pk) for pk in wanted],
-            ignore_conflicts=True,
+def kind_expiries(organization: object) -> dict[int, datetime.date]:
+    """Kinds whose every entity expires on one day: kind id → that day."""
+    return dict(
+        models.KindBehaviour.objects.filter(
+            type="EXPIRES", attribute__isnull=True, kind__organization=organization
+        ).values_list("kind_id", "expires_on")  # pyright: ignore[reportArgumentType]
+    )
+
+
+def expiry_expression(organization: object, prefix: str = "") -> Case | Value:
+    """When each entity expires, as a query expression: its own day in the column its kind marks, else its kind's day."""
+    whens = [
+        When(
+            Q(**{f"{prefix}kind_id": kind}, **{f"{prefix}attributes__has_key": column}),
+            then=Cast(KeyTextTransform(column, f"{prefix}attributes"), DateField()),
         )
+        for kind, column in marked_columns("EXPIRES", organization).items()
+    ] + [
+        When(Q(**{f"{prefix}kind_id": kind}), then=Value(day))
+        for kind, day in kind_expiries(organization).items()
+    ]
+    if not whens:
+        return Value(None, output_field=DateField())
+    return Case(*whens, default=Value(None), output_field=DateField())
+
+
+def expiring_q(organization: object, before: datetime.date, prefix: str = "") -> Q:
+    """Entities expiring on or before ``before``: by their own day, else their kind's."""
+    nothing = Q(**{f"{prefix}pk__in": []})
+    q = nothing
+    columns = marked_columns("EXPIRES", organization)
+    for kind, column in columns.items():
+        q |= Q(
+            **{
+                f"{prefix}kind_id": kind,
+                f"{prefix}attributes__{column}__lte": before.isoformat(),
+            }
+        )
+    for kind, day in kind_expiries(organization).items():
+        if day <= before:
+            own = (
+                Q(**{f"{prefix}attributes__has_key": columns[kind]})
+                if kind in columns
+                else nothing
+            )
+            q |= Q(**{f"{prefix}kind_id": kind}) & ~own
+    return q
+
+
+def own_values(
+    entities: Iterable[models.Entity], view: Callable[[int, dict], dict] | None = None
+) -> list[tuple[int, str, object]]:
+    """What each entity does of its own: `(kind id, type, value)` for each behaviour its kind marks a column for, as the viewer may see them."""
+    entities = list(entities)
+    columns: dict[int, list[tuple[str, str]]] = defaultdict(list)
+    for kind_id, type_, column in models.KindBehaviour.objects.filter(
+        kind_id__in={e.kind_id for e in entities},  # pyright: ignore[reportAttributeAccessIssue]
+        attribute__isnull=False,
+    ).values_list("kind_id", "type", "attribute"):
+        columns[kind_id].append((type_, column))
+    found = []
+    for entity in entities:
+        values = entity.attributes or {}
+        if view is not None:
+            values = view(entity.pk, values)
+        for type_, column in columns.get(entity.kind_id, []):  # pyright: ignore[reportAttributeAccessIssue]
+            if values.get(column) is not None:
+                found.append((entity.kind_id, type_, values[column]))  # pyright: ignore[reportAttributeAccessIssue]
+    return found
 
 
 def ensure_kind(
@@ -326,6 +437,7 @@ def create_entity(
     values = checked_values(
         attributes or {}, kind.attributes, f"The kind {kind.key}", noun="attribute"
     )
+    check_kind_lists(kind, values)
     parent = get_for_org(models.Entity, info, pk=part_of) if part_of else None
     space = get_for_org(core_models.CoordinateSystem, info, pk=frame) if frame else None
     fields = dict(
@@ -379,14 +491,19 @@ def set_attributes(entity: models.Entity, given: dict) -> None:
         f"The kind {kind.key}",
         noun="attribute",
     )
+    check_kind_lists(kind, values)
     merged = {**entity.attributes, **values}
     entity.attributes = {k: v for k, v in merged.items() if given.get(k, v) is not None}
 
 
 def set_kind_attributes(
-    kind: models.EntityKind, declared: list[dict], *, fill_only: bool
+    kind: models.EntityKind,
+    declared: list[dict],
+    *,
+    fill_only: bool,
+    marks_checked: bool = True,
 ) -> None:
-    """Declare what a kind's entities record. A held value keeps its key's type, unit and choice; a dropped key's values stay."""
+    """Declare what a kind's entities record. A column left out is archived, its values kept; declared again, it is restored. A held value keeps its key's type, unit and choice."""
     check_fields(declared, "attribute")
     if declared == kind.attributes:
         return
@@ -395,7 +512,7 @@ def set_kind_attributes(
             f"The kind {kind.key} already declares other attributes; change them with `updateEntityKind`"
         )
     new = {spec["key"]: spec for spec in declared}
-    for old in kind.attributes:
+    for old in [*kind.attributes, *kind.archived_attributes]:
         key = old["key"]
         held = models.Entity.objects.filter(kind=kind, attributes__has_key=key)
         if key not in new or not held.exists():
@@ -413,8 +530,73 @@ def set_kind_attributes(
             raise ValueError(
                 f"Entities of {kind.key} hold `{key}` = {', '.join(in_use)}; keep those choices"
             )
-    kind.attributes = declared
-    kind.save(update_fields=["attributes"])
+    archived = [
+        *(a for a in kind.archived_attributes if a["key"] not in new),
+        *(
+            a
+            for a in kind.attributes
+            if a["key"] not in new
+            and all(b["key"] != a["key"] for b in kind.archived_attributes)
+        ),
+    ]
+    kind.attributes, kind.archived_attributes = declared, archived
+    kind.save(update_fields=["attributes", "archived_attributes"])
+    if marks_checked:
+        check_marks(kind)
+
+
+def check_marks(kind: models.EntityKind) -> None:
+    """Each column a behaviour marks is in use and of its type."""
+    active = {a["key"]: a for a in kind.attributes}
+    for key, type_ in models.KindBehaviour.objects.filter(
+        kind=kind, attribute__isnull=False
+    ).values_list("attribute", "type"):
+        word, column_type = str(type_).lower(), enums.COLUMN_TYPES[str(type_)]
+        if key not in active:
+            raise ValueError(
+                f"`{key}` holds what each {kind.key} {word}; take that behaviour away before archiving it"
+            )
+        if active[key]["type"] != column_type:
+            raise ValueError(
+                f"`{key}` holds what each {kind.key} {word}: it stays a {column_type}"
+            )
+
+
+def delete_archived_attribute(kind: models.EntityKind, key: str) -> int:
+    """Delete an archived column and every value of it (an admin's, deliberately); their history keeps them. How many entities lost one."""
+    if any(a["key"] == key for a in kind.attributes):
+        raise ValueError(f"`{key}` is in use on {kind.key}: archive it first")
+    if all(a["key"] != key for a in kind.archived_attributes):
+        raise ValueError(f"{kind.key} has no archived column `{key}`")
+    held = models.Entity.objects.filter(kind=kind, attributes__has_key=key)
+    count = 0
+    for entity in held:
+        entity.attributes = {k: v for k, v in entity.attributes.items() if k != key}
+        entity.save(update_fields=["attributes"])
+        count += 1
+    kind.archived_attributes = [a for a in kind.archived_attributes if a["key"] != key]
+    kind.save(update_fields=["archived_attributes"])
+    return count
+
+
+def check_kind_lists(kind: models.EntityKind, values: dict) -> None:
+    """A KINDS value names kinds of the entity's organization, never its own kind."""
+    kinds = {a["key"] for a in kind.attributes if a["type"] == "KINDS"}
+    for key in kinds & set(values):
+        ids = [str(i) for i in values[key]]
+        found = set(
+            str(pk)
+            for pk in models.EntityKind.objects.filter(
+                organization_id=kind.organization_id,  # pyright: ignore[reportAttributeAccessIssue]
+                pk__in=[i for i in ids if i.isdigit()],
+            ).values_list("pk", flat=True)
+        )
+        missing = [i for i in ids if i not in found]
+        if missing:
+            raise ValueError(f"`{key}`: there is no kind {', '.join(missing)}")
+        if str(kind.pk) in ids:
+            raise ValueError(f"`{key}`: an entity of {kind.key} cannot name its own kind")
+        values[key] = list(dict.fromkeys(ids))
 
 
 # --- the part_of tree -----------------------------------------------------------------------
@@ -477,6 +659,10 @@ def check_fields(declared: list[dict], what: str) -> None:
             raise ValueError(
                 f"Only a CHOICE takes `choices`; the {what} `{spec['key']}` is a {spec['type']}"
             )
+        if spec["type"] in ("KINDS", "PEAKS") and what != "attribute":
+            raise ValueError(
+                f"Only an attribute is a {spec['type']}; the {what} `{spec['key']}` is not"
+            )
 
 
 def checked_values(
@@ -504,6 +690,13 @@ def checked_values(
             raise ValueError(
                 f"{what}: `{key}` is one of {spec.get('choices')}, not {value!r}"
             )
+        if type_ == "PEAKS":
+            value = _peaks(value, f"{what}: `{key}`")
+        if type_ == "KINDS" and not all(
+            isinstance(i, (str, int)) and not isinstance(i, bool) and str(i).isdigit()
+            for i in value
+        ):
+            raise ValueError(f"{what}: `{key}` is a list of kind ids, not {value!r}")
         if type_ == "DATE":
             try:
                 value = datetime.date.fromisoformat(value).isoformat()
