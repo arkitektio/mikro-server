@@ -11,8 +11,7 @@ from strawberry.scalars import JSON
 
 from core import types as core_types
 from core.logic.descriptor_filter import DescriptorOperator
-from core import models as core_models
-from core.scoping import for_org, get_for_org
+from core.scoping import get_for_org
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Client, Task, User
 from core.types.lineage import MeasuredNode
@@ -664,6 +663,7 @@ class ProtocolVersion:
     action: str | None
     roles: list[ProtocolRole]
     parameters: list[Parameter]
+    protocol_id: strawberry.Private[int]
 
     @strawberry.field(
         description="The pictures its document shows (`media` of its `img` nodes), in order"
@@ -672,10 +672,11 @@ class ProtocolVersion:
         ids = logic.document_media(self.document)
         if not ids:
             return []
-        found = {
-            str(s.pk): s
-            async for s in for_org(core_models.MediaStore, info).filter(pk__in=ids)
-        }
+        # Through the protocol's links, not the stores' own scope: whoever reads the protocol sees its pictures.
+        links = models.ProtocolMedia.objects.filter(
+            protocol_id=self.protocol_id, store_id__in=ids
+        ).select_related("store")
+        found = {str(link.store_id): link.store async for link in links}
         return [cast(MediaStore, found[i]) for i in ids if i in found]
 
     @classmethod
@@ -683,6 +684,7 @@ class ProtocolVersion:
         r: object = row
         return cls(
             id=strawberry.ID(str(r.history_id)),  # type: ignore[attr-defined]
+            protocol_id=r.id,  # type: ignore[attr-defined]
             number=number,
             date=r.history_date,  # type: ignore[attr-defined]
             change=r.history_change_reason,  # type: ignore[attr-defined]
