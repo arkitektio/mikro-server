@@ -391,7 +391,7 @@ class ProtocolFilter(IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}roles__contains": [{"categories": [value.value]}]})
 
     @kante.filter_field(
-        description="Only protocols this entity can take part in: a role (IN) admits its kind, the implicit `reagent` role included"
+        description="Only protocols this entity can take part in: a role (ACTED_ON or APPLIED) admits its kind, the implicit `reagent` role included"
     )
     def playable_by(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}id__in": logic.playable_protocol_ids(info, str(value))})

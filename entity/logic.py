@@ -478,14 +478,18 @@ def version_number(row: object) -> int:
 
 
 def _check_declarations(info: Info, roles: list[dict], parameters: list[dict]) -> None:
+    """Checks the declarations, and gives a role saying no `direction` its inferred one (in place)."""
     keys = [role["key"] for role in roles]
     if len(keys) != len(set(keys)):
         raise ValueError(f"Each role key is declared once: {keys}")
     check_fields(parameters, "parameter")
     for role in roles:
         check_fields(role.get("parameters") or [], f"role `{role['key']}` parameter")
-        for key in role.get("kinds") or []:
-            ensure_kind(info, key)
+        kinds = [ensure_kind(info, key) for key in role.get("kinds") or []]
+        if not role.get("direction"):
+            role["direction"] = inferred_direction(
+                role, [kind.category for kind in kinds]
+            )
         if role.get("max") is not None and role["max"] < (role.get("min") or 0):
             raise ValueError(
                 f"Role `{role['key']}` takes at most {role['max']} but at least {role['min']}"
@@ -643,7 +647,7 @@ def record_event(
             )
         if spec.kind is not None and role["direction"] != "OUT":
             raise ValueError(
-                f"Only an OUT role brings out a new entity; `{spec.role}` is IN"
+                f"Only an OUT role brings out a new entity; `{spec.role}` is {role['direction']}"
             )
         values.append(
             checked_values(
@@ -714,7 +718,7 @@ def record_event(
 #: Every protocol takes reagents, as many as were used: in this role, unless it declares its own `reagent`.
 REAGENT_ROLE = {
     "key": "reagent",
-    "direction": "IN",
+    "direction": "APPLIED",
     "kinds": [],
     "categories": ["REAGENT"],
     "min": 0,
@@ -729,6 +733,36 @@ def roles_of(declared: list[dict]) -> dict[str, dict]:
     return roles
 
 
+def inferred_direction(role: dict, kind_categories: list[str]) -> str:
+    """A role saying no direction: APPLIED when everything it admits is a reagent, ACTED_ON otherwise.
+
+    ``kind_categories`` are the categories of the kinds it names. A role admitting anything is ACTED_ON.
+    """
+    admitted = [*(role.get("categories") or []), *kind_categories]
+    reagent = enums.KindCategoryChoices.REAGENT.value
+    return "APPLIED" if admitted and all(c == reagent for c in admitted) else "ACTED_ON"
+
+
+def applied_roles(declared: list[dict]) -> frozenset[str]:
+    """The keys of a protocol's APPLIED roles, the implicit `reagent` included unless redeclared."""
+    return frozenset(
+        key
+        for key, role in roles_of(declared).items()
+        if role["direction"] == "APPLIED"
+    )
+
+
+def applied_roles_by_event(events: Iterable[int]) -> dict[int, frozenset[str]]:
+    """Each event's APPLIED role keys, read from the protocol version it followed."""
+    rows = models.ProtocolEvent.objects.filter(pk__in=list(events)).values_list(
+        "pk", "protocol_version__roles", "protocol__roles"
+    )
+    return {
+        pk: applied_roles(pinned if pinned is not None else current)
+        for pk, pinned, current in rows
+    }
+
+
 def admits(role: dict, kind: models.EntityKind) -> bool:
     """Whether an entity of ``kind`` can fill ``role``: a role naming no kinds and no categories takes anything."""
     kinds, categories = role.get("kinds") or [], role.get("categories") or []
@@ -736,13 +770,13 @@ def admits(role: dict, kind: models.EntityKind) -> bool:
 
 
 def playable_protocol_ids(info: Info, entity: str) -> list[int]:
-    """The protocols with a role, implicit `reagent` included, this entity can take part in (IN)."""
+    """The protocols with a role, implicit `reagent` included, this entity can take part in (not OUT)."""
     kind = get_for_org(models.Entity, info, pk=entity).kind
     return [
         protocol.pk
         for protocol in for_org(models.Protocol, info).only("id", "roles")
         if any(
-            role.get("direction") == "IN" and admits(role, kind)
+            role.get("direction") != "OUT" and admits(role, kind)
             for role in roles_of(protocol.roles).values()
         )
     ]

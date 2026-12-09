@@ -71,13 +71,13 @@ class ProjectGroupInput:
 
 
 @strawberry.input(
-    description="A protocol blinded users are kept from: USED hides its values and reagents (and `roles`), ALL its events"
+    description="A protocol blinded users are kept from: USED hides its values and what was applied (and `roles`), ALL its events"
 )
 class BlindToInput:
     protocol: strawberry.ID
     hide: enums.BlindHide = enums.BlindHide.USED
     roles: list[str] | None = strawberry.field(
-        default=None, description="Roles withheld besides the reagents (USED)"
+        default=None, description="Roles withheld besides the APPLIED ones (USED)"
     )
 
 

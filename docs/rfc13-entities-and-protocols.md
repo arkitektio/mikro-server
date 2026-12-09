@@ -148,9 +148,9 @@ its sources by ordinary derivation edges.
 
 ### `Protocol`
 
-- `name`, `description`, `roles` (list of `{key, direction: IN|OUT, kinds: [EntityKind key], categories, min, max, parameters}`;
+- `name`, `description`, `roles` (list of `{key, direction: ACTED_ON|APPLIED|OUT, kinds: [EntityKind key], categories, min, max, parameters}`;
   `categories: [REAGENT]` admits any reagent; every protocol also takes an implicit optional `reagent`
-  role, `roles` lists it as `implicit`, so the reagents used are always recordable),
+  role (APPLIED), `roles` lists it as `implicit`, so the reagents used are always recordable),
   `parameters` (`{key, type, unit, choices}`; types FLOAT, INT, STRING, BOOL, CHOICE, DATE). A role's
   `parameters` are what each of its participants carries.
 - `document` (optional): the written steps, a rich-text document (Plate nodes); its text is stored as
@@ -161,6 +161,25 @@ its sources by ordinary derivation edges.
   the original's pin. Never reconstructed from timestamps: a record entered late would get the wrong one.
 - `action` (optional): the rekuest action that performs it.
 - Hosted as `@mikro/protocol`.
+
+### Role directions
+
+Whether a thing is a subject or a reagent depends on the event, not on the thing: a cell line is
+acted on when passaged and applied in a transplant, an AAV lot is applied in an injection and acted
+on in its titration. So it is the **role's** `direction`, never a table or the kind:
+
+- `ACTED_ON`: the event happens to it and it carries on (the mouse injected, the slice stained).
+- `APPLIED`: put in or used up (the virus lot, the antibody, the fixative).
+- `OUT`: made by the event (the slices cut); only an OUT role makes a new entity.
+
+A role declared without one is APPLIED when everything it admits is a reagent (its `categories` and
+its kinds' categories), ACTED_ON otherwise. The kind's category is that default and the pickers'
+hint, never a rule. Readers ask the role: blinding's USED withholds every APPLIED role of the
+version an event followed (plus listed `roles`); labelling counts only APPLIED participants as put
+onto the sample, and the measured sample itself never. Subject/applied is not
+independent/dependent: a project's groups (its rules) are the independent variables, whether they
+pick by what was applied or by the subject's attributes; measurements are the dependent ones.
+Migration `entity/0015` split the former `IN`, history rows included.
 
 ### `ProtocolEvent` and `Participant`
 

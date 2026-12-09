@@ -127,9 +127,12 @@ class ChannelEvidence(str, Enum):
     DERIVED = "DERIVED"
 
 
-@strawberry.enum(description="Whether a role takes entities in, or brings them out")
+@strawberry.enum(
+    description="How a role takes part: ACTED_ON (the event happens to it and it carries on: the mouse injected, the slice stained), APPLIED (put in or used up: the virus lot, the antibody, the fixative), OUT (made by the event: the slices cut)"
+)
 class RoleDirection(str, Enum):
-    IN = "IN"
+    ACTED_ON = "ACTED_ON"
+    APPLIED = "APPLIED"
     OUT = "OUT"
 
 

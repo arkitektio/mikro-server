@@ -446,7 +446,7 @@ class ProtocolRole:
     )
     implicit: bool = strawberry.field(
         default=False,
-        description="Every protocol has it without declaring it: `reagent`, the reagents used",
+        description="Every protocol has it without declaring it: `reagent`, the reagents used (APPLIED)",
     )
 
 
@@ -605,7 +605,7 @@ class ProtocolEvent(OrgScoped):
     superseded_by: list["ProtocolEvent"]
 
     @kante.django_field(
-        description="Who took part, in which role; reagents withheld from a user blind to what was used"
+        description="Who took part, in which role; APPLIED roles withheld from a user blind to what was used"
     )
     def participants(self, info: Info) -> list["Participant"]:
         event = cast(models.ProtocolEvent, self)
@@ -768,7 +768,7 @@ class GroupAllocation:
 
 
 @strawberry.type(
-    description="A protocol blinded users are kept from: USED hides its values and reagents (and `roles`), ALL its events"
+    description="A protocol blinded users are kept from: USED hides its values and what was applied (and `roles`), ALL its events"
 )
 class BlindTo:
     protocol: Protocol

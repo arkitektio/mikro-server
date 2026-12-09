@@ -260,14 +260,16 @@ def channel_labelling(info: Info, dataset_id: str) -> Labelling:
     if acquired is not None:
         events = events.filter(start__lte=acquired)
     event_by_id = {e.pk: e for e in events}
-    # What was put onto the sample: its events' participants, the sample itself (subjects) not.
+    # What was put onto the sample: its events' APPLIED participants, never the sample itself.
+    applied_roles = logic.applied_roles_by_event(event_by_id)
     applied: dict[int, set[int]] = defaultdict(set)
-    for kind_id, event_id in (
+    for kind_id, event_id, role in (
         models.Participant.objects.filter(event_id__in=event_by_id)
         .exclude(entity_id__in=context)
-        .values_list("entity__kind_id", "event_id")
+        .values_list("entity__kind_id", "event_id", "role")
     ):
-        applied[kind_id].add(event_id)
+        if role in applied_roles.get(event_id, ()):
+            applied[kind_id].add(event_id)
     sample = set(
         models.Entity.objects.filter(pk__in=context).values_list("kind_id", flat=True)
     )

@@ -60,9 +60,6 @@ def withheld_q(view: View) -> Q:
 
 EMPTY = View(codes={}, hidden_events=frozenset(), withheld={}, projects=frozenset())
 
-#: Withheld under USED whatever the project says: the reagents used.
-USED_ROLES = frozenset({"reagent"})
-
 
 def assign_codes(project: models.Project, members: list[int]) -> dict[int, str]:
     """Codes for the members, shuffled once; a later member gets the next number."""
@@ -97,6 +94,7 @@ def _with_parts(top: dict[int, str]) -> dict[int, str]:
 
 def _compute(info: Info) -> View:
     from entity import design
+    from entity.logic import applied_roles_by_event
 
     request = info.context.request
     sub = getattr(getattr(request, "user", None), "sub", None)
@@ -142,9 +140,10 @@ def _compute(info: Info) -> View:
             if spec.get("hide") == "ALL":
                 hidden.update(events)
                 continue
-            roles = USED_ROLES | set(spec.get("roles") or [])
-            for pk in events:
-                withheld[pk] = withheld.get(pk, frozenset()) | roles
+            # Withheld under USED whatever the project says: the APPLIED roles of the version it followed.
+            listed = frozenset(spec.get("roles") or [])
+            for pk, applied in applied_roles_by_event(events).items():
+                withheld[pk] = withheld.get(pk, frozenset()) | applied | listed
     if not projects:
         return EMPTY
     return View(

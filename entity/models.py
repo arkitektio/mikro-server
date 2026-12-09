@@ -543,7 +543,7 @@ class Protocol(Described, Made):
     )
     roles = models.JSONField(
         default=list,
-        help_text="[{key, direction: IN|OUT, kinds, categories, min, max, parameters}]; a role's parameters each of its participants carries",
+        help_text="[{key, direction: ACTED_ON|APPLIED|OUT, kinds, categories, min, max, parameters}]; a role's parameters each of its participants carries",
     )
     parameters = models.JSONField(
         default=list, help_text="[{key, type, unit, choices}]"

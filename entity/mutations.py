@@ -497,7 +497,7 @@ def delete_class_mention(info: Info, input: DeleteMentionInput) -> strawberry.ID
 
 class RoleModel(BaseModel):
     key: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
-    direction: enums.RoleDirection = enums.RoleDirection.IN
+    direction: enums.RoleDirection | None = None
     kinds: list[str] | None = None
     categories: list[enums.KindCategory] | None = None
     min: int = Field(default=0, ge=0)
@@ -516,11 +516,14 @@ class CreateProtocolInputModel(BaseModel):
 
 @kante.pydantic_input(
     RoleModel,
-    description="A role events fill: who goes in (IN) or comes out (OUT), of which kinds, how many",
+    description="A role events fill: what is acted on (ACTED_ON), applied (APPLIED) or comes out (OUT), of which kinds, how many",
 )
 class RoleInput:
     key: str
-    direction: enums.RoleDirection = enums.RoleDirection.IN
+    direction: enums.RoleDirection | None = strawberry.field(
+        default=None,
+        description="Omitted: APPLIED when everything it admits is a reagent (its categories and its kinds'), ACTED_ON otherwise",
+    )
     kinds: list[str] | None = strawberry.field(
         default=None, description="Kind keys it admits; with `categories` empty, any"
     )

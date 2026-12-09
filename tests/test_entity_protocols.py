@@ -421,3 +421,115 @@ async def test_a_blinded_attribute_is_left_out(
     assert (await run(owner, read, {"id": mouse_id}))["entity"]["attributes"][
         "genotype"
     ] == "KO"
+
+
+ROLES = "query R($id: ID!) { protocol(id: $id) { roles { key direction implicit } } }"
+
+
+async def _injection(ctx: HttpContext) -> tuple[str, str, str]:
+    """An injection protocol, a mouse and a virus lot: the mouse ACTED_ON, the virus APPLIED (inferred)."""
+    await run(ctx, KIND, {"input": MOUSE})
+    await run(ctx, KIND, {"input": {"key": "AAV", "category": "REAGENT"}})
+    protocol = {
+        "name": "Injection",
+        "roles": [
+            {"key": "subject", "kinds": ["Mouse"], "min": 1},
+            {"key": "virus", "kinds": ["AAV"]},
+            {"key": "slices", "direction": "OUT", "categories": ["SPECIMEN"]},
+        ],
+    }
+    proto = (await run(ctx, PROTOCOL, {"input": protocol}))["createProtocol"]["id"]
+    mouse = {"kindKey": "Mouse", "name": "M1"}
+    mouse_id = (await run(ctx, ENTITY, {"input": mouse}))["createEntity"]["id"]
+    lot = {"kindKey": "AAV", "name": "Lot 2291"}
+    lot_id = (await run(ctx, ENTITY, {"input": lot}))["createEntity"]["id"]
+    return proto, mouse_id, lot_id
+
+
+async def test_a_role_without_a_direction_is_applied_when_it_admits_only_reagents(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    proto, _, _ = await _injection(ctx)
+    roles = (await run(ctx, ROLES, {"id": proto}))["protocol"]["roles"]
+    assert roles == [
+        {"key": "subject", "direction": "ACTED_ON", "implicit": False},
+        {"key": "virus", "direction": "APPLIED", "implicit": False},
+        {"key": "slices", "direction": "OUT", "implicit": False},
+        {"key": "reagent", "direction": "APPLIED", "implicit": True},
+    ]
+    # Said explicitly, a direction is kept: a cell line can be applied (a transplant).
+    update = """
+    mutation U($input: UpdateProtocolInput!) { updateProtocol(input: $input) { id } }
+    """
+    turned = {"key": "subject", "kinds": ["Mouse"], "direction": "APPLIED"}
+    await run(ctx, update, {"input": {"id": proto, "roles": [turned]}})
+    roles = (await run(ctx, ROLES, {"id": proto}))["protocol"]["roles"]
+    assert roles[0] == {"key": "subject", "direction": "APPLIED", "implicit": False}
+
+
+async def test_only_an_out_role_makes_a_new_entity(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    proto, mouse_id, _ = await _injection(ctx)
+    event = {
+        "protocol": proto,
+        "start": "2026-12-01T09:00:00Z",
+        "participants": [
+            {"role": "subject", "entity": mouse_id},
+            {"role": "virus", "kindKey": "AAV", "name": "Lot 9"},
+        ],
+    }
+    assert "`virus` is APPLIED" in await errors(ctx, EVENT, {"input": event})
+
+
+async def test_blind_to_used_withholds_every_applied_role(
+    authenticated_context: HttpContext, bot_context: HttpContext
+) -> None:
+    owner = authenticated_context
+    proto, mouse_id, lot_id = await _injection(owner)
+    event = {
+        "protocol": proto,
+        "start": "2026-12-01T09:00:00Z",
+        "participants": [
+            {"role": "subject", "entity": mouse_id},
+            {"role": "virus", "entity": lot_id},
+        ],
+    }
+    event_id = (await run(owner, EVENT, {"input": event}))["recordProtocolEvent"]["id"]
+    design = {
+        "name": "Study",
+        "entities": [mouse_id],
+        "blind": ["2"],
+        "blindTo": [{"protocol": proto, "hide": "USED"}],
+    }
+    await run(
+        owner,
+        "mutation D($input: DesignProjectInput!) { designProject(input: $input) { id } }",
+        {"input": design},
+    )
+    read = "query R($id: ID!) { protocolEvent(id: $id) { withheld participants { role } } }"
+    seen = (await run(bot_context, read, {"id": event_id}))["protocolEvent"]
+    assert seen == {"withheld": True, "participants": [{"role": "subject"}]}
+    unblind = (await run(owner, read, {"id": event_id}))["protocolEvent"]
+    assert sorted(p["role"] for p in unblind["participants"]) == ["subject", "virus"]
+
+
+async def test_the_migration_splits_in_by_what_a_role_admits() -> None:
+    import importlib
+
+    split = importlib.import_module(
+        "entity.migrations.0015_acted_on_and_applied"
+    )._split
+    kinds = {"Mouse": "SUBJECT", "AAV": "REAGENT", "Sample": "OTHER"}
+    cases = [
+        ({"key": "subject", "kinds": ["Mouse"]}, "ACTED_ON"),
+        ({"key": "virus", "kinds": ["AAV"]}, "APPLIED"),
+        ({"key": "mix", "kinds": ["AAV", "Sample"]}, "ACTED_ON"),
+        ({"key": "reagent", "categories": ["REAGENT"]}, "APPLIED"),
+        ({"key": "anything"}, "ACTED_ON"),
+    ]
+    for role, direction in cases:
+        assert split({**role, "direction": "IN"}, kinds)["direction"] == direction
+    assert split({"key": "out", "direction": "OUT"}, kinds)["direction"] == "OUT"
