@@ -48,6 +48,7 @@ from core.types.layers import layer_types
 from core.types.lenses import lens_types
 from embeddings.strawberry import scalar_map as embedding_scalars
 from entity import design_mutations as entity_design
+from entity import feature_options as entity_feature_options
 from entity import mutations as entity_mutations
 from entity import tags as entity_tags
 from entity import types as entity_types
@@ -330,6 +331,10 @@ class Query:
         description="List projects: pieces of work and the entities they cover"
     )
     project: entity_types.Project = field(description="Get a project by ID")
+    feature_options = field(
+        resolver=entity_feature_options.feature_options,
+        description="The features of things a place (a dataset, a shape: its identifier and id) may link to, as `soma of Neuron 7`, matching every word typed",
+    )
     readout_table = field(
         resolver=entity_types.readout_table,
         description="A project's readout read now: one row per member (a slot's), one value per measure, with warnings where a value is missing or doubtful. Values are worked out on every read; blinded users get rows without them. Paged by entity id",
@@ -1314,8 +1319,9 @@ class Mutation:
         description="Relabel, redescribe or recategorize a kind",
     )
     add_kind_feature = mutation(
+        roles=[CURATOR],
         resolver=entity_mutations.add_kind_feature,
-        description="Add one feature to a kind (anyone): a new part to link to, taking what it says may link to it",
+        description="Add one feature to a kind (curators): a new part to link to, taking what it says may link to it",
     )
     set_kind_features = mutation(
         roles=[CURATOR],

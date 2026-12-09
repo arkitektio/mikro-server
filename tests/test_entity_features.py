@@ -126,7 +126,7 @@ mutation A($input: AddKindFeatureInput!) { addKindFeature(input: $input) { featu
 """
 
 
-async def test_anyone_adds_a_feature_but_not_one_the_kind_has(
+async def test_a_curator_adds_a_feature_but_not_one_the_kind_has(
     authenticated_context: HttpContext, editor_context: HttpContext
 ) -> None:
     _, kind = await neuron(authenticated_context)
@@ -136,9 +136,12 @@ async def test_anyone_adds_a_feature_but_not_one_the_kind_has(
         {"input": {"kind": kind, "features": NEURON_FEATURES}},
     )
     added = {"key": "dendrite", "label": "Dendrite", "linkables": [OUTLINE]}
+    await refused(editor_context, ADD, {"input": {"kind": kind, "feature": added}})
 
     features = (
-        await run(editor_context, ADD, {"input": {"kind": kind, "feature": added}})
+        await run(
+            authenticated_context, ADD, {"input": {"kind": kind, "feature": added}}
+        )
     )["addKindFeature"]["features"]
     assert [f["key"] for f in features] == [
         "general",
@@ -149,7 +152,9 @@ async def test_anyone_adds_a_feature_but_not_one_the_kind_has(
     ]
     assert features[-1]["linkables"] == [{"identifier": "@mikro/annotation"}]
     assert "already has the feature `soma`" in await refused(
-        editor_context, ADD, {"input": {"kind": kind, "feature": {"key": "soma"}}}
+        authenticated_context,
+        ADD,
+        {"input": {"kind": kind, "feature": {"key": "soma"}}},
     )
 
 
@@ -376,3 +381,100 @@ async def test_a_new_measurement_says_which_feature_its_data_is_about(
         },
     )
     assert recorded["recordMeasurement"]["measured"] == [{"feature": "soma"}]
+
+
+OPTIONS = """
+query O($identifier: String!, $id: ID!, $search: String, $values: [String!]) {
+  featureOptions(identifier: $identifier, id: $id, search: $search, values: $values) { value label group }
+}
+"""
+
+
+async def test_a_place_is_offered_the_features_of_things_it_may_link_to(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    cell, kind = await neuron(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
+    scene = str((await seed.create_scene(ctx)).pk)
+    point = await draw(ctx, scene, "POINT", [[1.0, 1.0, 3.0]])
+    image = await seed.create_array_dataset(
+        ctx, "Calcium", axes=seed.YX_AXES, shapes=[[8, 8]]
+    )
+
+    async def offered(identifier: str, id: str, search: str | None) -> list[str]:
+        data = await run(
+            ctx, OPTIONS, {"identifier": identifier, "id": id, "search": search}
+        )
+        return [o["label"] for o in data["featureOptions"]]
+
+    assert await offered("@mikro/annotation", point, "neuron 7") == [
+        "Neuron 7",
+        "ais of Neuron 7",
+        "ais › start of Neuron 7",
+    ]
+    assert await offered("@mikro/arraydataset", str(image.pk), "soma") == [
+        "soma of Neuron 7"
+    ]
+    assert await offered("@mikro/arraydataset", str(image.pk), "start") == []
+    back = await run(
+        ctx,
+        OPTIONS,
+        {
+            "identifier": "@mikro/annotation",
+            "id": point,
+            "values": [f"{cell}:ais.start"],
+        },
+    )
+    assert back["featureOptions"] == [
+        {
+            "value": f"{cell}:ais.start",
+            "label": "ais › start of Neuron 7",
+            "group": "Neuron",
+        }
+    ]
+
+
+async def test_what_a_place_links_to_and_what_was_linked_lately_come_first(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    cell, kind = await neuron(ctx)
+    await neuron(ctx, "Neuron 8")
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
+    first, second = [
+        await seed.create_array_dataset(ctx, name, axes=seed.YX_AXES, shapes=[[8, 8]])
+        for name in ("Calcium 1", "Calcium 2")
+    ]
+    anchor = await core_models.CoordinateAnchor.objects.acreate(
+        dataset=first, organization=ctx.request.organization, coordinates={}
+    )
+    await run(
+        ctx,
+        MENTION,
+        {
+            "input": {
+                "verb": "MEASURES",
+                "entity": cell,
+                "source": {"anchor": str(anchor.pk)},
+                "feature": "soma",
+            }
+        },
+    )
+
+    async def top(dataset: core_models.ArrayDataset) -> dict:
+        data = await run(
+            ctx,
+            """query O($identifier: String!, $id: ID!) { featureOptions(identifier: $identifier, id: $id) { label description } }""",
+            {"identifier": "@mikro/arraydataset", "id": str(dataset.pk)},
+        )
+        return data["featureOptions"][0]
+
+    assert await top(first) == {
+        "label": "soma of Neuron 7",
+        "description": "Neuron · linked here",
+    }
+    assert await top(second) == {
+        "label": "soma of Neuron 7",
+        "description": "Neuron · linked lately",
+    }

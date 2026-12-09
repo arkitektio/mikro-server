@@ -4,7 +4,7 @@ A kind declares its features (``EntityKind.features``); ``general``, the whole t
 there. Every mention names one, and is held to the feature's linkables: what may link to it,
 whether it *is* the feature (MARKS, CLASSIFIES: a shape, a mask label) or data *about* it
 (MEASURES, LABELS: an image of the soma). Only an *is* link counts against its cardinality.
-Anyone may add a feature (``add_feature``); curators declare the whole list.
+Curators add a feature (``add_feature``) or declare the whole list.
 
 A linkable is a structure identifier and, for one of mikro's own, a port-style ``requires`` on
 its descriptors. mikro reads only its own descriptors, so another service's identifier is
@@ -214,7 +214,7 @@ def set_kind_features(kind: models.EntityKind, features: list[dict]) -> None:
 
 
 def add_feature(kind: models.EntityKind, feature: dict) -> dict:
-    """Add one feature to a kind's list, as anyone linking may: refused when the kind has one of its key."""
+    """Add one feature to a kind's list: refused when the kind has one of its key."""
     key = feature.get("key") or ""
     if any(f["key"] == key for f in declared(kind)):
         raise ValueError(f"{kind.key} already has the feature `{key}`: pick it")
@@ -290,10 +290,18 @@ def _spelled(linkable: dict) -> str:
     return f"{linkable['identifier']} ({said})"
 
 
+def fits(feature: dict, place: Place) -> bool:
+    """Whether a place may link to the feature: one of its linkables fits. No linkables take anything."""
+    linkables = feature.get("linkables") or []
+    return not linkables or any(
+        _fits_linkable(place, linkable) for linkable in linkables
+    )
+
+
 def check_fits(feature: dict, kind: models.EntityKind, place: Place) -> None:
     """Refuse a place the feature does not take: none of its linkables fits. No linkables take anything."""
     linkables = feature.get("linkables") or []
-    if not linkables or any(_fits_linkable(place, linkable) for linkable in linkables):
+    if fits(feature, place):
         return
     takes = "; ".join(_spelled(linkable) for linkable in linkables)
     raise ValueError(
