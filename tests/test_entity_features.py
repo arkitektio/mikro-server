@@ -294,3 +294,39 @@ async def test_a_feature_links_hold_cannot_be_dropped_or_narrowed_past_them(
         ctx, FEATURES, {"input": {"kind": kind, "features": narrowed}}
     )
     assert cell
+
+
+RECORD = """
+mutation R($input: RecordMeasurementInput!) { recordMeasurement(input: $input) { id measured { feature } } }
+"""
+
+
+async def test_a_new_measurement_says_which_feature_its_data_is_about(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    cell, kind = await neuron(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
+    trace = await seed.create_array_dataset(
+        ctx, "Calcium", axes=seed.YX_AXES, shapes=[[8, 8]]
+    )
+    anchor = await core_models.CoordinateAnchor.objects.acreate(
+        dataset=trace, organization=ctx.request.organization, coordinates={}
+    )
+    recorded = await run(
+        ctx,
+        RECORD,
+        {
+            "input": {
+                "start": "2026-12-09T09:00:00Z",
+                "measured": [
+                    {
+                        "source": {"anchor": str(anchor.pk)},
+                        "entity": cell,
+                        "feature": "soma",
+                    }
+                ],
+            }
+        },
+    )
+    assert recorded["recordMeasurement"]["measured"] == [{"feature": "soma"}]

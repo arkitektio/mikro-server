@@ -1255,6 +1255,7 @@ class MeasuredSpec:
     entity: str
     region: str | None = None
     region_key: str | None = None
+    feature: str = features.GENERAL
 
 
 def measurement_head(event: models.MeasurementEvent) -> models.MeasurementEvent:
@@ -1371,5 +1372,6 @@ def record_measurement(
                 source=spec.source,
                 event=event,
                 region=resolve_region(info, id=spec.region, key=spec.region_key),
+                feature=spec.feature,
             )
     return event

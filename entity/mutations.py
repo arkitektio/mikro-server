@@ -942,6 +942,10 @@ class MeasuredInput:
     region_key: str | None = strawberry.field(
         default=None, description="As `region`, by key (made as a REGION on first ask)"
     )
+    feature: str = strawberry.field(
+        default="general",
+        description="Which feature of it the data is about: `general` (the whole thing), `soma`",
+    )
 
 
 @strawberry.input(
@@ -982,6 +986,7 @@ def record_measurement(
                 entity=str(item.entity),
                 region=item.region,
                 region_key=item.region_key,
+                feature=item.feature,
             )
             for item in input.measured or []
         ],
