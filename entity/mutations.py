@@ -653,6 +653,31 @@ def set_project_readout(
     )
 
 
+@strawberry.input(
+    description="Say a table is what a readout read: the version, and how many members. Refused to anyone blind to its project"
+)
+class RecordReadoutExportInput:
+    readout: strawberry.ID = strawberry.field(description="The readout version it read")
+    table: strawberry.ID = strawberry.field(description="The table it wrote")
+    rows: int = strawberry.field(description="How many members it read")
+
+
+def record_readout_export(
+    info: Info, input: RecordReadoutExportInput
+) -> types.ReadoutExport:
+    from core import models as core_models
+
+    return cast(
+        types.ReadoutExport,
+        readouts.record_export(
+            info,
+            get_for_org(models.ProjectReadout, info, pk=input.readout),
+            get_for_org(core_models.TableDataset, info, pk=input.table),
+            input.rows,
+        ),
+    )
+
+
 @transaction.atomic
 def set_kind_features(info: Info, input: SetKindFeaturesInput) -> types.EntityKind:
     kind = get_for_org(models.EntityKind, info, pk=input.kind)

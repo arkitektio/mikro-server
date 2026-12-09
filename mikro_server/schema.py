@@ -1391,6 +1391,10 @@ class Mutation:
         resolver=entity_mutations.set_project_readout,
         description="Set what a project's members are read by: its readout's rows and measures, as a new version (unless nothing changed). Its owner only",
     )
+    record_readout_export = mutation(
+        resolver=entity_mutations.record_readout_export,
+        description="Say a table is what a project's readout read (its version, how many members): what an export does once it has written the table. Refused to anyone blind to the project",
+    )
     design_project = mutation(
         resolver=entity_design.design_project,
         description="Make a project or change its design in one go: name, layout (slots that decide what may be in it, and whom a rule brings in), groups (sorted by recorded events), members to add, users to keep blind",

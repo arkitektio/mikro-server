@@ -396,3 +396,122 @@ async def test_a_slot_names_the_kinds_its_readout_reads_by_id(
     assert (await run(ctx, SET, {"input": readout}))["setProjectReadout"][
         "version"
     ] == 1
+
+
+EXPORT = """
+mutation X($input: RecordReadoutExportInput!) {
+  recordReadoutExport(input: $input) { rows readout { version } table { id } }
+}
+"""
+EXPORTS = "query E($id: ID!) { project(id: $id) { readoutExports { rows readout { version } } } }"
+PAGE = """
+query P($project: ID!, $after: ID, $limit: Int) {
+  readoutTable(project: $project, after: $after, limit: $limit) { total rows { entity { id } } }
+}
+"""
+
+
+async def bare_table(ctx: HttpContext, name: str) -> str:
+    from asgiref.sync import sync_to_async
+
+    from tests.seed import _seed_parquet_store_sync
+
+    store = await sync_to_async(_seed_parquet_store_sync)(ctx, key=f"{name}.parquet")
+    table = await core_models.TableDataset.objects.acreate(
+        name=name,
+        store=store,
+        creator=ctx.request.user,
+        organization=ctx.request.organization,
+    )
+    return str(table.pk)
+
+
+async def test_an_export_names_the_version_it_read_and_pages_by_entity(
+    authenticated_context: HttpContext, bot_context: HttpContext
+) -> None:
+    owner = authenticated_context
+    cell, _, _ = await study(owner)
+    others = [(await neuron(owner, f"Neuron {n}"))[0] for n in (8, 9)]
+    project = (
+        await run(
+            owner, PROJECT, {"input": {"name": "All", "entities": [cell, *others]}}
+        )
+    )["createProject"]["id"]
+    readout = (
+        await run(
+            owner, SET, {"input": {"project": project, "measures": [measure("a")]}}
+        )
+    )["setProjectReadout"]
+    ids = sorted([cell, *others], key=int)
+    first = (await run(owner, PAGE, {"project": project, "limit": 2}))["readoutTable"]
+    after = first["rows"][-1]["entity"]["id"]
+    rest = (await run(owner, PAGE, {"project": project, "after": after, "limit": 2}))[
+        "readoutTable"
+    ]
+    assert [r["entity"]["id"] for r in first["rows"] + rest["rows"]] == ids
+    assert first["total"] == 3
+
+    readout_id = (
+        await run(
+            owner,
+            "query R($id: ID!) { project(id: $id) { readout { id } } }",
+            {"id": project},
+        )
+    )["project"]["readout"]["id"]
+    table = await bare_table(owner, "AIS readout v1")
+    made = (
+        await run(
+            owner, EXPORT, {"input": {"readout": readout_id, "table": table, "rows": 3}}
+        )
+    )["recordReadoutExport"]
+    assert made == {
+        "rows": 3,
+        "readout": {"version": readout["version"]},
+        "table": {"id": table},
+    }
+    assert "already a readout's export" in await refused(
+        owner, EXPORT, {"input": {"readout": readout_id, "table": table, "rows": 3}}
+    )
+    assert (await run(owner, EXPORTS, {"id": project}))["project"][
+        "readoutExports"
+    ] == [{"rows": 3, "readout": {"version": 1}}]
+
+    await run(
+        owner,
+        "mutation D($input: DesignProjectInput!) { designProject(input: $input) { id } }",
+        {"input": {"id": project, "blind": ["2"]}},
+    )
+    other = await bare_table(bot_context, "Leaked")
+    assert "blind" in await refused(
+        bot_context,
+        EXPORT,
+        {"input": {"readout": readout_id, "table": other, "rows": 3}},
+    )
+
+
+async def test_an_agent_reads_as_blind_as_whoever_asked(
+    authenticated_context: HttpContext,
+) -> None:
+    """The owner's agent, working on a task a blinded user started, reads no values."""
+    from types import SimpleNamespace
+
+    from koherent.vars import current_provenance
+
+    owner = authenticated_context
+    _, _, project = await study(owner)
+    await run(owner, SET, {"input": {"project": project, "measures": [measure("a")]}})
+    await run(
+        owner,
+        "mutation D($input: DesignProjectInput!) { designProject(input: $input) { id } }",
+        {"input": {"id": project, "blind": ["2"]}},
+    )
+    assert (await read(owner, project))["withheld"] is False
+
+    # A fresh request, as the agent's next call would be.
+    if hasattr(owner.request, "_mikro_blinding_view"):
+        delattr(owner.request, "_mikro_blinding_view")
+    token = current_provenance.set(SimpleNamespace(sub="1", rcb="2"))  # type: ignore[arg-type]
+    try:
+        assert (await read(owner, project))["withheld"] is True
+    finally:
+        current_provenance.reset(token)

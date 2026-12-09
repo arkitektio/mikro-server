@@ -505,8 +505,10 @@ def table(
     version: int | None = None,
     offset: int = 0,
     limit: int = 200,
+    after: int | None = None,
 ) -> Table:
-    """The readout's rows, `offset` and `limit` of them by entity id: what an export pages through."""
+    """The readout's rows by entity id, `limit` of them from `offset` or (steady while members
+    come and go, as an export pages) from the first after the entity `after`."""
     readout = (
         models.ProjectReadout.objects.filter(project=project, version=version).first()
         if version is not None
@@ -515,7 +517,12 @@ def table(
     if version is not None and readout is None:
         raise ValueError(f"'{project.name}' has no readout version {version}")
     every = sorted(design.subjects(project, readout.slot if readout else None))
-    page = every[max(offset, 0) : max(offset, 0) + max(0, min(limit, MAX_ROWS))]
+    rest = (
+        [pk for pk in every if pk > after]
+        if after is not None
+        else every[max(offset, 0) :]
+    )
+    page = rest[: max(0, min(limit, MAX_ROWS))]
     if project.pk in blinding.view_of(info).projects:
         return Table(
             readout=readout,
@@ -554,3 +561,27 @@ def table(
             )
         )
     return Table(readout=readout, total=len(every), withheld=False, rows=rows)
+
+
+def record_export(
+    info: Info,
+    readout: models.ProjectReadout,
+    table: "core_models.TableDataset",
+    rows: int,
+) -> models.ReadoutExport:
+    """Say a table is what `readout` read: refused to anyone blind to its project."""
+    project = readout.project
+    if project.pk in blinding.view_of(info).projects:
+        raise ValueError(
+            f"You are blind to '{project.name}'; its readout is not yours to export"
+        )
+    if models.ReadoutExport.objects.filter(table=table).exists():
+        raise ValueError(f"Table '{table.name}' is already a readout's export")
+    ctx = CreationContext.from_info(info)
+    return models.ReadoutExport.objects.create(
+        organization=ctx.organization,
+        readout=readout,
+        table=table,
+        rows=rows,
+        creator=ctx.user,
+    )

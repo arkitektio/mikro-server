@@ -427,6 +427,42 @@ class ProjectReadout(models.Model):
         return f"{self.project} readout v{self.version}"
 
 
+class ReadoutExport(models.Model):
+    """A readout written out as a table: which version, of how many rows, into which table.
+
+    The table's provenance: a project has no space, so this is not a derivation edge.
+    """
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    readout = models.ForeignKey(
+        ProjectReadout,
+        on_delete=models.PROTECT,
+        related_name="exports",
+        help_text="The version it read",
+    )
+    table = models.OneToOneField(
+        "core.TableDataset",
+        on_delete=models.CASCADE,
+        related_name="readout_export",
+        help_text="The table it wrote",
+    )
+    rows = models.PositiveIntegerField(help_text="How many members it read")
+    creator = models.ForeignKey(
+        get_user_model(),
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self) -> str:
+        return f"{self.readout} → table {self.table_id}"  # pyright: ignore[reportAttributeAccessIssue]
+
+
 class ProjectBlinding(models.Model):
     """One user kept blind to a project's groups, from when until when: the audit of who knew what."""
 

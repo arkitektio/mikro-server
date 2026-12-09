@@ -92,6 +92,16 @@ def _with_parts(top: dict[int, str]) -> dict[int, str]:
     return codes
 
 
+def _task_subs() -> set[str]:
+    """Who a task's request is for: its caller and the human at its root (none outside a task)."""
+    from koherent.vars import get_current_provenance
+
+    provenance = get_current_provenance()
+    if provenance is None:
+        return set()
+    return {provenance.sub, provenance.rcb}
+
+
 def _compute(info: Info) -> View:
     from entity import design
     from entity.logic import applied_roles_by_event
@@ -100,8 +110,13 @@ def _compute(info: Info) -> View:
     sub = getattr(getattr(request, "user", None), "sub", None)
     if not sub:
         return EMPTY  # no user (a system read): nothing is blinded
+    # An agent working on a task reads as blind as whoever asked for it: the caller of this
+    # hop and the human at the root of the task, from its verified provenance token.
+    subs = {sub, *_task_subs()}
     blindings = models.ProjectBlinding.objects.filter(
-        organization_id=request.organization.id, sub=sub, unblinded_at__isnull=True
+        organization_id=request.organization.id,
+        sub__in=subs,
+        unblinded_at__isnull=True,
     ).select_related("project")
     codes: dict[int, str] = {}
     protocols: set[str] = set()

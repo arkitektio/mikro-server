@@ -1,6 +1,6 @@
 import dataclasses
 import datetime
-from typing import cast
+from typing import Annotated, cast
 
 import kante
 import strawberry
@@ -1058,6 +1058,22 @@ class ProjectReadout:
         )
 
 
+@kante.django_type(
+    models.ReadoutExport,
+    description="A readout written out as a table: which version, of how many members, into which table",
+)
+class ReadoutExport:
+    id: auto
+    rows: int
+    created_at: datetime.datetime
+    creator: User | None
+    table: core_types.TableDataset
+
+    @kante.django_field(description="The version it read")
+    def readout(self, info: Info) -> ProjectReadout:
+        return ProjectReadout.of(cast(models.ReadoutExport, self).readout)
+
+
 @strawberry.type(
     description="One measure's value for one row, with what is wrong with it"
 )
@@ -1102,9 +1118,20 @@ def readout_table(
     version: int | None = None,
     offset: int = 0,
     limit: int = 200,
+    after: Annotated[
+        strawberry.ID | None,
+        strawberry.argument(
+            description="Start after this entity: steady paging while members come and go"
+        ),
+    ] = None,
 ) -> ReadoutTable:
     found = readouts.table(
-        info, get_for_org(models.Project, info, pk=project), version, offset, limit
+        info,
+        get_for_org(models.Project, info, pk=project),
+        version,
+        offset,
+        limit,
+        int(after) if after is not None else None,
     )
     entities = models.Entity.objects.in_bulk([row.entity for row in found.rows])
     return ReadoutTable(
@@ -1315,6 +1342,17 @@ class Project(OrgScoped):
     def readout(self, info: Info) -> ProjectReadout | None:
         found = readouts.current(cast(models.Project, self))
         return ProjectReadout.of(found) if found else None
+
+    @kante.django_field(description="Its readout written out as tables, newest first")
+    def readout_exports(self, info: Info) -> list[ReadoutExport]:
+        return cast(
+            "list[ReadoutExport]",
+            list(
+                models.ReadoutExport.objects.filter(
+                    readout__project=cast(models.Project, self)
+                ).select_related("readout", "table", "creator")
+            ),
+        )
 
     @kante.django_field(description="Every version of its readout, newest first")
     def readouts(self, info: Info) -> list[ProjectReadout]:
