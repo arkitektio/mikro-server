@@ -84,6 +84,14 @@ class RelatesInput:
 
 
 @strawberry.input(
+    description="How every one of a kind is kept: at -20 °C, protected from light. Both may be left out: it is stored, no more said"
+)
+class StorableInput:
+    temperature: float | None = strawberry.field(default=None, description="In °C")
+    note: str | None = None
+
+
+@strawberry.input(
     one_of=True,
     description="One thing a kind does: exactly one of fluoresces, binds, bears, expires (the same for every one of its entities), or each (different for each)",
 )
@@ -104,6 +112,10 @@ class BehaviourInput:
     relates: RelatesInput | None = strawberry.field(
         default=strawberry.UNSET,
         description="Every one relates to a kind, by a curated relation type",
+    )
+    storable: "StorableInput | None" = strawberry.field(
+        default=strawberry.UNSET,
+        description="Every one is stored, kept like this (-20 °C, protected from light); where each one is, is its placement",
     )
     each: EachOwnInput | None = strawberry.field(
         default=strawberry.UNSET,
@@ -130,9 +142,15 @@ def _behaviour(b: BehaviourInput) -> dict:
             "relation": b.relates.relation,
             "target": b.relates.target,
         }
+    if b.storable:
+        return {
+            "type": "STORABLE",
+            "storage_temperature": b.storable.temperature,
+            "storage_note": b.storable.note,
+        }
     if not b.each:
         raise ValueError(
-            "Say one thing it does: fluoresces, binds, bears, expires, relates or each"
+            "Say one thing it does: fluoresces, binds, bears, expires, relates, storable or each"
         )
     return {
         "type": b.each.type.value,

@@ -241,6 +241,9 @@ entity = service.structure(
     entity_models.Entity, "@mikro/entity", describe=entity_descriptors
 )
 protocol = service.structure(entity_models.Protocol, "@mikro/protocol")
+storage = service.structure(entity_models.Storage, "@mikro/storage")
+storagetype = service.structure(entity_models.StorageType, "@mikro/storagetype")
+placement = service.structure(entity_models.Placement, "@mikro/placement")
 project = service.structure(entity_models.Project, "@mikro/project")
 measurementevent = service.structure(
     entity_models.MeasurementEvent,
@@ -318,6 +321,9 @@ service.model_signal(sparsedataset, organization=org)
 service.model_signal(scalardataset, organization=org)
 service.model_signal(entity, organization=org)
 service.model_signal(protocolevent, organization=org)
+service.model_signal(storage, organization=org)
+service.model_signal(storagetype, organization=org)
+service.model_signal(placement, organization=org)
 service.model_signal(measurementevent, organization=org)
 service.model_signal(entitykind, organization=org)
 service.model_signal(protocol, organization=org)

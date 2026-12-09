@@ -82,6 +82,7 @@ def _categorized(kind: models.EntityKind, category: str | None) -> models.Entity
 #: Peaks outside this window (pm) are a typo or the wrong unit, not a fluorophore.
 PEAK_WINDOW = (200_000, 1_500_000)
 FLUORESCES = enums.BehaviourTypeChoices.FLUORESCES.value
+STORABLE = enums.BehaviourTypeChoices.STORABLE.value
 
 
 def set_reagent_facts(
@@ -137,7 +138,7 @@ def fluoresces(kind: models.EntityKind) -> bool:
 
 
 def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
-    """A behaviour as `(type, target id, excitation, emission, expires on, column, relation type id)`, checked.
+    """A behaviour as `(type, target id, excitation, emission, expires on, column, relation type id, storage temperature, storage note)`, checked.
 
     With ``each`` it is different for each entity and marks a column (RELATES: each one's
     relations, no column); otherwise its value is the kind's.
@@ -145,6 +146,23 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
     type_ = spec["type"]
     if type_ == "RELATES":
         return _relates_key(info, kind, spec)
+    if type_ == STORABLE:
+        if spec.get("each"):
+            raise ValueError(
+                f"Where each {kind.key} is, is its placement; STORABLE says how every one is kept"
+            )
+        note = (spec.get("storage_note") or "").strip() or None
+        return (
+            type_,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            spec.get("storage_temperature"),
+            note,
+        )
     if spec.get("each"):
         return (
             type_,
@@ -154,22 +172,34 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
             None,
             _marked_column(kind, type_, spec.get("attribute")),
             None,
+            None,
+            None,
         )
     if type_ == FLUORESCES:
         _check_peaks(spec.get("excitation"), spec.get("emission"))
         if spec.get("emission") is None:
             raise ValueError(f"{kind.key} fluoresces: give at least its emission peak")
-        return (type_, None, spec.get("excitation"), spec["emission"], None, None, None)
+        return (
+            type_,
+            None,
+            spec.get("excitation"),
+            spec["emission"],
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
     if type_ == "EXPIRES":
         if spec.get("expires_on") is None:
             raise ValueError(
                 f"Say the day every {kind.key} expires, or make it each one's own"
             )
-        return (type_, None, None, None, spec["expires_on"], None, None)
+        return (type_, None, None, None, spec["expires_on"], None, None, None, None)
     target = get_for_org(models.EntityKind, info, pk=spec["target"])
     if target.pk == kind.pk:
         raise ValueError(f"{kind.key} cannot {type_.lower().rstrip('s')} itself")
-    return (type_, target.pk, None, None, None, None, None)
+    return (type_, target.pk, None, None, None, None, None, None, None)
 
 
 def _relates_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
@@ -177,7 +207,7 @@ def _relates_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
         raise ValueError(f"Say how {kind.key} relates: pick a relation type")
     type_ = get_for_org(models.RelationType, info, pk=spec["relation"])
     if spec.get("each"):
-        return ("RELATES", None, None, None, None, None, type_.pk)
+        return ("RELATES", None, None, None, None, None, type_.pk, None, None)
     if not spec.get("target"):
         raise ValueError(
             f"Say which kind every {kind.key} {type_.label.lower()}, or make it each one's own"
@@ -186,7 +216,7 @@ def _relates_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
     if target.pk == kind.pk:
         raise ValueError(f"{kind.key} cannot relate to itself")
     relations.check_target_kind(type_, target)
-    return ("RELATES", target.pk, None, None, None, None, type_.pk)
+    return ("RELATES", target.pk, None, None, None, None, type_.pk, None, None)
 
 
 def _check_peaks(excitation: object, emission: object) -> None:
@@ -247,6 +277,8 @@ def _set_behaviours(
             r.expires_on,
             r.attribute,
             r.relation_id,
+            r.storage_temperature,
+            r.storage_note,
         ): r
         for r in rows
     }
@@ -260,6 +292,13 @@ def _set_behaviours(
         raise ValueError(
             f"{kind.key} already fluoresces at other peaks; change them with `updateEntityKind`"
         )
+    kept = {key for key in have if key[0] == STORABLE}
+    if add and kept and any(k[0] == STORABLE and k not in kept for k in wanted):
+        raise ValueError(
+            f"{kind.key} is already kept another way; change it with `updateEntityKind`"
+        )
+    if len([k for k in wanted if k[0] == STORABLE]) > 1:
+        raise ValueError(f"Say once how {kind.key} is kept")
     if add and set(columns) & {
         k[0] for k in have if k[5] is not None and k not in wanted
     }:
@@ -287,8 +326,11 @@ def _set_behaviours(
                 expires_on=day,
                 attribute=column,
                 relation_id=relation,
+                storage_temperature=temperature,
+                storage_note=note,
             )
-            for t, target, ex, em, day, column, relation in wanted - set(have)
+            for t, target, ex, em, day, column, relation, temperature, note in wanted
+            - set(have)
         ]
     )
 

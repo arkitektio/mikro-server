@@ -180,6 +180,16 @@ Queries that start from data live there too, as mention filters and fields. Kind
 REAGENT, OTHER); a `MeasurementEvent` is one acquisition, linked through MEASURES mentions (`event`, `region`). A `Project` holds
 entities (many-to-many); their parts are in it too (`entities(filters: {project})`, `projects(filters: {entity})`).
 
+**Storage is not an entity** (`entity/storage.py`): a `Storage` tree (room › freezer › rack ›
+box; `parent` PROTECT) whose rows with a layout have slots, written in their own labelling
+(`C4`, `31`, `4,3`; the server labels, the app never derives), and a `Placement` per stay of an
+entity in one (closed ones are its history; a move closes and opens, one call). `StorageType` is
+a template, copied, never followed. The database holds one current placement per entity, one
+current entity per slot and one storage per slot; that a slot holds a lot *or* a box is checked
+under row locks, taken entities first, then storages, each in pk order -- every write that
+depends on what a storage holds (place, move, swap, relayout, delete) takes them.
+`STORABLE` says how a kind is kept, never where. `tests/test_storage_races.py` holds the locks.
+
 ## Datalayer
 
 S3-backed stores (`MediaStore`, `ZarrStore`, ... ) come from the shared `arkitekt-datalayer`

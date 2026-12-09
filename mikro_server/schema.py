@@ -50,6 +50,7 @@ from embeddings.strawberry import scalar_map as embedding_scalars
 from entity import design_mutations as entity_design
 from entity import feature_options as entity_feature_options
 from entity import mutations as entity_mutations
+from entity import storage_mutations as entity_storage
 from entity import tags as entity_tags
 from entity import types as entity_types
 from grid import filters as grid_filters
@@ -309,6 +310,20 @@ class Query:
     relations: list[entity_types.Relation] = field(
         description="List relations between entities; archived ones (their source's kind no longer relates that way) are left out"
     )
+    storages: list[entity_types.Storage] = field(
+        description="List storages: where things are kept (rooms, freezers, racks, boxes)"
+    )
+    storage: entity_types.Storage = field(description="Get a storage by ID")
+    storage_types: list[entity_types.StorageType] = field(
+        description="List storage types: templates for storage (`9×9 cryobox`)"
+    )
+    storage_type: entity_types.StorageType = field(
+        description="Get a storage type by ID"
+    )
+    placements: list[entity_types.Placement] = field(
+        description="List placements: where entities are (`current`) and were"
+    )
+    placement: entity_types.Placement = field(description="Get a placement by ID")
     instance_mentions: list[entity_types.InstanceMention] = field(
         description="List instance mentions: data about a thing (MEASURES) or showing where it is (MARKS)"
     )
@@ -1401,6 +1416,48 @@ class Mutation:
         scope=DELETE_OWN,
         resolver=entity_mutations.delete_entity,
         description="Delete an entity; refused while it has parts, mentions, participations or relations unless `cascade`",
+    )
+    create_storage_type = mutation(
+        resolver=entity_storage.create_storage_type,
+        description="Declare a storage type: a template (`9×9 cryobox`) whose layout and conditions a storage copies",
+    )
+    update_storage_type = mutation(
+        resolver=entity_storage.update_storage_type,
+        description="Change a storage type; storages made from it keep what they copied",
+    )
+    delete_storage_type = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_storage.delete_storage_type,
+        description="Delete a storage type; storages made from it keep their layout",
+    )
+    create_storage = mutation(
+        resolver=entity_storage.create_storage,
+        description="Create a storage (a freezer, a rack, a box), in a parent and at its slot if given",
+    )
+    update_storage = mutation(
+        resolver=entity_storage.update_storage,
+        description="Rename a storage or change its layout or conditions; a layout must keep every occupied slot",
+    )
+    delete_storage = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_storage.delete_storage,
+        description="Delete a storage; refused while it holds anything",
+    )
+    move_storage = mutation(
+        resolver=entity_storage.move_storage,
+        description="Move a storage into another, at a slot (a box to another rack), or to the top of the tree",
+    )
+    place_entity = mutation(
+        resolver=entity_storage.place_entity,
+        description="Put an entity in a storage, at a slot; where it was is closed, so a move is one call",
+    )
+    remove_from_storage = mutation(
+        resolver=entity_storage.remove_from_storage,
+        description="Take an entity out of storage: its placement is closed, its history kept",
+    )
+    swap_placements = mutation(
+        resolver=entity_storage.swap_placements,
+        description="Two stored entities trade places in one transaction",
     )
     create_instance_mention = mutation(
         resolver=entity_mutations.create_instance_mention,

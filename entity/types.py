@@ -5,7 +5,7 @@ from typing import Annotated, cast
 import kante
 import strawberry
 from arkitekt_datalayer.types import MediaStore
-from django.db.models import Q, QuerySet
+from django.db.models import Prefetch, Q, QuerySet
 from kante.types import Info
 from strawberry import auto
 from strawberry.scalars import JSON
@@ -29,6 +29,7 @@ from entity import (
     order,
     readouts,
     relations,
+    storage,
 )
 from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
@@ -161,6 +162,22 @@ def _bonded(kind: object, verb: str) -> list:
     return [b.target for b in rows.select_related("target").order_by("target__key")]
 
 
+@strawberry.type(description="How something is kept: its temperature and a note")
+class StorageConditions:
+    temperature: float | None = strawberry.field(description="In °C")
+    note: str | None = strawberry.field(
+        description="`keep dark`, `upright`, `protected from light`"
+    )
+
+
+def _conditions(
+    temperature: float | None, note: str | None
+) -> StorageConditions | None:
+    if temperature is None and note is None:
+        return None
+    return StorageConditions(temperature=temperature, note=note)
+
+
 @strawberry.type(
     description="One thing a kind does: FLUORESCES (its peaks), BINDS or BEARS a `target` kind, EXPIRES (on a day); the same for every one of its entities, or different for each, when `attribute` names the column holding each one's own"
 )
@@ -189,6 +206,10 @@ class KindBehaviour:
     )
     emission: kanne_scalars.Length | None = strawberry.field(
         description="FLUORESCES: its emission peak"
+    )
+    storage_conditions: StorageConditions | None = strawberry.field(
+        default=None,
+        description="STORABLE: how every one is kept; where each one is, is its `placement`",
     )
 
 
@@ -233,6 +254,7 @@ class EntityKind(OrgScoped):
                 attribute=r.attribute,
                 relation=cast("RelationType | None", r.relation),
                 per_entity=r.each,
+                storage_conditions=_conditions(r.storage_temperature, r.storage_note),
             )
             for r in rows.order_by("type", "target__key", "emission")
         ]
@@ -320,6 +342,17 @@ class EntityKind(OrgScoped):
         if feature is not None:
             mentions = mentions.filter(feature=feature)
         return list(mentions)
+
+
+#: Where `Entity.placement` finds its prefetched answer on a page of entities.
+_CURRENT_PLACEMENT_ATTR = "_prefetched_current_placement"
+_CURRENT_PLACEMENT_PREFETCH = lambda info: Prefetch(  # noqa: E731
+    "placements",
+    queryset=models.Placement.objects.filter(removed_at__isnull=True).select_related(
+        "storage"
+    ),
+    to_attr=_CURRENT_PLACEMENT_ATTR,
+)
 
 
 @kante.django_type(
@@ -433,6 +466,27 @@ class Entity(OrgScoped):
     projects: list["Project"] = kante.django_field(
         description="The projects it was added to (not those it is in through what it is part of)"
     )
+
+    @kante.django_field(
+        prefetch_related=[_CURRENT_PLACEMENT_PREFETCH],
+        description="Where it is now; null when it is not stored anywhere",
+    )
+    def placement(self, info: Info) -> "Placement | None":
+        entity = cast(models.Entity, self)
+        found = getattr(entity, _CURRENT_PLACEMENT_ATTR, None)
+        if found is not None:
+            return cast("Placement | None", found[0] if found else None)
+        return cast("Placement | None", storage.current_placement(entity))
+
+    @kante.django_field(
+        description="Where it has been: its placements, newest first, the current one included"
+    )
+    def placements(self, info: Info) -> list["Placement"]:
+        rows = models.Placement.objects.filter(entity=cast(models.Entity, self))
+        return cast(
+            list["Placement"],
+            list(rows.select_related("storage").order_by("-placed_at", "-pk")),
+        )
 
     @kante.django_field(
         description="Its relations, either end: those from it read by their label, those to it by their inverse. Archived ones are left out"
@@ -1727,3 +1781,239 @@ class Relation(OrgScoped):
 class ArchivedRelation:
     type: RelationType
     count: int = strawberry.field(description="How many its entities keep")
+
+
+# --- storage ---------------------------------------------------------------------------------
+
+
+@strawberry.type(
+    description="A slot of a storage with a layout: zero-based indices, and its `label` written in the storage's labelling (C4)"
+)
+class Slot:
+    row: int
+    column: int
+    level: int | None = strawberry.field(description="Null in a layout without levels")
+    label: str = strawberry.field(description="As the storage writes it: C4, 31, 4,3")
+
+
+def _slot(row: models.Storage | None, slot: storage.Slot | None) -> Slot | None:
+    if row is None or slot is None:
+        return None
+    label = storage.label_in(row, slot)
+    if label is None:
+        return None
+    return Slot(row=slot[0], column=slot[1], level=slot[2], label=label)
+
+
+@strawberry.type(description="The slots of a storage: rows × columns (× levels)")
+class StorageLayout:
+    rows: int
+    columns: int
+    levels: int | None = strawberry.field(description="For a stack: z; null, one level")
+    labelling: enums.SlotLabelling
+    capacity: int = strawberry.field(description="rows × columns × levels")
+
+
+def _layout(row: models.Storage | models.StorageType) -> StorageLayout | None:
+    layout = storage.layout_of(row)
+    if layout is None:
+        return None
+    return StorageLayout(
+        rows=layout.rows,
+        columns=layout.columns,
+        levels=layout.levels,
+        labelling=enums.SlotLabelling(layout.labelling),
+        capacity=layout.capacity,
+    )
+
+
+@kante.django_type(
+    models.StorageType,
+    filters=filters.StorageTypeFilter,
+    pagination=True,
+    description="A template for storage (`9×9 cryobox`, `5-shelf rack`): a storage made from it copies its layout and conditions",
+)
+class StorageType(OrgScoped):
+    id: auto
+    name: str
+    description: str | None
+    created_at: datetime.datetime
+    creator: User | None
+
+    @kante.django_field(
+        only=["rows", "columns", "levels", "labelling"],
+        description="Its slots; null for a place without (a shelf, a drawer)",
+    )
+    def layout(self, info: Info) -> StorageLayout | None:
+        return _layout(cast(models.StorageType, self))
+
+    @kante.django_field(
+        only=["temperature", "conditions_note"],
+        description="How what is in it is kept",
+    )
+    def conditions(self, info: Info) -> StorageConditions | None:
+        row = cast(models.StorageType, self)
+        return _conditions(row.temperature, row.conditions_note)
+
+
+@kante.django_type(
+    models.Storage,
+    filters=filters.StorageFilter,
+    pagination=True,
+    ordering=order.StorageOrder,
+    description="Where things are kept: a room, a freezer, a rack, a box. A tree; one with a layout has slots (C4). Never an entity: nothing measures it",
+)
+class Storage(OrgScoped):
+    id: auto
+    name: str
+    description: str | None
+    created_at: datetime.datetime
+    creator: User | None
+    parent: "Storage | None" = kante.django_field(
+        description="The storage it is in: a box's rack"
+    )
+    children: list["Storage"] = kante.django_field(
+        description="The storages directly in it"
+    )
+    type: StorageType | None = kante.django_field(
+        description="The template it was made from; its layout and conditions were copied, and are its own since"
+    )
+
+    @kante.django_field(
+        only=["parent_row", "parent_column", "parent_level", "parent_id"],
+        select_related=["parent"],
+        description="Where in its parent it sits, when the parent has a layout (rack position 3); null otherwise",
+    )
+    def parent_slot(self, info: Info) -> Slot | None:
+        row = cast(models.Storage, self)
+        return _slot(row.parent, storage.parent_slot(row))
+
+    @kante.django_field(
+        only=["rows", "columns", "levels", "labelling"],
+        description="Its slots; null for a place without (a shelf, a drawer, a room)",
+    )
+    def layout(self, info: Info) -> StorageLayout | None:
+        return _layout(cast(models.Storage, self))
+
+    @kante.django_field(
+        only=["temperature", "conditions_note"],
+        description="How what is in it is kept",
+    )
+    def conditions(self, info: Info) -> StorageConditions | None:
+        row = cast(models.Storage, self)
+        return _conditions(row.temperature, row.conditions_note)
+
+    @kante.django_field(
+        description="The chain from the top of the tree down to it, itself last: Freezer −80 #2 › Rack 3 › Box 12"
+    )
+    def path(self, info: Info) -> list["Storage"]:
+        return cast(list["Storage"], storage.path(cast(models.Storage, self)))
+
+    @kante.django_field(
+        description="What is in it now, newest first; with `deep`, also what is in the storages below it"
+    )
+    def contents(self, info: Info, deep: bool = False) -> list["Placement"]:
+        rows = storage.contents(cast(models.Storage, self), deep=deep)
+        return cast(
+            list["Placement"],
+            list(
+                rows.select_related("storage", "entity").order_by("-placed_at", "-pk")
+            ),
+        )
+
+    @kante.django_field(
+        annotate={"_occupied": lambda info: storage.occupied_expression()},
+        description="What it holds directly, things and storages: the 34 of `34 / 81`",
+    )
+    def occupied(self, info: Info) -> int:
+        row = cast(models.Storage, self)
+        found = getattr(row, "_occupied", None)
+        return int(found) if found is not None else storage.occupied(row)
+
+    @kante.django_field(
+        only=["rows", "columns", "levels", "labelling"],
+        description="How many slots it has: rows × columns × levels; null without a layout",
+    )
+    def capacity(self, info: Info) -> int | None:
+        layout = storage.layout_of(cast(models.Storage, self))
+        return layout.capacity if layout is not None else None
+
+    @kante.django_field(
+        description="Every slot of its layout, row by row (level by level), with what is in it: for drawing a box. Empty without a layout"
+    )
+    def slots(self, info: Info) -> list["SlotState"]:
+        row = cast(models.Storage, self)
+        return [
+            SlotState(
+                slot=Slot(
+                    row=s.slot[0], column=s.slot[1], level=s.slot[2], label=s.label
+                ),
+                placement=cast("Placement | None", s.placement),
+                storage=cast("Storage | None", s.storage),
+            )
+            for s in storage.slots(row)
+        ]
+
+
+@strawberry.type(
+    description="One slot of a storage, and what is in it: a placement, a storage or nothing"
+)
+class SlotState:
+    slot: Slot
+    placement: "Placement | None" = strawberry.field(
+        description="The entity in it, if any"
+    )
+    storage: "Storage | None" = strawberry.field(
+        description="The storage in it (a box in a rack), if any"
+    )
+
+
+@kante.django_type(
+    models.Placement,
+    filters=filters.PlacementFilter,
+    pagination=True,
+    ordering=order.PlacementOrder,
+    description="An entity in a storage, from when it was placed until it was removed or moved. Closed ones are its history",
+)
+class Placement(OrgScoped):
+    id: auto
+    entity: Entity
+    storage: Storage
+    note: str | None = kante.django_field(description="Said when it was put there")
+    placed_at: datetime.datetime
+    removed_at: datetime.datetime | None = kante.django_field(
+        description="When it was taken out or moved on; null while it is there"
+    )
+    removed_by: User | None = kante.django_field(
+        description="Who took it out or moved it on"
+    )
+    removal_note: str | None = kante.django_field(
+        description="Said when it was taken out: used up, thrown away"
+    )
+    event: ProtocolEvent | None = kante.django_field(
+        description="The protocol event that put it there, if it was part of one"
+    )
+    removal_event: ProtocolEvent | None = kante.django_field(
+        description="The protocol event that took it out or moved it on, if any"
+    )
+    creator_client: Client | None
+    created_through: Task | None
+
+    @kante.django_field(
+        only=["creator_id"], select_related=["creator"], description="Who put it there"
+    )
+    def placed_by(self, info: Info) -> User | None:
+        return cast("User | None", cast(models.Placement, self).creator)
+
+    @kante.django_field(only=["removed_at"], description="Whether it is there now")
+    def current(self, info: Info) -> bool:
+        return cast(models.Placement, self).removed_at is None
+
+    @kante.django_field(
+        only=["slot_row", "slot_column", "slot_level", "storage_id"],
+        select_related=["storage"],
+        description="Its slot, labelled as its storage labels slots; null in a place without a layout",
+    )
+    def slot(self, info: Info) -> Slot | None:
+        row = cast(models.Placement, self)
+        return _slot(row.storage, storage.placement_slot(row))

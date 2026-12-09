@@ -116,7 +116,7 @@ class Behaviours:
             models.KindBehaviour.objects.filter(
                 kind__organization_id=organization_id, attribute__isnull=True
             )
-            .exclude(type="RELATES")
+            .exclude(type__in=["RELATES", "STORABLE"])
             .values_list("kind_id", "type", "target_id", "excitation", "emission")
         ):
             found.add(*row)

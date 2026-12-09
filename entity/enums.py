@@ -44,6 +44,10 @@ class BehaviourTypeChoices(models.TextChoices):
         "RELATES",
         "Relates by a curated relation type: every one to a kind, or each to entities of its own",
     )
+    STORABLE = (
+        "STORABLE",
+        "Stored: how every one is kept (its temperature, a note); where each one is, is its placement",
+    )
 
 
 #: What a behaviour different for each entity marks: the type of the column holding each one's own value.
@@ -118,6 +122,7 @@ class BehaviourType(str, Enum):
     BEARS = "BEARS"
     EXPIRES = "EXPIRES"
     RELATES = "RELATES"
+    STORABLE = "STORABLE"
 
 
 @strawberry.enum(
@@ -250,3 +255,21 @@ class ReadoutSource(str, Enum):
     SCALAR = "SCALAR"
     ATTRIBUTE = "ATTRIBUTE"
     MARKS = "MARKS"
+
+
+class SlotLabellingChoices(models.TextChoices):
+    ALPHANUMERIC = "ALPHANUMERIC", "Rows as letters, columns as numbers: A1, C4, AA12"
+    NUMERIC = "NUMERIC", "Slots counted row by row from 1: 1..81"
+    COORDINATES = (
+        "COORDINATES",
+        "x,y (column, row) or x,y,z with levels, counted from 1",
+    )
+
+
+@strawberry.enum(
+    description="How a storage writes its slots: ALPHANUMERIC (C4: rows as letters, columns as numbers), NUMERIC (row by row from 1), COORDINATES (x,y or x,y,z, from 1)"
+)
+class SlotLabelling(str, Enum):
+    ALPHANUMERIC = "ALPHANUMERIC"
+    NUMERIC = "NUMERIC"
+    COORDINATES = "COORDINATES"

@@ -54,3 +54,17 @@ class MeasurementEventOrder:
 class ProjectOrder:
     name: auto
     created_at: auto
+
+
+@strawberry_django.order_type(models.Storage)
+class StorageOrder:
+    name: auto
+    created_at: auto
+    id: auto
+
+
+@strawberry_django.order_type(models.Placement)
+class PlacementOrder:
+    placed_at: auto
+    removed_at: auto
+    id: auto

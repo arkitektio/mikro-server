@@ -260,6 +260,21 @@ HOSTS = Hosts(
             descriptors=ENTITY_DESCRIPTORS,
         ),
         Structure(
+            identifier="@mikro/storage",
+            label="Storage",
+            description="Where things are kept: a room, a freezer, a rack, a box (a tree; one with a layout has slots such as C4). Not an entity: nothing measures it.",
+        ),
+        Structure(
+            identifier="@mikro/storagetype",
+            label="Storage Type",
+            description="A template for storage, such as a 9×9 cryobox or a 5-shelf rack: the layout and conditions a new storage copies.",
+        ),
+        Structure(
+            identifier="@mikro/placement",
+            label="Placement",
+            description="An entity (a lot, an aliquot, a sample) in a storage and slot, from when it was put there until it was removed or moved.",
+        ),
+        Structure(
             identifier="@mikro/atlas",
             label="Atlas",
             description="An atlas (Allen CCF, MNI152): a shared frame, its template and annotation volumes, and its structure tree.",
@@ -507,6 +522,21 @@ HOSTS = Hosts(
             kinds=["CREATED", "UPDATED", "DELETED"],
             descriptors=_keys(ENTITY_DESCRIPTORS),
             description="An entity (an animal, a cell, a lot) was created, changed or deleted.",
+        ),
+        Signal(
+            identifier="@mikro/storage",
+            kinds=["CREATED", "UPDATED", "DELETED"],
+            description="A storage (a freezer, a rack, a box) was created, changed, moved or deleted.",
+        ),
+        Signal(
+            identifier="@mikro/storagetype",
+            kinds=["CREATED", "UPDATED", "DELETED"],
+            description="A storage type (a template for storage) was created, changed or deleted.",
+        ),
+        Signal(
+            identifier="@mikro/placement",
+            kinds=["CREATED", "UPDATED", "DELETED"],
+            description="An entity was put in storage (CREATED), taken out or moved on (UPDATED: the placement closed), or its placement deleted with it.",
         ),
         Signal(
             identifier="@mikro/protocolevent",

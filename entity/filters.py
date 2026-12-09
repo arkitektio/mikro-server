@@ -17,7 +17,7 @@ from core.filters import (
 from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.scoping import get_for_org
-from entity import enums, logic, models
+from entity import enums, logic, models, storage
 from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
 
@@ -47,6 +47,17 @@ class AdmittedByInput:
     kinds: list[strawberry.ID] | None = None
     categories: list[enums.KindCategory] | None = None
     tags: list[str] | None = None
+
+
+@strawberry.input(
+    description="A storage, and whether what is in the storages below it counts"
+)
+class StoredInInput:
+    storage: strawberry.ID
+    deep: bool = strawberry.field(
+        default=False,
+        description="Through its racks and boxes: everything in Freezer −80 #2",
+    )
 
 
 @strawberry.input(description="The subjects one group of a project sorted in")
@@ -163,6 +174,19 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         if value.tags:
             q |= Q(**{f"{prefix}kind__tags__overlap": kind_tags.normalized(value.tags)})
         return q
+
+    @kante.filter_field(
+        description="Only entities in this storage now; with `deep`, also those in the storages below it"
+    )
+    def stored_in(self, info: Info, value: StoredInInput, prefix: str) -> Q:
+        where = get_for_org(models.Storage, info, pk=value.storage)
+        return storage.stored_in_q(prefix, where, value.deep)
+
+    @kante.filter_field(
+        description="True: only entities stored somewhere now. False: only those nobody has put away"
+    )
+    def stored(self, info: Info, value: bool, prefix: str) -> Q:
+        return storage.stored_q(prefix, value)
 
     @kante.filter_field(description="Only the subjects a project's group sorted in")
     def in_group(self, info: Info, value: InGroupInput, prefix: str) -> Q:
@@ -650,3 +674,84 @@ class RelationFilter(IdsFilterMixin, OwnedFilterMixin):
     @kante.filter_field(description="Only relations to this entity")
     def target(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}target_id": value})
+
+
+@kante.filter_type(models.StorageType)
+class StorageTypeFilter(IdsFilterMixin, OwnedFilterMixin):
+    id: auto
+
+    @kante.filter_field(description="Search by name (case-insensitive substring)")
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}name__icontains": value})
+
+
+@kante.filter_type(models.Storage)
+class StorageFilter(IdsFilterMixin, OwnedFilterMixin):
+    id: auto
+
+    @kante.filter_field(description="Search by name (case-insensitive substring)")
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}name__icontains": value})
+
+    @kante.filter_field(description="Only the storages directly in this one")
+    def parent(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}parent_id": value})
+
+    @kante.filter_field(
+        description="True: only the tops of the tree (in no other storage). False: only those in one"
+    )
+    def root(self, info: Info, value: bool, prefix: str) -> Q:
+        return Q(**{f"{prefix}parent__isnull": value})
+
+    @kante.filter_field(description="Only storages made from this type")
+    def type(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}type_id": value})
+
+    @kante.filter_field(
+        description="True: only storages with slots. False: only places without (shelves, drawers, rooms)"
+    )
+    def has_layout(self, info: Info, value: bool, prefix: str) -> Q:
+        return Q(**{f"{prefix}rows__isnull": not value})
+
+    @kante.filter_field(
+        description="True: only storages that can take one more thing (a free slot, or no layout to fill). With `hasLayout`, the boxes with a free slot"
+    )
+    def has_space(self, info: Info, value: bool, prefix: str) -> Q:
+        return storage.has_space_q(prefix, value)
+
+    @kante.filter_field(
+        description="Only storages under this one, at any depth (itself left out)"
+    )
+    def within(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        root = get_for_org(models.Storage, info, pk=value)
+        below = [i for i in storage.subtree_ids([root.pk]) if i != root.pk]
+        return Q(**{f"{prefix}pk__in": below})
+
+
+@kante.filter_type(models.Placement)
+class PlacementFilter(IdsFilterMixin, OwnedFilterMixin):
+    id: auto
+
+    @kante.filter_field(description="Only this entity's placements: its history")
+    def entity(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}entity_id": value})
+
+    @kante.filter_field(
+        description="Only placements in this storage, past ones included unless `current`"
+    )
+    def storage(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}storage_id": value})
+
+    @kante.filter_field(
+        description="True: only where things are now. False: only the history"
+    )
+    def current(self, info: Info, value: bool, prefix: str) -> Q:
+        return Q(**{f"{prefix}removed_at__isnull": value})
+
+    @kante.filter_field(
+        description="Only placements made as part of this protocol event"
+    )
+    def event(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}event_id": value}) | Q(
+            **{f"{prefix}removal_event_id": value}
+        )

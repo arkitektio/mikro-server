@@ -147,6 +147,16 @@ class KindBehaviour(models.Model):
         related_name="behaviours",
         help_text="RELATES: the relation type; with a target the same for every one, without one each entity's own relations",
     )
+    storage_temperature = models.FloatField(
+        null=True,
+        blank=True,
+        help_text="STORABLE: the temperature every one is kept at, in °C",
+    )
+    storage_note = models.TextField(
+        null=True,
+        blank=True,
+        help_text="STORABLE: how every one is kept: `protected from light`, `upright`",
+    )
 
     @property
     def each(self) -> bool:
@@ -157,6 +167,23 @@ class KindBehaviour(models.Model):
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=Q(type="STORABLE")
+                | Q(storage_temperature__isnull=True, storage_note__isnull=True),
+                name="only_storable_says_how_kept",
+            ),
+            models.CheckConstraint(
+                condition=~Q(type="STORABLE")
+                | Q(
+                    target__isnull=True,
+                    excitation__isnull=True,
+                    emission__isnull=True,
+                    expires_on__isnull=True,
+                    attribute__isnull=True,
+                    relation__isnull=True,
+                ),
+                name="storable_says_only_how_kept",
+            ),
             models.CheckConstraint(
                 condition=Q(
                     type="RELATES",
@@ -305,6 +332,198 @@ class Relation(Made):
                 fields=["type", "source", "target", "source_feature", "target_feature"],
                 nulls_distinct=False,
                 name="one_relation_each",
+            ),
+        ]
+
+
+#: A layout is all of rows, columns and labelling, or none of them; levels only with them.
+_LAYOUT = Q(rows__isnull=False, columns__isnull=False, labelling__isnull=False) | Q(
+    rows__isnull=True, columns__isnull=True, levels__isnull=True, labelling__isnull=True
+)
+_POSITIVE = Q(rows__isnull=True) | Q(rows__gt=0, columns__gt=0) & (
+    Q(levels__isnull=True) | Q(levels__gt=0)
+)
+
+
+def _slot_given(prefix: str) -> Q:
+    """A slot is a row and a column, and a level only with them."""
+    return Q(**{f"{prefix}_row__isnull": False, f"{prefix}_column__isnull": False}) | Q(
+        **{
+            f"{prefix}_row__isnull": True,
+            f"{prefix}_column__isnull": True,
+            f"{prefix}_level__isnull": True,
+        }
+    )
+
+
+class StorageType(Made):
+    """A template for storage: `9×9 cryobox`, `5-shelf rack`. A storage made from it copies its layout and conditions."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    name = models.CharField(max_length=200)
+    description = models.TextField(null=True, blank=True)
+    rows = models.PositiveIntegerField(null=True, blank=True)
+    columns = models.PositiveIntegerField(null=True, blank=True)
+    levels = models.PositiveIntegerField(null=True, blank=True)
+    labelling = TextChoicesField(
+        choices_enum=enums.SlotLabellingChoices,  # pyright: ignore[reportCallIssue]
+        null=True,
+        blank=True,
+    )
+    temperature = models.FloatField(null=True, blank=True, help_text="°C")
+    conditions_note = models.TextField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Made.Meta):
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "name"], name="one_storage_type_per_name"
+            ),
+            models.CheckConstraint(condition=_LAYOUT, name="storage_type_layout_whole"),
+            models.CheckConstraint(
+                condition=_POSITIVE, name="storage_type_layout_positive"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Storage(Made):
+    """Where things are kept: a room, a freezer, a rack, a box. A tree; a place with a layout has slots."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    name = models.CharField(max_length=1000)
+    description = models.TextField(null=True, blank=True)
+    parent = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="children",
+        help_text="The storage it is in: a box's rack",
+    )
+    parent_row = models.PositiveIntegerField(null=True, blank=True)
+    parent_column = models.PositiveIntegerField(null=True, blank=True)
+    parent_level = models.PositiveIntegerField(null=True, blank=True)
+    type = models.ForeignKey(
+        StorageType,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="storages",
+        help_text="The template it was made from; its layout and conditions were copied",
+    )
+    rows = models.PositiveIntegerField(null=True, blank=True)
+    columns = models.PositiveIntegerField(null=True, blank=True)
+    levels = models.PositiveIntegerField(null=True, blank=True)
+    labelling = TextChoicesField(
+        choices_enum=enums.SlotLabellingChoices,  # pyright: ignore[reportCallIssue]
+        null=True,
+        blank=True,
+    )
+    temperature = models.FloatField(null=True, blank=True, help_text="°C")
+    conditions_note = models.TextField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Made.Meta):
+        ordering = ["name"]
+        indexes = [
+            models.Index(
+                fields=["organization", "parent"], name="storage_org_parent_idx"
+            )
+        ]
+        constraints = [
+            models.CheckConstraint(condition=_LAYOUT, name="storage_layout_whole"),
+            models.CheckConstraint(condition=_POSITIVE, name="storage_layout_positive"),
+            models.CheckConstraint(
+                condition=_slot_given("parent"), name="storage_parent_slot_whole"
+            ),
+            models.CheckConstraint(
+                condition=Q(parent_row__isnull=True) | Q(parent__isnull=False),
+                name="storage_slot_needs_parent",
+            ),
+            models.CheckConstraint(
+                condition=~Q(parent=models.F("pk")), name="storage_not_in_itself"
+            ),
+            models.UniqueConstraint(
+                fields=["parent", "parent_row", "parent_column", "parent_level"],
+                condition=Q(parent_row__isnull=False),
+                nulls_distinct=False,
+                name="one_storage_per_slot",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class Placement(Made):
+    """An entity in a storage, from when it was placed until it was removed or moved: its history is kept."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    entity = models.ForeignKey(
+        "Entity", on_delete=models.CASCADE, related_name="placements"
+    )
+    storage = models.ForeignKey(
+        Storage, on_delete=models.CASCADE, related_name="placements"
+    )
+    slot_row = models.PositiveIntegerField(null=True, blank=True)
+    slot_column = models.PositiveIntegerField(null=True, blank=True)
+    slot_level = models.PositiveIntegerField(null=True, blank=True)
+    note = models.TextField(null=True, blank=True)
+    event = models.ForeignKey(
+        "ProtocolEvent",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="placements",
+        help_text="The event that moved it there, if it was part of one",
+    )
+    placed_at = models.DateTimeField(auto_now_add=True)
+    removed_at = models.DateTimeField(null=True, blank=True)
+    removed_by = models.ForeignKey(
+        get_user_model(),
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    removal_note = models.TextField(null=True, blank=True)
+    removal_event = models.ForeignKey(
+        "ProtocolEvent",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+        help_text="The event that took it out, if it was part of one",
+    )
+
+    class Meta(Made.Meta):
+        ordering = ["-placed_at", "-pk"]
+        indexes = [
+            models.Index(fields=["entity", "placed_at"], name="placement_entity_idx"),
+            models.Index(
+                fields=["storage"],
+                condition=Q(removed_at__isnull=True),
+                name="placement_current_idx",
+            ),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=_slot_given("slot"), name="placement_slot_whole"
+            ),
+            models.UniqueConstraint(
+                fields=["entity"],
+                condition=Q(removed_at__isnull=True),
+                name="one_current_placement",
+            ),
+            models.UniqueConstraint(
+                fields=["storage", "slot_row", "slot_column", "slot_level"],
+                condition=Q(removed_at__isnull=True, slot_row__isnull=False),
+                nulls_distinct=False,
+                name="one_entity_per_slot",
             ),
         ]
 
