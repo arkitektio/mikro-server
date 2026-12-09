@@ -1301,6 +1301,10 @@ class Mutation:
         resolver=entity_mutations.update_entity_kind,
         description="Relabel, redescribe or recategorize a kind",
     )
+    add_kind_feature = mutation(
+        resolver=entity_mutations.add_kind_feature,
+        description="Add one feature to a kind (anyone): a new part to link to, taking what it says may link to it",
+    )
     set_kind_features = mutation(
         roles=[CURATOR],
         resolver=entity_mutations.set_kind_features,

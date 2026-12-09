@@ -106,7 +106,9 @@ def _behaviour(b: BehaviourInput) -> dict:
     if b.expires:
         return {"type": "EXPIRES", "expires_on": b.expires}
     if not b.each:
-        raise ValueError("Say one thing it does: fluoresces, binds, bears, expires or each")
+        raise ValueError(
+            "Say one thing it does: fluoresces, binds, bears, expires or each"
+        )
     return {"type": b.each.type.value, "each": True, "attribute": b.each.attribute}
 
 
@@ -320,7 +322,9 @@ class DeleteKindAttributeInput:
     key: str
 
 
-def delete_kind_attribute(info: Info, input: DeleteKindAttributeInput) -> types.EntityKind:
+def delete_kind_attribute(
+    info: Info, input: DeleteKindAttributeInput
+) -> types.EntityKind:
     kind = get_for_org(models.EntityKind, info, pk=input.kind)
     with transaction.atomic():
         logic.delete_archived_attribute(kind, input.key)
@@ -681,35 +685,33 @@ def record_readout_export(
     )
 
 
+def _feature(f: KindFeatureInput) -> dict:
+    return {
+        "key": f.key,
+        "label": f.label,
+        "description": f.description,
+        "cardinality": f.cardinality.value,
+        "linkables": [
+            {
+                "identifier": linkable.identifier,
+                "requires": [
+                    {
+                        "key": r.key,
+                        "operator": r.operator.value,
+                        "value": r.value,
+                    }
+                    for r in linkable.requires or []
+                ],
+            }
+            for linkable in f.linkables or []
+        ],
+    }
+
+
 @transaction.atomic
 def set_kind_features(info: Info, input: SetKindFeaturesInput) -> types.EntityKind:
     kind = get_for_org(models.EntityKind, info, pk=input.kind)
-    features.set_kind_features(
-        kind,
-        [
-            {
-                "key": f.key,
-                "label": f.label,
-                "description": f.description,
-                "cardinality": f.cardinality.value,
-                "linkables": [
-                    {
-                        "identifier": linkable.identifier,
-                        "requires": [
-                            {
-                                "key": r.key,
-                                "operator": r.operator.value,
-                                "value": r.value,
-                            }
-                            for r in linkable.requires or []
-                        ],
-                    }
-                    for linkable in f.linkables or []
-                ],
-            }
-            for f in input.features
-        ],
-    )
+    features.set_kind_features(kind, [_feature(f) for f in input.features])
     measures = (
         _measures(input.measures) if input.measures is not None else kind.measures
     )
@@ -717,6 +719,21 @@ def set_kind_features(info: Info, input: SetKindFeaturesInput) -> types.EntityKi
         info, measures or [], [kind], f"Default measures of {kind.key}", protocols=False
     )
     kind.save(update_fields=["measures"])
+    return cast(types.EntityKind, kind)
+
+
+@strawberry.input(
+    description="Add one feature to a kind, as whoever links to it may: say what may link to it, usually the place at hand"
+)
+class AddKindFeatureInput:
+    kind: strawberry.ID
+    feature: KindFeatureInput
+
+
+@transaction.atomic
+def add_kind_feature(info: Info, input: AddKindFeatureInput) -> types.EntityKind:
+    kind = get_for_org(models.EntityKind, info, pk=input.kind)
+    features.add_feature(kind, _feature(input.feature))
     return cast(types.EntityKind, kind)
 
 

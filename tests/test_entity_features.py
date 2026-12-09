@@ -1,4 +1,4 @@
-"""Features: every link names one (`general` unless it says), a kind's curators declare the rest, and only a place said to *be* a feature is held to what it takes and how many."""
+"""Features: every link names one (`general` unless it says) and comes from a place it takes; a kind's curators declare the list, anyone adds one, and only a place said to *be* a feature counts against how many."""
 
 import pytest
 from kante.context import HttpContext
@@ -56,8 +56,10 @@ OUTLINE = {
         }
     ],
 }
+IMAGE = {"identifier": "@mikro/arraydataset", "requires": []}
+SCALAR = {"identifier": "@mikro/scalardataset", "requires": []}
 NEURON_FEATURES = [
-    {"key": "soma", "cardinality": "ONE", "linkables": [OUTLINE]},
+    {"key": "soma", "cardinality": "ONE", "linkables": [OUTLINE, IMAGE, SCALAR]},
     {"key": "ais", "description": "The axon initial segment"},
     {
         "key": "ais.start",
@@ -117,6 +119,38 @@ async def test_only_a_curator_declares_features(
         ("ais", None, False),
         ("ais.start", "ais", False),
     ]
+
+
+ADD = """
+mutation A($input: AddKindFeatureInput!) { addKindFeature(input: $input) { features { key linkables { identifier } } } }
+"""
+
+
+async def test_anyone_adds_a_feature_but_not_one_the_kind_has(
+    authenticated_context: HttpContext, editor_context: HttpContext
+) -> None:
+    _, kind = await neuron(authenticated_context)
+    await run(
+        authenticated_context,
+        FEATURES,
+        {"input": {"kind": kind, "features": NEURON_FEATURES}},
+    )
+    added = {"key": "dendrite", "label": "Dendrite", "linkables": [OUTLINE]}
+
+    features = (
+        await run(editor_context, ADD, {"input": {"kind": kind, "feature": added}})
+    )["addKindFeature"]["features"]
+    assert [f["key"] for f in features] == [
+        "general",
+        "soma",
+        "ais",
+        "ais.start",
+        "dendrite",
+    ]
+    assert features[-1]["linkables"] == [{"identifier": "@mikro/annotation"}]
+    assert "already has the feature `soma`" in await refused(
+        editor_context, ADD, {"input": {"kind": kind, "feature": {"key": "soma"}}}
+    )
 
 
 @pytest.mark.parametrize(
@@ -222,10 +256,10 @@ async def test_a_place_is_a_feature_only_if_it_fits_and_only_once_when_it_is_one
     assert keyed == {"general": 1, "soma": 1, "ais": 0, "ais.start": 1}
 
 
-async def test_data_about_a_feature_is_held_to_neither_its_linkables_nor_its_count(
+async def test_data_about_a_feature_comes_from_what_it_takes_but_is_not_counted(
     authenticated_context: HttpContext,
 ) -> None:
-    """Two calcium traces both measure the soma, which only one outline may be."""
+    """Two calcium traces both measure the soma, which only one outline may be; no image measures the AIS start, which only a point may link to."""
     ctx = authenticated_context
     cell, kind = await neuron(ctx)
     await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
@@ -250,6 +284,18 @@ async def test_data_about_a_feature_is_held_to_neither_its_linkables_nor_its_cou
             },
         )
         assert measured["createInstanceMention"]["feature"] == "soma"
+    assert "takes @mikro/annotation" in await refused(
+        ctx,
+        MENTION,
+        {
+            "input": {
+                "verb": "MEASURES",
+                "entity": cell,
+                "source": {"anchor": str(anchor.pk)},
+                "feature": "ais.start",
+            }
+        },
+    )
 
     soma = next(
         f

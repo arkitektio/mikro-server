@@ -1,9 +1,10 @@
 """Features: the named parts of a kind a link points at (`soma`, `ais.start`), and the checks a link meets.
 
 A kind declares its features (``EntityKind.features``); ``general``, the whole thing, is always
-there. Every mention names one. Only a link that says a place *is* the feature (MARKS,
-CLASSIFIES: a shape, a mask label) is held to the feature's linkables and cardinality; data
-*about* a feature (MEASURES, LABELS) only names one the kind declares.
+there. Every mention names one, and is held to the feature's linkables: what may link to it,
+whether it *is* the feature (MARKS, CLASSIFIES: a shape, a mask label) or data *about* it
+(MEASURES, LABELS: an image of the soma). Only an *is* link counts against its cardinality.
+Anyone may add a feature (``add_feature``); curators declare the whole list.
 
 A linkable is a structure identifier and, for one of mikro's own, a port-style ``requires`` on
 its descriptors. mikro reads only its own descriptors, so another service's identifier is
@@ -139,11 +140,9 @@ def check_declarations(features: Sequence[dict]) -> None:
         seen.add(key)
 
 
-def _is_links(kind: models.EntityKind, key: str) -> tuple[Q, Q]:
-    """The places said to *be* this feature: instance marks on the kind's entities, and class mentions of the kind."""
-    instance = Q(entity__kind=kind, feature=key, verb=MARKS)
-    klass = Q(kind=kind, feature=key, verb=CLASSIFIES)
-    return instance, klass
+def _links(kind: models.EntityKind, key: str) -> tuple[Q, Q]:
+    """Every link naming this feature: instance mentions of the kind's entities, and class mentions of the kind."""
+    return Q(entity__kind=kind, feature=key), Q(kind=kind, feature=key)
 
 
 def set_kind_features(kind: models.EntityKind, features: list[dict]) -> None:
@@ -188,7 +187,7 @@ def set_kind_features(kind: models.EntityKind, features: list[dict]) -> None:
     stated = {f["key"] for f in normalized}
     for key in sorted(stated):
         feature = feature_of(kind, key, normalized)
-        instance, klass = _is_links(kind, key)
+        instance, klass = _links(kind, key)
         for mention in models.InstanceMention.objects.filter(instance).select_related(
             "anchor", "annotation", "scalar"
         ):
@@ -199,7 +198,7 @@ def set_kind_features(kind: models.EntityKind, features: list[dict]) -> None:
             check_fits(feature, kind, _place_of(mention))
         if feature["cardinality"] == enums.FeatureCardinalityChoices.ONE.value:
             crowded = (
-                models.InstanceMention.objects.filter(instance)
+                models.InstanceMention.objects.filter(instance, verb=MARKS)
                 .values("entity")
                 .order_by()
                 .annotate(n=Count("id"))
@@ -212,6 +211,15 @@ def set_kind_features(kind: models.EntityKind, features: list[dict]) -> None:
                 )
     kind.features = normalized
     kind.save(update_fields=["features"])
+
+
+def add_feature(kind: models.EntityKind, feature: dict) -> dict:
+    """Add one feature to a kind's list, as anyone linking may: refused when the kind has one of its key."""
+    key = feature.get("key") or ""
+    if any(f["key"] == key for f in declared(kind)):
+        raise ValueError(f"{kind.key} already has the feature `{key}`: pick it")
+    set_kind_features(kind, [*(kind.features or []), feature])
+    return feature_of(kind, key)
 
 
 # --- linking --------------------------------------------------------------------------------
@@ -302,11 +310,11 @@ def check_link(
     fields: dict,
     entity: models.Entity | None = None,
 ) -> None:
-    """Refuse a link to an undeclared feature; for an *is* link also a place it does not take, or a second ONE."""
+    """Refuse a link to an undeclared feature or from a place it does not take; for an *is* link also a second ONE."""
     declaration = feature_of(kind, feature)
+    check_fits(declaration, kind, place_of(name, fields))
     if verb not in enums.IS_VERBS:
         return
-    check_fits(declaration, kind, place_of(name, fields))
     if (
         entity is None
         or declaration["cardinality"] != enums.FeatureCardinalityChoices.ONE.value
