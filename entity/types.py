@@ -205,6 +205,9 @@ class EntityKind(OrgScoped):
     label: str
     description: str | None
     category: enums.KindCategory
+    tags: list[str] = kante.django_field(
+        description="The words it is filed under (`antibody`, `virus`): a protocol role can admit every kind carrying one"
+    )
     created_at: datetime.datetime
     descriptors: JSON = kante.django_field(
         resolver=resolve_descriptors,
@@ -668,6 +671,9 @@ class ProtocolRole:
         description="The kinds it admits; with `categories` empty, any"
     )
     categories: list[enums.KindCategory]
+    tags: list[str] = strawberry.field(
+        description="Kind tags it admits besides `kinds`: `antibody` takes an entity of any kind tagged so"
+    )
     min: int
     max: int | None
     parameters: list[Parameter] = strawberry.field(
@@ -692,6 +698,7 @@ def _roles(specs: list[dict]) -> list[ProtocolRole]:
                 [known[k] for k in r.get("kinds") or [] if k in known],
             ),
             categories=[enums.KindCategory(c) for c in r.get("categories") or []],
+            tags=list(r.get("tags") or []),
             min=r.get("min") or 0,
             max=r.get("max"),
             parameters=_parameters(r.get("parameters") or []),

@@ -49,6 +49,7 @@ from core.types.lenses import lens_types
 from embeddings.strawberry import scalar_map as embedding_scalars
 from entity import design_mutations as entity_design
 from entity import mutations as entity_mutations
+from entity import tags as entity_tags
 from entity import types as entity_types
 from grid import filters as grid_filters
 from grid import mutations as grid_mutations
@@ -290,6 +291,10 @@ class Query:
         description="List the kinds of things (Animal, Cell, MAP2)"
     )
     entity_kind: entity_types.EntityKind = field(description="Get a kind by ID")
+    kind_tags: list[entity_tags.KindTag] = strawberry.field(
+        resolver=entity_tags.kind_tags,
+        description="The words kinds are filed under (`antibody`), most used first: what a protocol role can admit besides kinds",
+    )
     entities: list[entity_types.Entity] = field(
         description="List entities: the things data is about and protocols happen to"
     )

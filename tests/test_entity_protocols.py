@@ -855,3 +855,62 @@ async def test_deleting_a_protocol_lets_its_pictures_go(
     )
     store = await MediaStore.objects.aget(pk=gel)
     assert store.orphaned_at is not None
+
+
+async def test_a_role_admits_every_kind_carrying_its_tag(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    ensure = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id tags } }"
+    neun = (
+        await run(ctx, ensure, {"input": {"key": "AntiNeuN", "category": "REAGENT", "tags": ["Antibody ", "monoclonal"]}})
+    )["ensureEntityKind"]
+    assert neun["tags"] == ["antibody", "monoclonal"]
+    gfp = (await run(ctx, ensure, {"input": {"key": "AntiGFP", "category": "REAGENT", "tags": ["antibody"]}}))["ensureEntityKind"]["id"]
+    pfa = (await run(ctx, ensure, {"input": {"key": "PFA", "category": "REAGENT", "tags": ["fixative"]}}))["ensureEntityKind"]["id"]
+
+    seen = await run(
+        ctx,
+        """query T { kindTags(search: "anti") { tag kinds }
+                    entityKinds(filters: {tags: ["ANTIBODY"]}) { key } }""",
+        {},
+    )
+    assert seen["kindTags"] == [{"tag": "antibody", "kinds": 2}]
+    assert sorted(k["key"] for k in seen["entityKinds"]) == ["AntiGFP", "AntiNeuN"]
+
+    stain = (
+        await run(
+            ctx,
+            "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id roles { key tags } } }",
+            {
+                "input": {
+                    "name": "Stain",
+                    "roles": [{"key": "antibody", "direction": "APPLIED", "tags": ["Antibody"], "min": 1}],
+                    "parameters": [],
+                    "document": [
+                        {"type": "p", "children": [{"text": "Add "}, {"type": "role", "role": "antibody", "children": [{"text": ""}]}, {"text": "."}]}
+                    ],
+                }
+            },
+        )
+    )["createProtocol"]
+    assert stain["roles"][0] == {"key": "antibody", "tags": ["antibody"]}
+
+    lot = (await run(ctx, ENTITY, {"input": {"kind": gfp, "name": "anti-GFP lot 2"}}))["createEntity"]["id"]
+    fixative = (await run(ctx, ENTITY, {"input": {"kind": pfa, "name": "PFA 4%"}}))["createEntity"]["id"]
+    event = {"protocol": stain["id"], "start": "2026-12-09T10:00:00Z", "parameters": {}}
+    await run(ctx, EVENT, {"input": {**event, "participants": [{"role": "antibody", "entity": lot}]}})
+    refused = await errors(ctx, EVENT, {"input": {**event, "participants": [{"role": "antibody", "entity": fixative}]}})
+    assert "anything tagged antibody" in refused
+
+
+async def test_the_steps_name_only_declared_participants(
+    authenticated_context: HttpContext,
+) -> None:
+    mention = {"type": "p", "children": [{"text": "Take "}, {"type": "role", "role": "mouse", "children": [{"text": ""}]}]}
+    refused = await errors(
+        authenticated_context,
+        PROTOCOL,
+        {"input": {"name": "Take", "roles": [], "parameters": [], "document": [mention]}},
+    )
+    assert "name @mouse, which is not one of its participants" in refused

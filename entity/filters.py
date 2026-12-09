@@ -18,6 +18,7 @@ from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.scoping import get_for_org
 from entity import enums, logic, models
+from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
 
 
@@ -84,6 +85,10 @@ class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin):
     @kante.filter_field(description="Only kinds of these categories")
     def category(self, info: Info, value: list[enums.KindCategory], prefix: str) -> Q:
         return Q(**{f"{prefix}category__in": [c.value for c in value]})
+
+    @kante.filter_field(description="Only kinds carrying one of these tags")
+    def tags(self, info: Info, value: list[str], prefix: str) -> Q:
+        return Q(**{f"{prefix}tags__overlap": kind_tags.normalized(value)})
 
     @kante.filter_field(
         description="Only kinds that fluoresce (or, false, that do not): what a channel can detect"

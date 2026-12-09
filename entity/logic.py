@@ -20,6 +20,7 @@ from core.creation import CreationContext
 from core.logic import coordinate_system as coordinate_system_logic
 from core.scoping import for_org, get_for_org
 from entity import enums, features, models, relations
+from entity import tags as kind_tags
 
 #: A kind key: one word.
 KIND_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -803,6 +804,20 @@ def check_media(info: Info, document: object) -> list[Any]:
     return [stores[i] for i in ids]
 
 
+#: A participant named in the text: ``{type: "role", role: <role key>}``.
+ROLE_MENTION = "role"
+
+
+def check_role_mentions(document: object, roles: list[dict]) -> None:
+    """Every participant the steps name is one the protocol declares (or the implicit `applied`)."""
+    declared = roles_of(roles)
+    for node in _nodes(document):
+        if node.get("type") == ROLE_MENTION and node.get("role") not in declared:
+            raise ValueError(
+                f"The steps name @{node.get('role')}, which is not one of its participants: add it, or take it out of the text"
+            )
+
+
 def link_media(protocol: models.Protocol, stores: Sequence[Any]) -> None:
     """Keep the pictures a save showed with the protocol. Never unlinked by an edit: older versions still show them."""
     models.ProtocolMedia.objects.bulk_create(
@@ -856,6 +871,7 @@ def _check_declarations(info: Info, roles: list[dict], parameters: list[dict]) -
         check_fields(role.get("parameters") or [], f"role `{role['key']}` parameter")
         kinds = org_kinds(info, role.get("kinds") or [], f"Role `{role['key']}`")
         role["kinds"] = [str(kind.pk) for kind in kinds]
+        role["tags"] = kind_tags.normalized(role.get("tags") or [])
         if not role.get("direction"):
             role["direction"] = inferred_direction(
                 role, [kind.category for kind in kinds]
@@ -910,6 +926,7 @@ def update_protocol(
         protocol.action = action or None
     _check_declarations(info, protocol.roles, protocol.parameters)
     media = check_media(info, protocol.document)
+    check_role_mentions(protocol.document, protocol.roles)
     if change is not None and len(change) > 100:
         raise ValueError("Say what changed in at most 100 characters")
     if change is None and before == [
@@ -936,6 +953,7 @@ def create_protocol(
     description, document = described(description, document)
     _check_declarations(info, roles, parameters)
     media = check_media(info, document)
+    check_role_mentions(document, roles)
     ctx = CreationContext.from_info(info)
     with transaction.atomic():
         protocol = models.Protocol.objects.create(
@@ -1089,6 +1107,7 @@ def record_event(
                     [
                         *kind_keys(role.get("kinds") or []),
                         *(c.lower() for c in role.get("categories") or []),
+                        *(f"anything tagged {t}" for t in role.get("tags") or []),
                     ]
                 )
                 raise ValueError(
@@ -1154,12 +1173,14 @@ def applied_roles_by_event(events: Iterable[int]) -> dict[int, frozenset[str]]:
 
 
 def admits(role: dict, kind: models.EntityKind) -> bool:
-    """Whether an entity of ``kind`` can fill ``role``: a role naming no kinds and no categories takes anything."""
+    """Whether an entity of ``kind`` can fill ``role``: one of its kinds, of its categories, or tagged one of its tags. A role naming none of them takes anything."""
     kinds, categories = role.get("kinds") or [], role.get("categories") or []
+    filed = role.get("tags") or []
     return (
-        not (kinds or categories)
+        not (kinds or categories or filed)
         or str(kind.pk) in kinds
         or kind.category in categories
+        or any(tag in (kind.tags or []) for tag in filed)
     )
 
 

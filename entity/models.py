@@ -6,6 +6,7 @@ Points into core; core never imports this app.
 from arkitekt_service.service.described import Described
 from authentikate.models import Organization
 from django.contrib.auth import get_user_model
+from django.contrib.postgres.fields import ArrayField
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Q
@@ -36,6 +37,12 @@ class EntityKind(Described, Made):
         choices_enum=enums.KindCategoryChoices,  # pyright: ignore[reportCallIssue]
         default=enums.KindCategoryChoices.OTHER,
         help_text="What its entities are: subjects, specimens, structures, regions",
+    )
+    tags = ArrayField(
+        models.CharField(max_length=64),
+        default=list,
+        blank=True,
+        help_text="The words it is filed under (`antibody`, `virus`): a protocol role can admit every kind carrying one",
     )
     smiles = models.TextField(
         null=True,
@@ -68,7 +75,10 @@ class EntityKind(Described, Made):
 
     class Meta(Described.Meta, Made.Meta):
         ordering = ["key"]
-        indexes = [_desc_gin("entity_kind_desc_gin")]
+        indexes = [
+            _desc_gin("entity_kind_desc_gin"),
+            GinIndex(fields=["tags"], name="entity_kind_tags_gin"),
+        ]
         constraints = [
             models.UniqueConstraint(
                 fields=["organization", "key"], name="one_entity_kind_per_key"

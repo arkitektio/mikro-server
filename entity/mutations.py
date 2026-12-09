@@ -15,6 +15,7 @@ from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.mutations._generic import assert_app_may_delete
 from core.scoping import get_for_org
 from entity import enums, features, logic, models, readouts, relations, types
+from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
 from kanne_server import scalars as kanne_scalars
 
@@ -179,6 +180,10 @@ class EnsureEntityKindInput:
         default=None,
         description="What its entities record (genotype, sex); set if it declares none yet",
     )
+    tags: list[str] | None = strawberry.field(
+        default=None,
+        description="Words it is filed under (`antibody`); added to what it has",
+    )
 
 
 def ensure_entity_kind(info: Info, input: EnsureEntityKindInput) -> types.EntityKind:
@@ -189,6 +194,8 @@ def ensure_entity_kind(info: Info, input: EnsureEntityKindInput) -> types.Entity
         input.description,
         input.category.value if input.category else None,
     )
+    if input.tags:
+        kind_tags.set_tags(kind, input.tags, add=True)
     if input.attributes is not None:
         logic.set_kind_attributes(kind, _declared(input.attributes), fill_only=True)
     return cast(
@@ -220,11 +227,17 @@ class UpdateEntityKindInput:
         default=None,
         description="What its entities record; replaces the list. A column left out is archived, its values kept; one declared again is restored. A held value keeps its key's type, unit and choice",
     )
+    tags: list[str] | None = strawberry.field(
+        default=None,
+        description="Words it is filed under (`antibody`, `virus`); replaces the list",
+    )
 
 
 @transaction.atomic
 def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.EntityKind:
     kind = get_for_org(models.EntityKind, info, pk=input.id)
+    if input.tags is not None:
+        kind_tags.set_tags(kind, input.tags)
     if input.label is not None:
         kind.label = input.label
     if input.description is not None:
@@ -916,6 +929,7 @@ class RoleModel(BaseModel):
     direction: enums.RoleDirection | None = None
     kinds: list[str] | None = None
     categories: list[enums.KindCategory] | None = None
+    tags: list[str] | None = None
     min: int = Field(default=0, ge=0)
     max: int | None = Field(default=None, ge=0)
     parameters: list[ParameterModel] | None = None
@@ -947,6 +961,10 @@ class RoleInput:
     categories: list[enums.KindCategory] | None = strawberry.field(
         default=None,
         description="Kind categories it admits besides `kinds`: REAGENT takes any reagent",
+    )
+    tags: list[str] | None = strawberry.field(
+        default=None,
+        description="Kind tags it admits besides `kinds`: `antibody` takes an entity of any kind tagged so",
     )
     min: int = 0
     max: int | None = None
