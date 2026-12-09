@@ -21,6 +21,7 @@ from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.scoping import for_org, get_for_org
 from entity import ancestry, enums, logic, models, storage
+from entity import carries as carrying
 from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
 
@@ -128,6 +129,12 @@ class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin):
     @kante.filter_field(description="Only kinds of these categories")
     def category(self, info: Info, value: list[enums.KindCategory], prefix: str) -> Q:
         return Q(**{f"{prefix}category__in": [c.value for c in value]})
+
+    @kante.filter_field(
+        description="Only kinds carrying this kind (its id): it, or bearing it through any chain of BEARS -- every conjugate with Alexa 488 on it"
+    )
+    def carries(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}pk__in": carrying.kinds(int(value))})
 
     @kante.filter_field(description="Only kinds carrying one of these tags")
     def tags(self, info: Info, value: list[str], prefix: str) -> Q:
@@ -253,22 +260,39 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         description="Only entities bearing this kind (its id), as their kind does or each its own: the mice with a YFP reporter"
     )
     def bears(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        from entity import blinding
+
+        organization = info.context.request.organization
         q = Q(
             **{
                 f"{prefix}kind__behaviours__type": "BEARS",
                 f"{prefix}kind__behaviours__target_id": value,
             }
         )
-        for kind, column in logic.marked_columns(
-            "BEARS", info.context.request.organization
-        ).items():
+        hidden = carrying.blinded_bearers(
+            blinding.view_of(info).attributes, organization
+        )
+        for kind, column in logic.marked_columns("BEARS", organization).items():
             q |= Q(
                 **{
                     f"{prefix}kind_id": kind,
                     f"{prefix}attributes__{column}__contains": [str(value)],
                 }
-            )
+            ) & ~Q(**{f"{prefix}pk__in": hidden})
         return q
+
+    @kante.filter_field(
+        description="Only entities carrying this kind (its id): of it, or bearing it through any chain of BEARS, as their kind does or each its own -- the lots that put Alexa 488 on a slice. A column you are blind to counts for nothing"
+    )
+    def carries(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        from entity import blinding
+
+        hidden = carrying.blinded_bearers(
+            blinding.view_of(info).attributes, info.context.request.organization
+        )
+        return Q(**{f"{prefix}kind_id__in": carrying.kinds(int(value))}) | Q(
+            **{f"{prefix}pk__in": carrying.own(int(value), hidden)}
+        )
 
     @kante.filter_field(description="Only entities of this kind (its id)")
     def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:

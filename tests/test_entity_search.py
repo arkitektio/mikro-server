@@ -296,3 +296,71 @@ async def test_a_participant_written_without_its_direction_gets_it_from_the_repa
         "V7 with its mouse",
     ]
     assert not await models.Participant.objects.filter(direction__isnull=True).aexists()
+
+
+CARRIERS = "query K($k: ID!) { entityKinds(filters: {carries: $k}) { key } }"
+CARRYING = "query E($k: ID!) { entities(filters: {carries: $k}) { name } }"
+DESIGN = (
+    "mutation D($input: DesignProjectInput!) { designProject(input: $input) { id } }"
+)
+
+
+async def _carrying(ctx: HttpContext, k: str) -> list[str]:
+    return sorted(e["name"] for e in (await run(ctx, CARRYING, {"k": k}))["entities"])
+
+
+async def test_what_carries_a_dye_through_any_chain_of_bears(
+    authenticated_context: HttpContext, bot_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    at = await seeded(ctx)
+    # A kit whose kind bears the 488 secondary; a conjugate lot whose own column does.
+    kit = await _kind(
+        ctx, "StainingKit", category="REAGENT", behaviours=[{"bears": at.secondary_488}]
+    )
+    conjugate = await _kind(
+        ctx, "Conjugate", category="REAGENT", behaviours=[{"each": {"type": "BEARS"}}]
+    )
+    await _entity(ctx, kit, "Kit 1")
+    await run(
+        ctx,
+        ENTITY,
+        {
+            "input": {
+                "kind": conjugate,
+                "name": "Conj 9",
+                "attributes": {"bears": [at.secondary_488]},
+            }
+        },
+    )
+    await _entity(ctx, at.af488, "Dye vial")
+
+    kinds = sorted(
+        k["key"] for k in (await run(ctx, CARRIERS, {"k": at.af488}))["entityKinds"]
+    )
+    assert kinds == ["AF488", "GoatAntiChicken488", "StainingKit"]
+    assert await _carrying(ctx, at.af488) == ["Conj 9", "Dye vial", "Kit 1", "Lot 488"]
+
+    # "Stained with Alexa 488", said by the dye instead of by the secondary's kind.
+    assert await find(ctx, sentence(at, {"carries": at.af488})) == [
+        "V1 cell",
+        "V7 with its mouse",
+    ]
+
+    # Blind to the conjugate's column, its lot carries nothing for you -- and nothing is refused.
+    conj_id = (
+        await run(ctx, 'query { entities(filters: {search: "Conj 9"}) { id } }', {})
+    )["entities"][0]["id"]
+    design = {
+        "name": "Blind study",
+        "entities": [conj_id],
+        "blindAttributes": [{"kind": conjugate, "attributes": ["bears"]}],
+        "blind": ["2"],
+    }
+    await run(ctx, DESIGN, {"input": design})
+    assert await _carrying(bot_context, at.af488) == ["Dye vial", "Kit 1", "Lot 488"]
+    bearers = "query B($k: ID!) { entities(filters: {bears: $k}) { name } }"
+    assert (await run(bot_context, bearers, {"k": at.secondary_488}))["entities"] == [
+        {"name": "Kit 1"}
+    ]
+    assert "Conj 9" in await _carrying(ctx, at.af488)
