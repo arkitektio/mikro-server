@@ -69,7 +69,7 @@ class EntityKind(Described, Made):
 
 
 class KindBehaviour(models.Model):
-    """What a kind does: fluoresces (its peaks), binds a kind, bears a kind. Labelling walks these; the types are fixed in code."""
+    """What a kind does: fluoresces (its peaks), binds a kind, bears a kind; or a field each of its entities gets (expires, carries). The types are fixed in code."""
 
     kind = models.ForeignKey(
         EntityKind, on_delete=models.CASCADE, related_name="behaviours"
@@ -104,11 +104,18 @@ class KindBehaviour(models.Model):
                 name="fluoresces_has_emission",
             ),
             models.CheckConstraint(
-                condition=Q(type="FLUORESCES")
+                condition=~Q(type__in=["BINDS", "BEARS"])
                 | Q(
                     target__isnull=False, emission__isnull=True, excitation__isnull=True
                 ),
                 name="a_bond_has_a_target",
+            ),
+            models.CheckConstraint(
+                condition=~Q(type__in=["EXPIRES", "CARRIES"])
+                | Q(
+                    target__isnull=True, emission__isnull=True, excitation__isnull=True
+                ),
+                name="an_entity_field_is_bare",
             ),
             models.CheckConstraint(
                 condition=~Q(target=models.F("kind")), name="behaviour_not_to_itself"
@@ -179,6 +186,11 @@ class Entity(Described, Made):
         blank=True,
         help_text="Its values of what its kind declares: `{genotype: 'KO'}`",
     )
+    expires_on = models.DateField(
+        null=True,
+        blank=True,
+        help_text="When it expires (a lot, a prep); only for a kind that EXPIRES",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     provenance = ProvenanceField()
@@ -187,6 +199,11 @@ class Entity(Described, Made):
         ordering = ["-created_at"]
         indexes = [
             _desc_gin("entity_desc_gin"),
+            models.Index(
+                fields=["organization", "expires_on"],
+                condition=Q(expires_on__isnull=False),
+                name="entity_expires_idx",
+            ),
             GinIndex(
                 fields=["attributes"],
                 name="entity_attributes_gin",
@@ -210,6 +227,22 @@ class Entity(Described, Made):
 
     def __str__(self) -> str:
         return self.name
+
+
+class CarriedKind(models.Model):
+    """A kind one entity bears of its own (Mouse 7 bears YFP); only for an entity whose kind CARRIES."""
+
+    entity = models.ForeignKey(Entity, on_delete=models.CASCADE, related_name="carried")
+    kind = models.ForeignKey(
+        EntityKind, on_delete=models.PROTECT, related_name="carried_by"
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["entity", "kind"], name="one_carried_kind_each"
+            ),
+        ]
 
 
 class Mention(Made):

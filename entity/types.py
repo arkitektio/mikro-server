@@ -140,11 +140,18 @@ def _bonded(kind: object, verb: str) -> list:
 
 
 @strawberry.type(
-    description="One thing a kind does: FLUORESCES (its peaks), BINDS or BEARS a `target` kind"
+    description="One thing a kind does: FLUORESCES (its peaks), BINDS or BEARS a `target` kind; or a field each of its entities gets: EXPIRES (an expiry date), CARRIES (kinds of its own)"
 )
 class KindBehaviour:
     id: strawberry.ID
     type: enums.BehaviourType
+
+    @strawberry.field(
+        description="Whether it gives each of the kind's entities a field (EXPIRES, CARRIES) rather than stating a fact of the kind"
+    )
+    def per_entity(self) -> bool:
+        return self.type.value in enums.ENTITY_FIELD_BEHAVIOURS
+
     target: "EntityKind | None" = strawberry.field(
         description="BINDS, BEARS: the kind it binds or bears"
     )
@@ -177,7 +184,7 @@ class EntityKind(OrgScoped):
     )
 
     @kante.django_field(
-        description="What it does: fluoresces, binds a kind, bears a kind. Channel labelling walks these"
+        description="What it does: fluoresces, binds a kind, bears a kind (channel labelling walks these); expires, carries (fields of its entities)"
     )
     def behaviours(self, info: Info) -> list[KindBehaviour]:
         rows = models.KindBehaviour.objects.filter(kind=self).select_related("target")
@@ -296,6 +303,21 @@ class Entity(OrgScoped):
     def attributes(self, info: Info) -> JSON:
         entity = cast(models.Entity, self)
         return cast(JSON, blinding.visible(info, entity.pk, entity.attributes))
+
+    expires_on: datetime.date | None = kante.django_field(
+        description="When it expires (a lot, a prep); only for a kind that EXPIRES"
+    )
+
+    @kante.django_field(
+        description="The kinds it bears of its own (Mouse 7: YFP); only for a kind that CARRIES. Channel labelling counts them as part of the sample",
+        prefetch_related=["carried__kind"],
+    )
+    def carries(self, info: Info) -> list[EntityKind]:
+        # `.all()` reads what a list prefetched: one query for every row's.
+        carried = cast(models.Entity, self).carried.all()  # pyright: ignore[reportAttributeAccessIssue]
+        return cast(
+            list[EntityKind], sorted((c.kind for c in carried), key=lambda k: k.key)
+        )
 
     @kante.django_field(
         description="The attributes you are blind to: kept from you by a project it is in"
@@ -582,12 +604,12 @@ class ProtocolRole:
     )
     implicit: bool = strawberry.field(
         default=False,
-        description="Every protocol has it without declaring it: `reagent`, the reagents used (APPLIED)",
+        description="Every protocol has it without declaring it: `applied`, what was applied, of any kind",
     )
 
 
 def _roles(specs: list[dict]) -> list[ProtocolRole]:
-    """The declared roles, then the implicit `reagent` unless one is declared."""
+    """The declared roles, then the implicit `applied` unless one is declared."""
     return [
         ProtocolRole(
             key=r["key"],
@@ -597,7 +619,7 @@ def _roles(specs: list[dict]) -> list[ProtocolRole]:
             min=r.get("min") or 0,
             max=r.get("max"),
             parameters=_parameters(r.get("parameters") or []),
-            implicit=r is logic.REAGENT_ROLE,
+            implicit=r is logic.IMPLICIT_ROLE,
         )
         for r in logic.roles_of(specs).values()
     ]

@@ -36,6 +36,18 @@ class BehaviourTypeChoices(models.TextChoices):
         "BEARS",
         "Bears it covalently: a conjugate its dye, an antibody its species' IgG",
     )
+    EXPIRES = (
+        "EXPIRES",
+        "Its entities expire: each one (a lot, a prep) carries its own expiry date",
+    )
+    CARRIES = (
+        "CARRIES",
+        "Its entities bear kinds of their own, chosen per entity: a reporter mouse, a transfected line",
+    )
+
+
+#: Behaviours that give each of the kind's entities a field, rather than stating a fact of the kind.
+ENTITY_FIELD_BEHAVIOURS = frozenset({"EXPIRES", "CARRIES"})
 
 
 class BondVerbChoices(models.TextChoices):
@@ -86,12 +98,14 @@ class KindCategory(str, Enum):
 
 
 @strawberry.enum(
-    description="What a kind does, as channel labelling reads it: FLUORESCES (its peaks), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG)"
+    description="What a kind does. Facts of the kind, as channel labelling reads them: FLUORESCES (its peaks), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG). Fields of each of its entities: EXPIRES (each has an expiry date), CARRIES (each bears kinds chosen per entity: a reporter mouse)"
 )
 class BehaviourType(str, Enum):
     FLUORESCES = "FLUORESCES"
     BINDS = "BINDS"
     BEARS = "BEARS"
+    EXPIRES = "EXPIRES"
+    CARRIES = "CARRIES"
 
 
 @strawberry.enum(

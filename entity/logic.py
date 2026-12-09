@@ -121,6 +121,8 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
         if spec.get("emission") is None:
             raise ValueError(f"{kind.key} fluoresces: give at least its emission peak")
         return (type_, None, spec.get("excitation"), spec["emission"])
+    if type_ in enums.ENTITY_FIELD_BEHAVIOURS:
+        return (type_, None, None, None)
     target = get_for_org(models.EntityKind, info, pk=spec["target"])
     if target.pk == kind.pk:
         raise ValueError(f"{kind.key} cannot {type_.lower().rstrip('s')} itself")
@@ -149,6 +151,8 @@ def _set_behaviours(
                 raise ValueError(
                     f"Channels or reagents rely on {kind.key} as a fluorophore; it keeps fluorescing"
                 )
+        dropped = {str(key[0]) for key in have if key not in wanted}
+        _check_fields_unheld(kind, dropped & enums.ENTITY_FIELD_BEHAVIOURS)
         models.KindBehaviour.objects.filter(pk__in=stale).delete()
     models.KindBehaviour.objects.bulk_create(
         [
@@ -158,6 +162,63 @@ def _set_behaviours(
             for t, target, ex, em in wanted - set(have)
         ]
     )
+
+
+def _check_fields_unheld(kind: models.EntityKind, dropped: set[str]) -> None:
+    """A kind keeps EXPIRES or CARRIES while any of its entities holds the field."""
+    entities = models.Entity.objects.filter(kind=kind)
+    if "EXPIRES" in dropped and entities.filter(expires_on__isnull=False).exists():
+        raise ValueError(
+            f"Entities of {kind.key} have an expiry date; clear them before it stops expiring"
+        )
+    if (
+        "CARRIES" in dropped
+        and models.CarriedKind.objects.filter(entity__kind=kind).exists()
+    ):
+        raise ValueError(
+            f"Entities of {kind.key} carry kinds of their own; clear them before it stops carrying"
+        )
+
+
+def has_behaviour(kind: models.EntityKind, type_: str) -> bool:
+    return models.KindBehaviour.objects.filter(kind=kind, type=type_).exists()
+
+
+#: An entity field left as it is.
+KEEP: Any = object()
+
+
+def set_entity_fields(
+    info: Info,
+    entity: models.Entity,
+    *,
+    expires_on: datetime.date | None = KEEP,
+    carries: list[str] | None = None,
+) -> None:
+    """Set the fields its kind's behaviours give it: an expiry (``None`` clears), the kinds it carries (replaces the list)."""
+    kind = entity.kind
+    if expires_on is not KEEP:
+        if expires_on is not None and not has_behaviour(kind, "EXPIRES"):
+            raise ValueError(
+                f"{kind.key} does not expire: give the kind the EXPIRES behaviour first"
+            )
+        entity.expires_on = expires_on
+        entity.save(update_fields=["expires_on"])
+    if carries is not None:
+        if carries and not has_behaviour(kind, "CARRIES"):
+            raise ValueError(
+                f"{kind.key} carries nothing of its own: give the kind the CARRIES behaviour first"
+            )
+        wanted = {get_for_org(models.EntityKind, info, pk=pk).pk for pk in carries}
+        if kind.pk in wanted:
+            raise ValueError(f"{entity.name} cannot carry its own kind")
+        models.CarriedKind.objects.filter(entity=entity).exclude(
+            kind_id__in=wanted
+        ).delete()
+        models.CarriedKind.objects.bulk_create(
+            [models.CarriedKind(entity=entity, kind_id=pk) for pk in wanted],
+            ignore_conflicts=True,
+        )
 
 
 def ensure_kind(
@@ -715,21 +776,22 @@ def record_event(
     return event
 
 
-#: Every protocol takes reagents, as many as were used: in this role, unless it declares its own `reagent`.
-REAGENT_ROLE = {
-    "key": "reagent",
+#: Every protocol takes what was applied, as much as was used, of any kind (a cell line too):
+#: in this role, unless it declares its own `applied`.
+IMPLICIT_ROLE = {
+    "key": "applied",
     "direction": "APPLIED",
     "kinds": [],
-    "categories": ["REAGENT"],
+    "categories": [],
     "min": 0,
     "max": None,
 }
 
 
 def roles_of(declared: list[dict]) -> dict[str, dict]:
-    """A protocol's roles by key: the declared ones, and the implicit `reagent`."""
+    """A protocol's roles by key: the declared ones, and the implicit `applied`."""
     roles = {role["key"]: role for role in declared}
-    roles.setdefault(REAGENT_ROLE["key"], REAGENT_ROLE)
+    roles.setdefault(IMPLICIT_ROLE["key"], IMPLICIT_ROLE)
     return roles
 
 
@@ -744,7 +806,7 @@ def inferred_direction(role: dict, kind_categories: list[str]) -> str:
 
 
 def applied_roles(declared: list[dict]) -> frozenset[str]:
-    """The keys of a protocol's APPLIED roles, the implicit `reagent` included unless redeclared."""
+    """The keys of a protocol's APPLIED roles, the implicit `applied` included unless redeclared."""
     return frozenset(
         key
         for key, role in roles_of(declared).items()
@@ -770,13 +832,20 @@ def admits(role: dict, kind: models.EntityKind) -> bool:
 
 
 def playable_protocol_ids(info: Info, entity: str) -> list[int]:
-    """The protocols with a role, implicit `reagent` included, this entity can take part in (not OUT)."""
+    """The protocols with a role this entity can take part in (not OUT).
+
+    The implicit `applied` role takes anything, so it would offer every protocol to everything: it
+    counts only for a kind shelved as a REAGENT, which is where a picker looks for what to apply.
+    """
     kind = get_for_org(models.Entity, info, pk=entity).kind
+    shelved = kind.category == enums.KindCategoryChoices.REAGENT.value
     return [
         protocol.pk
         for protocol in for_org(models.Protocol, info).only("id", "roles")
         if any(
-            role.get("direction") != "OUT" and admits(role, kind)
+            role.get("direction") != "OUT"
+            and admits(role, kind)
+            and (role is not IMPLICIT_ROLE or shelved)
             for role in roles_of(protocol.roles).values()
         )
     ]

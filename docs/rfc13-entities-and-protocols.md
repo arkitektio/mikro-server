@@ -149,8 +149,10 @@ its sources by ordinary derivation edges.
 ### `Protocol`
 
 - `name`, `description`, `roles` (list of `{key, direction: ACTED_ON|APPLIED|OUT, kinds: [EntityKind key], categories, min, max, parameters}`;
-  `categories: [REAGENT]` admits any reagent; every protocol also takes an implicit optional `reagent`
-  role (APPLIED), `roles` lists it as `implicit`, so the reagents used are always recordable),
+  `categories: [REAGENT]` admits any reagent; every protocol also takes an implicit optional `applied`
+  role (APPLIED, any kind: a cell line can be applied too), `roles` lists it as `implicit`, so what was
+  used is always recordable; migration `entity/0018` renamed the former implicit `reagent` where no
+  protocol declared one),
   `parameters` (`{key, type, unit, choices}`; types FLOAT, INT, STRING, BOOL, CHOICE, DATE). A role's
   `parameters` are what each of its participants carries.
 - `document` (optional): the written steps, a rich-text document (Plate nodes); its text is stored as
@@ -192,12 +194,31 @@ Migration `entity/0015` split the former `IN`, history rows included.
 - `recordProtocolEvent(outputs: [{kind, name, role, partOf}])` creates OUT entities in the same transaction.
 - Hosted as `@mikro/protocolevent`.
 
+### Behaviours that give entities a field
+
+Most per-entity values are attributes: the kind declares them, the entity fills them, nothing reads
+their meaning. A behaviour is for a field mikro *does* something with, so its meaning is fixed in
+code. Two give each of the kind's entities a field (`KindBehaviour.perEntity`):
+
+- **EXPIRES**: each entity has `expiresOn` (a date column, indexed). `entities(filters: {expiresBefore},
+  ordering: {expiresOn})` is the "expiring soon" list across every kind, never `category = REAGENT`.
+- **CARRIES**: each entity bears kinds of its own (`CarriedKind`, `carries`), chosen per entity: a
+  reporter mouse from a vendor, a transfected line. Labelling counts them as borne by the entity's kind
+  for that sample (the measured entities, their ancestors, and what was applied to them), so a slice of
+  Mouse 7 shows YFP. `entities(filters: {carries})` finds them. Only for what no recorded event
+  explains: an injection keeps its fluorophore on the event, which knows when it happened.
+
+A value is refused while the kind lacks the behaviour, and a kind keeps the behaviour while any entity
+holds the field. Not blinded yet: a carried reporter can reveal a group.
+
 ## Kind categories and measurements
 
 Subject, specimen and measurement are not separate tables: a fixed depth breaks on block → slice →
 section, on cell lines, on organoids. They are a kind's `category` (SUBJECT, SPECIMEN, STRUCTURE, REAGENT,
 REGION, OTHER; a kind made without one takes the first asked for, `updateEntityKind` changes it) and
-a `MeasurementEvent`.
+a `MeasurementEvent`. A category is a shelf label for pickers; what the data means goes through role
+directions and behaviours. It is read only as a default: a role admitting only reagents is APPLIED unless
+it says otherwise, and the implicit `applied` role is offered (`playableBy`) to REAGENT kinds.
 
 A `MeasurementEvent` is one time data was acquired (a Head CT, a confocal session): `start`/`end`, an
 optional `protocol` as recipe whose parameters it is checked against, `note`. Immutable like a
@@ -229,7 +250,7 @@ keeps its entities.
 
 `channelLabelling(dataset:)` reads them per `c` index:
 
-1. Candidates: current events (no retractions) on the measured entities and their ancestors, started before acquisition. Unknown time counts every event, and says so. The sample's own kinds count too (a reporter line).
+1. Candidates: current events (no retractions) on the measured entities and their ancestors, started before acquisition. Unknown time counts every event, and says so. The sample's own kinds count too (a reporter line), and what its entities and the applied ones carry (CARRIES).
 2. The walk is directed: fluorophore → each applied reagent bearing it → what that reagent binds → the next applied reagent bearing *that* → … until a kind no applied reagent bears, which is shown. Two secondaries both bearing GoatIgG never pass through it, since nothing binds it. A dye's own binds count without an event (DAPI → DNA); a sample kind bearing the fluorophore shows itself (a Thy1-YFP mouse). `path` lists the chain.
 3. Channel → fluorophore: an asserted `DETECTS`; else the name (sample's fluorophores, then any in the org); else the spectrum, 25 nm tolerance, kept only if the pairing is one-to-one. Otherwise the candidates are listed for a `DETECTS`.
 4. Shows = where the walks from that fluorophore end.

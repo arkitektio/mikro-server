@@ -16,6 +16,7 @@ class EntityOrder:
     name: auto
     created_at: auto
     id: auto
+    expires_on: auto
 
 
 @strawberry_django.order_type(models.Protocol)

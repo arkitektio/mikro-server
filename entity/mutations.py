@@ -58,7 +58,7 @@ class FluorescesInput:
 
 @strawberry.input(
     one_of=True,
-    description="One thing a kind does: exactly one of fluoresces, binds, bears",
+    description="One thing a kind does: exactly one of fluoresces, binds, bears (facts of the kind), expires, carries (a field each of its entities gets)",
 )
 class BehaviourInput:
     fluoresces: FluorescesInput | None = strawberry.UNSET
@@ -69,6 +69,14 @@ class BehaviourInput:
     bears: strawberry.ID | None = strawberry.field(
         default=strawberry.UNSET,
         description="A kind it bears covalently: a conjugate's dye, the IgG of the species an antibody was raised in",
+    )
+    expires: bool | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="`true`: each of its entities (a lot, a prep) has an expiry date",
+    )
+    carries: bool | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="`true`: each of its entities bears kinds of its own, chosen per entity (a reporter mouse)",
     )
 
 
@@ -81,7 +89,15 @@ def _behaviour(b: BehaviourInput) -> dict:
         }
     if b.binds:
         return {"type": "BINDS", "target": b.binds}
-    return {"type": "BEARS", "target": b.bears}
+    if b.bears:
+        return {"type": "BEARS", "target": b.bears}
+    if b.expires is not None and b.expires is not strawberry.UNSET:
+        if not b.expires:
+            raise ValueError("Say `expires: true`; leave it out of the list to stop")
+        return {"type": "EXPIRES"}
+    if not b.carries:
+        raise ValueError("Say `carries: true`; leave it out of the list to stop")
+    return {"type": "CARRIES"}
 
 
 _REAGENT_FIELDS = ("behaviours", "smiles", "identifiers")
@@ -118,7 +134,7 @@ class EnsureEntityKindInput:
     )
     behaviours: list[BehaviourInput] | None = strawberry.field(
         default=strawberry.UNSET,
-        description="What it does (fluoresces, binds, bears); added to what it does",
+        description="What it does (fluoresces, binds, bears, expires, carries); added to what it does",
     )
     smiles: str | None = strawberry.field(default=strawberry.UNSET, description=_SMILES)
     identifiers: list[KindIdentifierInput] | None = strawberry.field(
@@ -156,7 +172,7 @@ class UpdateEntityKindInput:
     category: enums.KindCategory | None = None
     behaviours: list[BehaviourInput] | None = strawberry.field(
         default=strawberry.UNSET,
-        description="What it does (fluoresces, binds, bears); replaces the list, null clears. A fluorophore channels or reagents rely on keeps fluorescing",
+        description="What it does (fluoresces, binds, bears, expires, carries); replaces the list, null clears. A fluorophore channels or reagents rely on keeps fluorescing; a kind keeps expiring or carrying while its entities hold the field",
     )
     smiles: str | None = strawberry.field(
         default=strawberry.UNSET, description=f"{_SMILES}; null clears"
@@ -226,12 +242,27 @@ class CreateEntityInput:
         default=None,
         description="Its values of what its kind declares: `{genotype: 'KO'}`",
     )
+    expires_on: datetime.date | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="When it expires; only for a kind that EXPIRES",
+    )
+    carries: list[strawberry.ID] | None = strawberry.field(
+        default=None,
+        description="Kinds it bears of its own (ids); only for a kind that CARRIES",
+    )
+
+
+def _entity_fields(input: "CreateEntityInput | UpdateEntityInput") -> dict:
+    """The behaviour fields the input gives, in the form `logic.set_entity_fields` takes."""
+    fields: dict = {"carries": input.carries}
+    if input.expires_on is not strawberry.UNSET:
+        fields["expires_on"] = input.expires_on
+    return fields
 
 
 def create_entity(info: Info, input: CreateEntityInput) -> types.Entity:
-    return cast(
-        types.Entity,
-        logic.create_entity(
+    with transaction.atomic():
+        entity = logic.create_entity(
             info,
             kind=logic.resolve_kind(info, id=input.kind, key=input.kind_key),
             name=input.name,
@@ -240,12 +271,13 @@ def create_entity(info: Info, input: CreateEntityInput) -> types.Entity:
             reference=input.reference,
             description=input.description,
             attributes=cast(dict, input.attributes or {}),
-        ),
-    )
+        )
+        logic.set_entity_fields(info, entity, **_entity_fields(input))
+    return cast(types.Entity, entity)
 
 
 @strawberry.input(
-    description="Rename or redescribe an entity, set its frame or attributes. What it is part of is fixed"
+    description="Rename or redescribe an entity, set its frame, attributes, expiry or carried kinds. What it is part of is fixed"
 )
 class UpdateEntityInput:
     id: strawberry.ID
@@ -255,6 +287,14 @@ class UpdateEntityInput:
     attributes: strawberry.scalars.JSON | None = strawberry.field(
         default=None,
         description="Values to set, merged into what it has; a null removes one",
+    )
+    expires_on: datetime.date | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="When it expires; only for a kind that EXPIRES; null clears",
+    )
+    carries: list[strawberry.ID] | None = strawberry.field(
+        default=None,
+        description="Kinds it bears of its own (ids); only for a kind that CARRIES; replaces the list, [] clears",
     )
 
 
@@ -277,7 +317,9 @@ def update_entity(info: Info, input: UpdateEntityInput) -> types.Entity:
         entity.description = input.description
     if input.frame is not None:
         entity.frame = get_for_org(core_models.CoordinateSystem, info, pk=input.frame)
-    entity.save()
+    with transaction.atomic():
+        entity.save()
+        logic.set_entity_fields(info, entity, **_entity_fields(input))
     return cast(types.Entity, entity)
 
 

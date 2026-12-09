@@ -381,11 +381,11 @@ async def test_attributes_and_role_parameters_follow_their_declarations(
         ],
     }
     await run(ctx, EVENT, {"input": event})
-    # The dose is the subject's; the implicit reagent role declares none.
+    # The dose is the subject's; the implicit applied role declares none.
     await run(ctx, KIND, {"input": {"key": "Ketamine", "category": "REAGENT"}})
     lot = {"kindKey": "Ketamine", "name": "Lot 1"}
     lot_id = (await run(ctx, ENTITY, {"input": lot}))["createEntity"]["id"]
-    reagent = {"role": "reagent", "entity": lot_id, "parameters": {"dose": 1}}
+    reagent = {"role": "applied", "entity": lot_id, "parameters": {"dose": 1}}
     event["participants"].append(reagent)
     assert "declares no parameter dose" in await errors(ctx, EVENT, {"input": event})
 
@@ -456,7 +456,7 @@ async def test_a_role_without_a_direction_is_applied_when_it_admits_only_reagent
         {"key": "subject", "direction": "ACTED_ON", "implicit": False},
         {"key": "virus", "direction": "APPLIED", "implicit": False},
         {"key": "slices", "direction": "OUT", "implicit": False},
-        {"key": "reagent", "direction": "APPLIED", "implicit": True},
+        {"key": "applied", "direction": "APPLIED", "implicit": True},
     ]
     # Said explicitly, a direction is kept: a cell line can be applied (a transplant).
     update = """

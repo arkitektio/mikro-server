@@ -167,6 +167,18 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
             )
         return q
 
+    @kante.filter_field(
+        description="Only entities expiring on or before this date (their kind EXPIRES): the lots to use up or reorder"
+    )
+    def expires_before(self, info: Info, value: datetime.date, prefix: str) -> Q:
+        return Q(**{f"{prefix}expires_on__lte": value})
+
+    @kante.filter_field(
+        description="Only entities carrying this kind of their own (its id): the mice with a YFP reporter"
+    )
+    def carries(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}carried__kind_id": value})
+
     @kante.filter_field(description="Only entities of this kind (its id)")
     def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}kind_id": value})
@@ -403,7 +415,7 @@ class ProtocolFilter(IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}roles__contains": [{"categories": [value.value]}]})
 
     @kante.filter_field(
-        description="Only protocols this entity can take part in: a role (ACTED_ON or APPLIED) admits its kind, the implicit `reagent` role included"
+        description="Only protocols this entity can take part in: a declared role (ACTED_ON or APPLIED) admits its kind; the implicit `applied` role counts for REAGENT kinds"
     )
     def playable_by(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}id__in": logic.playable_protocol_ids(info, str(value))})
