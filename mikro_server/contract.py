@@ -754,6 +754,10 @@ contract = Contract(
             ("restore_descriptors",),
             "Store the descriptors of every row that misses one its structure declares (--all: of every row)",
         ),
+        "repair_entity_ancestry": Job(
+            ("repair_entity_ancestry",),
+            "Rebuild the entity ancestry table from part_of: what a rollback to a build without it left out",
+        ),
         "prune_organizations": Job(
             ("prune_organizations",),
             "Delete all data of the organizations named (--only) or not named (--keep), and keep the organizations; a dry run without --yes",
@@ -763,5 +767,11 @@ contract = Contract(
     # the old way would otherwise escape the lookup `createLens` makes and mint a duplicate.
     # `restore_descriptors` first: rows from before a key existed are given it without announcing
     # anything, so the whole lenses `merge_duplicate_lenses` then mints find their containers described.
-    setup=("ensureadmin", "restore_descriptors", "merge_duplicate_lenses"),
+    # `repair_entity_ancestry`: entities a build without the ancestry table made (a rollback) get their rows.
+    setup=(
+        "ensureadmin",
+        "restore_descriptors",
+        "merge_duplicate_lenses",
+        "repair_entity_ancestry",
+    ),
 )

@@ -28,6 +28,7 @@ from django.db.models import (
     Subquery,
     Value,
 )
+from django.db.models.expressions import RawSQL
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from kante.types import Info
@@ -276,6 +277,24 @@ def subtree_ids(roots: Iterable[int]) -> list[int]:
         return [row[0] for row in cursor.fetchall()]
 
 
+def subtree(root: int) -> RawSQL:
+    """The storages under one, itself included, as a subquery the outer statement plans: never a list."""
+    table = models.Storage._meta.db_table
+    return RawSQL(
+        f"""
+        WITH RECURSIVE tree(id, depth) AS (
+            SELECT id, 0 FROM {table} WHERE id = %s
+            UNION
+            SELECT s.id, tree.depth + 1 FROM {table} s
+            JOIN tree ON s.parent_id = tree.id
+            WHERE tree.depth < %s
+        )
+        SELECT id FROM tree
+        """,
+        (root, MAX_DEPTH),
+    )
+
+
 def ancestor_ids(storage_id: int) -> list[int]:
     """The chain from the root down to this storage, itself last: one recursive query."""
     table = models.Storage._meta.db_table
@@ -311,8 +330,9 @@ def current(queryset: QuerySet | None = None) -> QuerySet:
 
 
 def contents(storage: models.Storage, *, deep: bool = False) -> QuerySet:
-    ids = subtree_ids([storage.pk]) if deep else [storage.pk]
-    return current().filter(storage_id__in=ids)
+    if not deep:
+        return current().filter(storage=storage)
+    return current().filter(storage_id__in=subtree(storage.pk))
 
 
 def occupied(storage: models.Storage) -> int:
@@ -837,11 +857,11 @@ def stored_q(prefix: str, value: bool) -> Q:
 
 
 def stored_in_q(prefix: str, storage: models.Storage, deep: bool) -> Q:
-    ids = subtree_ids([storage.pk]) if deep else [storage.pk]
+    where = Q(storage_id__in=subtree(storage.pk)) if deep else Q(storage_id=storage.pk)
     return Q(
         **{
             f"{prefix}pk__in": models.Placement.objects.filter(
-                removed_at__isnull=True, storage_id__in=ids
+                where, removed_at__isnull=True
             ).values("entity_id")
         }
     )

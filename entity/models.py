@@ -619,6 +619,34 @@ class Entity(Described, Made):
         return self.name
 
 
+class EntityAncestry(models.Model):
+    """One row per entity and each thing it is part of, itself included at depth 0: a `part_of` walk is a join.
+
+    Written when an entity is made (`part_of` is never changed afterwards), gone with it by
+    CASCADE; `repair_entity_ancestry` rebuilds it from `part_of`.
+    """
+
+    ancestor = models.ForeignKey(
+        Entity, on_delete=models.CASCADE, related_name="descendant_links"
+    )
+    descendant = models.ForeignKey(
+        Entity, on_delete=models.CASCADE, related_name="ancestor_links"
+    )
+    depth = models.PositiveSmallIntegerField(
+        help_text="Hops from the descendant up to the ancestor; 0 for itself"
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["descendant", "ancestor"], name="one_ancestry_link"
+            )
+        ]
+        indexes = [
+            models.Index(fields=["ancestor", "depth"], name="ancestry_ancestor_idx")
+        ]
+
+
 class Mention(Made):
     """Data pointing at a thing or a kind. Exactly one source: an anchor, a shape, a mask label or a scalar."""
 

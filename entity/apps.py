@@ -6,3 +6,6 @@ class EntityConfig(AppConfig):
 
     default_auto_field = "django.db.models.BigAutoField"
     name = "entity"
+
+    def ready(self) -> None:
+        from entity import signals  # noqa: F401 -- connects the receivers

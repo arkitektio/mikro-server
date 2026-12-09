@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from typing import Any
 
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Case, DateField, Q, QuerySet, Value, When
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast
@@ -19,7 +19,7 @@ from core import models as core_models
 from core.creation import CreationContext
 from core.logic import coordinate_system as coordinate_system_logic
 from core.scoping import for_org, get_for_org
-from entity import enums, features, models, relations
+from entity import ancestry, enums, features, models, relations
 from entity import tags as kind_tags
 
 #: A kind key: one word.
@@ -695,20 +695,14 @@ def _tree(ids: Iterable[int], *, down: bool, depth: int) -> set[int]:
     start = list({int(i) for i in ids})
     if not start:
         return set()
-    table = connection.ops.quote_name(models.Entity._meta.db_table)
-    step = (
-        f"SELECT e.id, t.d + 1 FROM {table} e JOIN t ON e.part_of_id = t.id WHERE t.d < %s"
-        if down
-        else f"SELECT e.part_of_id, t.d + 1 FROM {table} e JOIN t ON e.id = t.id "
-        "WHERE e.part_of_id IS NOT NULL AND t.d < %s"
+    rows = models.EntityAncestry.objects.filter(depth__lte=min(depth, MAX_TREE_DEPTH))
+    if down:
+        return set(
+            rows.filter(ancestor_id__in=start).values_list("descendant_id", flat=True)
+        )
+    return set(
+        rows.filter(descendant_id__in=start).values_list("ancestor_id", flat=True)
     )
-    sql = (
-        f"WITH RECURSIVE t(id, d) AS (SELECT unnest(%s::bigint[]), 0 UNION {step}) "
-        "SELECT DISTINCT id FROM t"
-    )
-    with connection.cursor() as cursor:
-        cursor.execute(sql, [start, min(depth, MAX_TREE_DEPTH)])
-        return {row[0] for row in cursor.fetchall()}
 
 
 def descendant_ids(ids: Iterable[int], depth: int = MAX_TREE_DEPTH) -> set[int]:
@@ -1279,19 +1273,19 @@ def underwent_entity_ids(
     after: datetime.datetime | None = None,
     before: datetime.datetime | None = None,
     inherited: bool = True,
-) -> set[int]:
-    """The entities that underwent a protocol (any version), or are part of one that did."""
+) -> QuerySet:
+    """The ids of the entities that underwent a protocol (any version), or are part of one that did: a subquery."""
     proto = get_for_org(models.Protocol, info, pk=protocol)
     events = current_events(for_org(models.ProtocolEvent, info).filter(protocol=proto))
     if after is not None:
         events = events.filter(start__gte=after)
     if before is not None:
         events = events.filter(start__lte=before)
-    participations = models.Participant.objects.filter(event__in=events)
+    participations = models.Participant.objects.filter(event__in=events.values("pk"))
     if role is not None:
         participations = participations.filter(role=role)
-    ids = set(participations.values_list("entity_id", flat=True))
-    return descendant_ids(ids) if inherited else ids
+    ids = participations.values("entity_id")
+    return ancestry.descendants(ids) if inherited else ids
 
 
 def history(

@@ -17,7 +17,7 @@ from core.filters import (
 from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.scoping import get_for_org
-from entity import enums, logic, models, storage
+from entity import ancestry, enums, logic, models, storage
 from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
 
@@ -271,10 +271,10 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         description="Only the parts of this entity, transitively (not the entity itself)"
     )
     def part_of(self, info: Info, value: PartOfInput, prefix: str) -> Q:
-        ids = logic.descendant_ids([int(value.entity)], value.depth) - {
-            int(value.entity)
-        }
-        return Q(**{f"{prefix}id__in": ids})
+        parts = ancestry.descendants(
+            [int(value.entity)], depth=value.depth, itself=False
+        )
+        return Q(**{f"{prefix}id__in": parts})
 
     @kante.filter_field(description="Only the entities of a project")
     def project(self, info: Info, value: InProjectInput, prefix: str) -> Q:
@@ -335,7 +335,7 @@ class InstanceMentionFilter(IdsFilterMixin):
         description="Only mentions of this entity or anything it is made of: all data of Mouse 7, its slices and cells"
     )
     def within(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return Q(**{f"{prefix}entity_id__in": logic.descendant_ids([int(value)])})
+        return Q(**{f"{prefix}entity_id__in": ancestry.descendants([int(value)])})
 
     @kante.filter_field(
         description="Only data taken in this region (a REGION kind's id)"
@@ -572,7 +572,7 @@ class ProjectFilter(IdsFilterMixin, OwnedFilterMixin, PinnedFilterMixin):
     )
     def entity(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         holding = models.Project.objects.filter(
-            entities__in=logic.ancestor_ids([int(value)])
+            entities__in=ancestry.ancestors([int(value)])
         )
         return Q(**{f"{prefix}id__in": holding.values("id")})
 
@@ -724,8 +724,9 @@ class StorageFilter(IdsFilterMixin, OwnedFilterMixin):
     )
     def within(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         root = get_for_org(models.Storage, info, pk=value)
-        below = [i for i in storage.subtree_ids([root.pk]) if i != root.pk]
-        return Q(**{f"{prefix}pk__in": below})
+        return Q(**{f"{prefix}pk__in": storage.subtree(root.pk)}) & ~Q(
+            **{f"{prefix}pk": root.pk}
+        )
 
 
 @kante.filter_type(models.Placement)
