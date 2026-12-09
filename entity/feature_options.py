@@ -6,6 +6,7 @@ First what this place already links to, then what was linked lately from places 
 things made around the data's acquisition, nearest first.
 """
 
+import re
 from datetime import datetime, timedelta
 
 import strawberry
@@ -96,6 +97,44 @@ def _chosen(entities, values: list[str]) -> list[FeatureOption]:  # noqa: ANN001
     ]
 
 
+def _context(
+    info: Info, identifier: str, id: strawberry.ID
+) -> tuple[
+    features.Place, set[tuple[int, str]], dict[tuple[int, str], int], datetime | None
+]:
+    """What ranks options for a place: the place, what it links to, what places like it linked lately (newest 0), when its data was acquired."""
+    model = PLACES.get(identifier)
+    if model is None:
+        raise ValueError(f"Nothing links from {identifier}: one of {', '.join(PLACES)}")
+    row = get_for_org(model, info, pk=id)
+    at, alike = _FROM[identifier]
+    mentions = for_org(models.InstanceMention, info)
+    here = set(mentions.filter(**{at: row}).values_list("entity_id", "feature"))
+    recent: dict[tuple[int, str], int] = {}
+    for pair in (
+        mentions.filter(**{alike: False})
+        .order_by("-created_at")
+        .values_list("entity_id", "feature")[:RECENT]
+    ):
+        recent.setdefault(pair, len(recent))
+    acquired: datetime | None = getattr(row, "acquisition_start", None)
+    return features.Place(identifier, row, "this place"), here, recent, acquired
+
+
+def _around(entities, acquired: datetime | None):  # noqa: ANN001, ANN202 -- Entity querysets
+    if acquired is None:
+        return entities.none()
+    return entities.filter(created_at__range=(acquired - AROUND, acquired + AROUND))
+
+
+def _apart(entity: models.Entity, acquired: datetime | None) -> float | None:
+    """Seconds between the thing's making and the data's acquisition, when within ``AROUND``."""
+    if acquired is None:
+        return None
+    apart = abs((entity.created_at - acquired).total_seconds())
+    return apart if apart <= AROUND.total_seconds() else None
+
+
 def feature_options(
     info: Info,
     identifier: str,
@@ -109,22 +148,7 @@ def feature_options(
     if values:
         return _chosen(entities, values)
 
-    model = PLACES.get(identifier)
-    if model is None:
-        raise ValueError(f"Nothing links from {identifier}: one of {', '.join(PLACES)}")
-    row = get_for_org(model, info, pk=id)
-    place = features.Place(identifier, row, "this place")
-    at, alike = _FROM[identifier]
-    mentions = for_org(models.InstanceMention, info)
-    here = set(mentions.filter(**{at: row}).values_list("entity_id", "feature"))
-    recent: dict[tuple[int, str], int] = {}
-    for pair in (
-        mentions.filter(**{alike: False})
-        .order_by("-created_at")
-        .values_list("entity_id", "feature")[:RECENT]
-    ):
-        recent.setdefault(pair, len(recent))
-    acquired: datetime | None = getattr(row, "acquisition_start", None)
+    place, here, recent, acquired = _context(info, identifier, id)
 
     words = (search or "").lower().split()
     if words:
@@ -190,3 +214,136 @@ def feature_options(
             ranked.append((rank, _option(entity, feature, hint)))
     ranked.sort(key=lambda r: r[0])
     return [option for _, option in ranked[:limit]]
+
+
+@strawberry.type(description="A kind a place may be one of, best first")
+class KindOption:
+    value: strawberry.ID = strawberry.field(description="The kind's id")
+    label: str
+    description: str | None = strawberry.field(
+        description="Why it is offered first: linked here, linked lately, things made around the acquisition"
+    )
+
+
+def kind_options(
+    info: Info,
+    identifier: str,
+    id: strawberry.ID,
+    search: str | None = None,
+    limit: int = 20,
+) -> list[KindOption]:
+    """Kinds a place may be a thing of: what it is now, kinds linked lately from places like it, kinds of things made around its acquisition, then the rest by name."""
+    place, here, recent, acquired = _context(info, identifier, id)
+    entities = for_org(models.Entity, info)
+    linked = {pk for pk, _ in here | recent.keys()}
+    kind_of = dict(entities.filter(pk__in=linked).values_list("pk", "kind_id"))
+    here_kinds = {kind_of[pk] for pk, _ in here if pk in kind_of}
+    recent_kinds: dict[int, int] = {}
+    for (pk, _), order in sorted(recent.items(), key=lambda item: item[1]):
+        if pk in kind_of:
+            recent_kinds.setdefault(kind_of[pk], order)
+    around_kinds = set(_around(entities, acquired).values_list("kind_id", flat=True))
+
+    kinds = for_org(models.EntityKind, info)
+    if search:
+        kinds = kinds.filter(Q(label__icontains=search) | Q(key__icontains=search))
+    ranked = []
+    for kind in kinds.order_by("label")[:CANDIDATES]:
+        if not any(
+            features.fits(feature, place) for feature in features.declared(kind)
+        ):
+            continue
+        hint = (
+            "linked here"
+            if kind.pk in here_kinds
+            else "linked lately"
+            if kind.pk in recent_kinds
+            else "things made around the acquisition"
+            if kind.pk in around_kinds
+            else None
+        )
+        rank = (
+            kind.pk not in here_kinds,
+            recent_kinds.get(kind.pk, RECENT),
+            kind.pk not in around_kinds,
+        )
+        option = KindOption(
+            value=strawberry.ID(str(kind.pk)), label=kind.label, description=hint
+        )
+        ranked.append((rank, option))
+    ranked.sort(key=lambda r: r[0])
+    return [option for _, option in ranked[:limit]]
+
+
+@strawberry.type(description="A thing of one kind a place may be of, best first")
+class ThingOption:
+    value: strawberry.ID = strawberry.field(description="The entity's id")
+    label: str
+    description: str | None = strawberry.field(
+        description="Why it is offered first: linked here, linked lately, made around the acquisition"
+    )
+
+
+def thing_options(
+    info: Info,
+    identifier: str,
+    id: strawberry.ID,
+    kind: strawberry.ID,
+    search: str | None = None,
+    limit: int = 20,
+) -> list[ThingOption]:
+    """Things of one kind a place may be of: what it is now, linked lately from places like it, made around its acquisition (nearest first), then the newest."""
+    _, here, recent, acquired = _context(info, identifier, id)
+    entities = for_org(models.Entity, info).filter(kind_id=kind)
+    if search:
+        entities = entities.filter(name__icontains=search)
+    here_things = {pk for pk, _ in here}
+    recent_things: dict[int, int] = {}
+    for (pk, _), order in sorted(recent.items(), key=lambda item: item[1]):
+        recent_things.setdefault(pk, order)
+    candidates = list(
+        entities.filter(
+            Q(pk__in=here_things | recent_things.keys())
+            | Q(pk__in=_around(entities, acquired).values("pk")[:CANDIDATES])
+            | Q(pk__in=entities.order_by("-id").values("pk")[:CANDIDATES])
+        )
+    )
+    ranked = []
+    for entity in candidates:
+        apart = _apart(entity, acquired)
+        hint = (
+            "linked here"
+            if entity.pk in here_things
+            else "linked lately"
+            if entity.pk in recent_things
+            else "made around the acquisition"
+            if apart is not None
+            else None
+        )
+        rank = (
+            entity.pk not in here_things,
+            recent_things.get(entity.pk, RECENT),
+            apart if apart is not None else float("inf"),
+            -entity.pk,
+        )
+        option = ThingOption(
+            value=strawberry.ID(str(entity.pk)), label=entity.name, description=hint
+        )
+        ranked.append((rank, option))
+    ranked.sort(key=lambda r: r[0])
+    return [option for _, option in ranked[:limit]]
+
+
+_NUMBERED = re.compile(r"(\d+)\s*$")
+
+
+def next_thing_name(info: Info, kind: strawberry.ID) -> str:
+    """A name for a new thing of a kind: its label and the next number after its things' (`Sample 13`)."""
+    the_kind = get_for_org(models.EntityKind, info, pk=kind)
+    names = (
+        for_org(models.Entity, info)
+        .filter(kind=the_kind)
+        .values_list("name", flat=True)
+    )
+    numbers = [int(m.group(1)) for name in names if (m := _NUMBERED.search(name))]
+    return f"{the_kind.label} {max(numbers, default=len(numbers)) + 1}"

@@ -478,3 +478,56 @@ async def test_what_a_place_links_to_and_what_was_linked_lately_come_first(
         "label": "soma of Neuron 7",
         "description": "Neuron · linked lately",
     }
+
+
+DRILL = """
+query D($identifier: String!, $id: ID!, $kind: ID!) {
+  kindOptions(identifier: $identifier, id: $id) { value label description }
+  thingOptions(identifier: $identifier, id: $id, kind: $kind) { label description }
+  nextThingName(kind: $kind)
+}
+"""
+
+
+async def test_a_place_drills_from_kinds_to_things_best_first(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    cell, kind = await neuron(ctx)
+    await neuron(ctx, "Neuron 8")
+    await run(ctx, ENTITY, {"input": {"kindKey": "Sample", "name": "Sample 1"}})
+    first, second = [
+        await seed.create_array_dataset(ctx, name, axes=seed.YX_AXES, shapes=[[8, 8]])
+        for name in ("Calcium 1", "Calcium 2")
+    ]
+    anchor = await core_models.CoordinateAnchor.objects.acreate(
+        dataset=first, organization=ctx.request.organization, coordinates={}
+    )
+    await run(
+        ctx,
+        MENTION,
+        {
+            "input": {
+                "verb": "MEASURES",
+                "entity": cell,
+                "source": {"anchor": str(anchor.pk)},
+            }
+        },
+    )
+
+    data = await run(
+        ctx,
+        DRILL,
+        {"identifier": "@mikro/arraydataset", "id": str(second.pk), "kind": kind},
+    )
+    assert data["kindOptions"][0] == {
+        "value": kind,
+        "label": "Neuron",
+        "description": "linked lately",
+    }
+    assert "Sample" in [k["label"] for k in data["kindOptions"]]
+    assert data["thingOptions"][:2] == [
+        {"label": "Neuron 7", "description": "linked lately"},
+        {"label": "Neuron 8", "description": None},
+    ]
+    assert data["nextThingName"] == "Neuron 9"

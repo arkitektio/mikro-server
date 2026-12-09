@@ -331,6 +331,18 @@ class Query:
         description="List projects: pieces of work and the entities they cover"
     )
     project: entity_types.Project = field(description="Get a project by ID")
+    kind_options = field(
+        resolver=entity_feature_options.kind_options,
+        description="The kinds a place (a dataset, a shape) may be a thing of, best first: what it is now, kinds linked lately from places like it, kinds of things made around its acquisition",
+    )
+    thing_options = field(
+        resolver=entity_feature_options.thing_options,
+        description="The things of one kind a place may be of, best first: what it is now, linked lately, made around its acquisition (nearest first), then the newest",
+    )
+    next_thing_name = field(
+        resolver=entity_feature_options.next_thing_name,
+        description="A name for a new thing of a kind: its label and the next number (`Sample 13`)",
+    )
     feature_options = field(
         resolver=entity_feature_options.feature_options,
         description="The features of things a place (a dataset, a shape: its identifier and id) may link to, as `soma of Neuron 7`, matching every word typed",
