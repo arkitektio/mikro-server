@@ -180,6 +180,26 @@ Queries that start from data live there too, as mention filters and fields. Kind
 REAGENT, OTHER); a `MeasurementEvent` is one acquisition, linked through MEASURES mentions (`event`, `region`). A `Project` holds
 entities (many-to-many); their parts are in it too (`entities(filters: {project})`, `projects(filters: {entity})`).
 
+**Asking data by what it is about is one statement.** Every filter hop hands Postgres a
+subquery, never a Python id list: `measuredArrayDatasets(filters: {about: EntityFilter})` →
+`underwent` (protocol optional, `applied: EntityFilter`, `before` strict) → `storedIn`
+(`inherited`: the nearest placed of an entity and what it is part of) → `carries` (a recursive
+closure over BEARS, kind-level and each entity's own column). The `part_of` tree is the
+`EntityAncestry` table (a row per entity and each thing it is part of, itself at depth 0,
+written when the entity is made); `Participant.direction` stores its role's direction so
+APPLIED is SQL. `tests/test_entity_search.py` holds the sentence to one data statement whose
+parameters do not grow with what it finds -- a hop that builds a list breaks it.
+**Channel facts are stored** (`ChannelFact`, `DatasetLabelling`, internal: no structure): what
+`entity.labelling.compute` says each channel detects and shows, for nobody in particular, so
+`measuredArrayDatasets(filters: {channel: {shows, fluorophore}})` reads SQL. Their inputs
+change, so every writer refreshes the datasets it reaches in the same transaction
+(`entity/channel_facts.py`, receivers in `entity/signals.py`; `batched()` folds a multi-row
+write into one refresh); a kind's behaviours reach the datasets listing it in
+`DatasetLabelling.kinds` and those with a channel named like it. A new input of labelling needs
+a receiver, and a step in `tests/test_channel_facts.py`'s oracle, which fails for a forgotten
+one. `channelLabelling` still computes live, per viewer; the filter hides a fact whose
+`relied_on` entities have a column the viewer is blind to.
+
 **Storage is not an entity** (`entity/storage.py`): a `Storage` tree (room › freezer › rack ›
 box; `parent` PROTECT) whose rows with a layout have slots, written in their own labelling
 (`C4`, `31`, `4,3`; the server labels, the app never derives), and a `Placement` per stay of an
@@ -228,7 +248,11 @@ anything is recreated — and runs everything else as a job the image offers by 
 
 What this service declares:
 
-- Setup, in order: `ensureadmin`, `restore_descriptors`, `merge_duplicate_lenses`. The second
+- Setup, in order: `ensureadmin`, `restore_descriptors`, `merge_duplicate_lenses`,
+  `repair_entity_tables` (the ancestry from `part_of`, participants' directions: what a rollback
+  to a build without them left out), `relabel_datasets` (the channel facts of datasets never
+  labelled; `--all`, as an operator job, recomputes every one and repairs drift -- facts can
+  drift after a rollback until it runs). The second
   stores the descriptors of every row that misses a declared key (rows from before the key
   existed), announcing nothing; `--all` describes every row again after a describer changed what
   a key means. The third normalizes stored lens

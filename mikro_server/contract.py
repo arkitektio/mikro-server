@@ -754,6 +754,10 @@ contract = Contract(
             ("restore_descriptors",),
             "Store the descriptors of every row that misses one its structure declares (--all: of every row)",
         ),
+        "relabel_datasets": Job(
+            ("relabel_datasets",),
+            "Store what each dataset's channels detect and show where it was never computed (--all: recompute every dataset, repairing drift)",
+        ),
         "repair_entity_tables": Job(
             ("repair_entity_tables",),
             "Rebuild the entity ancestry from part_of and give participants their role's direction: what a rollback to a build without them left out",
@@ -768,10 +772,12 @@ contract = Contract(
     # `restore_descriptors` first: rows from before a key existed are given it without announcing
     # anything, so the whole lenses `merge_duplicate_lenses` then mints find their containers described.
     # `repair_entity_tables`: what a build without the entity app's derived tables wrote (a rollback) is given its rows.
+    # `relabel_datasets` after it (labelling walks the ancestry): datasets never labelled get their channel facts.
     setup=(
         "ensureadmin",
         "restore_descriptors",
         "merge_duplicate_lenses",
         "repair_entity_tables",
+        "relabel_datasets",
     ),
 )

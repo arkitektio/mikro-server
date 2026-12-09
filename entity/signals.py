@@ -1,9 +1,25 @@
-"""What keeps the entity app's derived tables in step with their writers."""
+"""What keeps the entity app's derived tables in step with their writers.
 
-from django.db.models.signals import post_save
+* `EntityAncestry`: written as an entity is made (`part_of` never changes after).
+* `ChannelFact`: every input of a dataset's labelling refreshes the datasets it reaches, in the
+  same transaction (`entity.channel_facts`). Not on the way out of a dataset, a kind or an
+  organization: what would be refreshed is going too, and a fact written then would outlive
+  the collector that already chose what to delete.
+"""
+
+from collections.abc import Callable
+
+from authentikate.models import Organization
+from django.db.models import Model, QuerySet
+from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
-from entity import ancestry, models
+from core import models as core_models
+from entity import ancestry, channel_facts, models
+from entity.logic import measurement_chain
+
+#: The datasets a written or deleted row of one model reaches.
+Reach = Callable[[Model], list[int]]
 
 
 @receiver(post_save, sender=models.Entity)
@@ -11,7 +27,119 @@ def entity_saved(
     sender: type[models.Entity],
     instance: models.Entity,
     created: bool,
+    raw: bool = False,
     **kwargs: object,
 ) -> None:
     if created:
         ancestry.write(instance.pk)
+    elif not raw:
+        # Its own columns (what a lot bears) count for every sample it was put on.
+        channel_facts.touch(channel_facts.about([instance.pk]))
+
+
+_GOING: tuple[type[Model], ...] = (
+    core_models.ArrayDataset,
+    models.EntityKind,
+    Organization,
+)
+
+
+def _going(origin: object, keep: type[Model] | None = None) -> bool:
+    """Whether a delete cascades from a dataset, a kind or an organization being deleted."""
+    if origin is None:
+        return False
+    model = origin.model if isinstance(origin, QuerySet) else type(origin)
+    return issubclass(model, _GOING) and model is not keep
+
+
+def _connect(
+    model: type[Model],
+    reached: Reach,
+    *,
+    keep: type[Model] | None = None,
+    on_create: bool = True,
+) -> None:
+    def saved(
+        sender: type[Model],
+        instance: Model,
+        created: bool = False,
+        raw: bool = False,
+        **kw: object,
+    ) -> None:
+        if not raw and (on_create or not created):
+            channel_facts.touch(reached(instance))
+
+    def deleted(
+        sender: type[Model], instance: Model, origin: object = None, **kw: object
+    ) -> None:
+        if not _going(origin, keep):
+            channel_facts.touch(reached(instance))
+
+    # weak=False: the receivers are closures, and nothing else holds on to them.
+    post_save.connect(
+        saved, sender=model, weak=False, dispatch_uid=f"facts-saved-{model.__name__}"
+    )
+    post_delete.connect(
+        deleted,
+        sender=model,
+        weak=False,
+        dispatch_uid=f"facts-deleted-{model.__name__}",
+    )
+
+
+def _spoke(instance: Model) -> list[int]:
+    return channel_facts.of_anchors([instance.anchor_id])  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def _anchor(instance: Model) -> list[int]:
+    return [instance.dataset_id]  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def _participation(instance: Model) -> list[int]:
+    # Gone, it no longer links its entity to the event: reach both sides.
+    return sorted(
+        {
+            *channel_facts.about([instance.entity_id]),  # pyright: ignore[reportAttributeAccessIssue]
+            *channel_facts.of_events([instance.event_id]),  # pyright: ignore[reportAttributeAccessIssue]
+        }
+    )
+
+
+def _protocol_event(instance: Model) -> list[int]:
+    return channel_facts.of_events([instance.pk, instance.supersedes_id])  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def _measurement(instance: Model) -> list[int]:
+    chain = measurement_chain(instance)  # pyright: ignore[reportArgumentType]
+    return list(
+        models.InstanceMention.objects.filter(
+            event_id__in=chain, anchor__dataset__isnull=False
+        ).values_list("anchor__dataset_id", flat=True)
+    )
+
+
+def _behaviour(instance: Model) -> list[int]:
+    return channel_facts.of_kinds([instance.kind_id, instance.target_id])  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def _kind(instance: Model) -> list[int]:
+    # Deleted, its row is gone: name it by the instance.
+    went_through = channel_facts.of_kinds([instance.pk], named=False)
+    return sorted({*went_through, *channel_facts.naming([instance])})  # pyright: ignore[reportArgumentType]
+
+
+for _model, _reach in (
+    (core_models.ChannelLabel, _spoke),
+    (core_models.OptikitState, _spoke),
+    (core_models.AcquisitionWindow, _spoke),
+    (models.InstanceMention, _spoke),
+    (models.ClassMention, _spoke),
+    (models.Participant, _participation),
+    (models.ProtocolEvent, _protocol_event),
+    (models.MeasurementEvent, _measurement),
+    (models.KindBehaviour, _behaviour),
+):
+    _connect(_model, _reach)
+_connect(core_models.CoordinateAnchor, _anchor)
+# A new kind does nothing yet: what it does arrives as behaviours.
+_connect(models.EntityKind, _kind, keep=models.EntityKind, on_create=False)

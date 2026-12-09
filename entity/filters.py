@@ -3,7 +3,7 @@ import datetime
 import kante
 import strawberry
 import strawberry_django
-from django.db.models import Q, QuerySet
+from django.db.models import Exists, OuterRef, Q, QuerySet
 from kante.types import Info
 from strawberry import auto
 from strawberry_django.filters import FilterLookup
@@ -52,6 +52,22 @@ def matching(info: Info, given: "EntityFilter") -> QuerySet:
     """The ids of the request's entities a nested entity filter admits: a subquery for the outer statement."""
     rows = strawberry_django.filters.apply(given, for_org(models.Entity, info), info)
     return rows.values("pk")
+
+
+@strawberry.input(
+    description="What a channel shows or detects: kinds (their ids), on one channel"
+)
+class ChannelInput:
+    shows: strawberry.ID | None = strawberry.field(
+        default=None, description="A kind it shows: MAP2, the nuclei"
+    )
+    fluorophore: strawberry.ID | None = strawberry.field(
+        default=None, description="A fluorophore it detects: AF488"
+    )
+    evidence: list[enums.ChannelEvidence] | None = strawberry.field(
+        default=None,
+        description="Only facts from these: DERIVED from the records, ASSERTED, NAME, SPECTRUM",
+    )
 
 
 @strawberry.input(description="An entity and how deep below it")
@@ -821,3 +837,41 @@ class MeasuredArrayDatasetFilter(core_filters.ArrayDatasetFilter):
             entity_id__in=matching(info, value),
         ).values("anchor__dataset_id")
         return Q(**{f"{prefix}pk__in": measured})
+
+    @kante.filter_field(
+        description="Only datasets with a channel known to show `shows` and/or to detect `fluorophore` (both on one channel), with one of `evidence` if given. Read from the stored labelling; a fact resting on a column you are blind to is not shown"
+    )
+    def channel(self, info: Info, value: ChannelInput, prefix: str) -> Q:
+        from entity import blinding
+
+        hidden = carrying.blinded_bearers(
+            blinding.view_of(info).attributes,
+            info.context.request.organization,
+            ("BEARS", "BINDS", "FLUORESCES"),
+        )
+        facts = models.ChannelFact.objects.exclude(relied_on__overlap=hidden)
+        if value.evidence:
+            facts = facts.filter(evidence__in=[e.value for e in value.evidence])
+        role = enums.ChannelFactRoleChoices
+        wanted = [
+            (role.SHOWS, value.shows),
+            (role.FLUOROPHORE, value.fluorophore),
+        ]
+        wanted = [(r, k) for r, k in wanted if k is not None]
+        if not wanted:
+            raise ValueError("Say what the channel shows or detects")
+        (first_role, first_kind), *rest = wanted
+        found = facts.filter(role=first_role, kind_id=first_kind)
+        for other_role, other_kind in rest:
+            # The same channel: an index, or the one channel of a dataset without `c`.
+            found = found.filter(
+                Exists(
+                    facts.filter(
+                        Q(channel=OuterRef("channel")) | Q(channel__isnull=True),
+                        dataset_id=OuterRef("dataset_id"),
+                        role=other_role,
+                        kind_id=other_kind,
+                    )
+                )
+            )
+        return Q(**{f"{prefix}pk__in": found.values("dataset_id")})

@@ -158,6 +158,11 @@ class ChannelEvidence(str, Enum):
     DERIVED = "DERIVED"
 
 
+class ChannelFactRoleChoices(models.TextChoices):
+    FLUOROPHORE = "FLUOROPHORE", "What the channel detects"
+    SHOWS = "SHOWS", "What the channel shows"
+
+
 @strawberry.enum(
     description="How a role takes part: ACTED_ON (the event happens to it and it carries on: the mouse injected, the slice stained), APPLIED (put in or used up: the virus lot, the antibody, the fixative), OUT (made by the event: the slices cut)"
 )

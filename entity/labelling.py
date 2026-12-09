@@ -11,6 +11,7 @@ never resolved.
 import dataclasses
 import datetime
 from collections import defaultdict
+from collections.abc import Callable
 
 from kante.types import Info
 from pydantic import ValidationError
@@ -65,6 +66,35 @@ class Labelling:
     channels: list[Channel]
     entities: list[models.Entity]
     acquired_at: datetime.datetime | None
+
+
+@dataclasses.dataclass(frozen=True)
+class Own:
+    """Something one entity does of its own (a column its kind marks): Mouse 7 bears YFP."""
+
+    entity: int
+    kind: int
+    type: str
+    value: object
+
+    def names(self) -> set[int]:
+        """The kinds it names: its own, and what it binds or bears."""
+        named = {self.kind}
+        if self.type in ("BINDS", "BEARS") and isinstance(self.value, list):
+            named |= {int(k) for k in self.value}
+        return named
+
+
+@dataclasses.dataclass
+class Computed:
+    """A labelling, the kinds it went through, and the own values it used."""
+
+    labelling: Labelling
+    kinds: set[int]
+    own: list[Own]
+
+
+View = Callable[[int, dict], dict]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -245,7 +275,15 @@ def _assign(
 
 
 def channel_labelling(info: Info, dataset_id: str) -> Labelling:
+    """As the viewer may see it: a column they are blind to says nothing (a blinded reporter stays hidden)."""
     dataset = get_for_org(core_models.ArrayDataset, info, pk=dataset_id)
+    return compute(
+        dataset, lambda entity, values: blinding.visible(info, entity, values)
+    ).labelling
+
+
+def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Computed:
+    """What each channel shows from the records; ``view`` hides the columns a viewer is blind to (none: everything counts)."""
     channels = _channels(dataset)
 
     measures = models.InstanceMention.objects.filter(
@@ -283,10 +321,13 @@ def channel_labelling(info: Info, dataset_id: str) -> Labelling:
     bonds = Behaviours.of(dataset.organization_id)
     # What an entity does of its own (Mouse 7 bears YFP) its kind does, for this sample: the sample's
     # entities and those applied to it, as the viewer may see them (a blinded reporter stays hidden).
-    for kind_id, type_, value in logic.own_values(
-        models.Entity.objects.filter(pk__in=set(context) | applied_entities),
-        lambda entity, values: blinding.visible(info, entity, values),
-    ):
+    own = [
+        Own(*row)
+        for row in logic.own_values(
+            models.Entity.objects.filter(pk__in=set(context) | applied_entities), view
+        )
+    ]
+    for _, kind_id, type_, value in (dataclasses.astuple(o) for o in own):
         if type_ == "FLUORESCES":
             excitation = value.get("excitation")  # type: ignore[union-attr]
             bonds.add(
@@ -364,4 +405,10 @@ def channel_labelling(info: Info, dataset_id: str) -> Labelling:
             channel.shows = list(derived.values())
         else:
             channel.shows = [Shown(kind, ASSERTED, asserted=True) for kind in labels]
-    return Labelling(channels, list(entities.values()), acquired)
+    labelling = Labelling(channels, list(entities.values()), acquired)
+    # Every kind a behaviour of which could change this: what was put on and is in the sample,
+    # what they bear, every fluorophore in question, and every kind a walk went through.
+    kinds = present | wanted | {k.pk for c in channels for k in c.candidates}
+    kinds |= {d.kind.pk for c in channels for d in c.fluorophores}
+    kinds |= {s.kind.pk for c in channels for s in c.shows}
+    return Computed(labelling, kinds, own)

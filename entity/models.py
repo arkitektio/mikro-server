@@ -647,6 +647,59 @@ class EntityAncestry(models.Model):
         ]
 
 
+class DatasetLabelling(models.Model):
+    """What a dataset's channels show, as `entity.labelling` computes it for nobody in particular: stored, so a filter reads it in SQL.
+
+    Its inputs change, so their writers refresh it in the same transaction (`entity.channel_facts`,
+    wired in `entity/signals.py`); `relabel_datasets` fills what is missing and repairs drift.
+    `kinds` are every kind the computation went through: a kind's behaviours changing refreshes
+    the datasets listing it. Internal: no structure, no signal.
+    """
+
+    dataset = models.OneToOneField(
+        "core.ArrayDataset", on_delete=models.CASCADE, related_name="labelling"
+    )
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    kinds = ArrayField(models.BigIntegerField(), default=list)
+    computed_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [GinIndex(fields=["kinds"], name="labelling_kinds_gin")]
+
+
+class ChannelFact(models.Model):
+    """One thing a channel of a dataset is known to carry (FLUOROPHORE) or show (SHOWS), with its evidence."""
+
+    labelling = models.ForeignKey(
+        DatasetLabelling, on_delete=models.CASCADE, related_name="facts"
+    )
+    dataset = models.ForeignKey(
+        "core.ArrayDataset", on_delete=models.CASCADE, related_name="channel_facts"
+    )
+    channel = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Its index on `c`; null: the dataset has no `c`",
+    )
+    role = models.CharField(max_length=20, choices=enums.ChannelFactRoleChoices.choices)
+    kind = models.ForeignKey(
+        EntityKind, on_delete=models.CASCADE, related_name="channel_facts"
+    )
+    evidence = models.CharField(max_length=20)
+    relied_on = ArrayField(
+        models.BigIntegerField(),
+        default=list,
+        help_text="The entities whose own values (a column) the fact rests on: hidden from a viewer blind to one",
+    )
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["kind", "role", "dataset"], name="channel_fact_kind_idx"
+            )
+        ]
+
+
 class Mention(Made):
     """Data pointing at a thing or a kind. Exactly one source: an anchor, a shape, a mask label or a scalar."""
 

@@ -262,7 +262,21 @@ def _marked_column(kind: models.EntityKind, type_: str, key: str | None) -> str:
 def _set_behaviours(
     info: Info, kind: models.EntityKind, specs: list[dict], *, add: bool
 ) -> None:
-    """Add these behaviours, or (not ``add``) make them all it does. A fluorophore something relies on keeps fluorescing."""
+    """Add these behaviours, or (not ``add``) make them all it does. A fluorophore something relies on keeps fluorescing.
+
+    The channel facts of what it reaches are refreshed once, at the end (a bulk insert sends no signal).
+    """
+    from entity import channel_facts
+
+    with channel_facts.batched():
+        targets = _write_behaviours(info, kind, specs, add=add)
+        channel_facts.touch(channel_facts.of_kinds([kind.pk, *targets]))
+
+
+def _write_behaviours(
+    info: Info, kind: models.EntityKind, specs: list[dict], *, add: bool
+) -> list[int]:
+    """What `_set_behaviours` writes; the kinds its new behaviours target."""
     wanted = {_behaviour_key(info, kind, spec) for spec in specs}
     columns = [key[0] for key in wanted if key[5] is not None]
     if len(columns) != len(set(columns)):
@@ -333,6 +347,7 @@ def _set_behaviours(
             - set(have)
         ]
     )
+    return [key[1] for key in wanted - set(have) if key[1] is not None]
 
 
 def has_behaviour(kind: models.EntityKind, type_: str) -> bool:
@@ -398,8 +413,8 @@ def expiring_q(organization: object, before: datetime.date, prefix: str = "") ->
 
 def own_values(
     entities: Iterable[models.Entity], view: Callable[[int, dict], dict] | None = None
-) -> list[tuple[int, str, object]]:
-    """What each entity does of its own: `(kind id, type, value)` for each behaviour its kind marks a column for, as the viewer may see them."""
+) -> list[tuple[int, int, str, object]]:
+    """What each entity does of its own: `(entity id, kind id, type, value)` for each behaviour its kind marks a column for, as the viewer may see them."""
     entities = list(entities)
     columns: dict[int, list[tuple[str, str]]] = defaultdict(list)
     for kind_id, type_, column in models.KindBehaviour.objects.filter(
@@ -414,7 +429,7 @@ def own_values(
             values = view(entity.pk, values)
         for type_, column in columns.get(entity.kind_id, []):  # pyright: ignore[reportAttributeAccessIssue]
             if values.get(column) is not None:
-                found.append((entity.kind_id, type_, values[column]))  # pyright: ignore[reportAttributeAccessIssue]
+                found.append((entity.pk, entity.kind_id, type_, values[column]))  # pyright: ignore[reportAttributeAccessIssue]
     return found
 
 
@@ -1056,7 +1071,38 @@ def record_event(
     supersedes: str | None = None,
     retracts: bool = False,
 ) -> models.ProtocolEvent:
-    """One event and its participants; OUT entities named by kind are created with it."""
+    """One event and its participants; OUT entities named by kind are created with it.
+
+    The channel facts of what it reaches are refreshed once, after the last participant.
+    """
+    from entity import channel_facts
+
+    with channel_facts.batched():
+        return _record_event(
+            info,
+            protocol=protocol,
+            start=start,
+            end=end,
+            parameters=parameters,
+            participants=participants,
+            note=note,
+            supersedes=supersedes,
+            retracts=retracts,
+        )
+
+
+def _record_event(
+    info: Info,
+    *,
+    protocol: str,
+    start: datetime.datetime,
+    end: datetime.datetime | None,
+    parameters: dict,
+    participants: Sequence[ParticipantSpec],
+    note: str | None = None,
+    supersedes: str | None = None,
+    retracts: bool = False,
+) -> models.ProtocolEvent:
     ctx = CreationContext.from_info(info)
     proto = get_for_org(models.Protocol, info, pk=protocol)
     old = get_for_org(models.ProtocolEvent, info, pk=supersedes) if supersedes else None

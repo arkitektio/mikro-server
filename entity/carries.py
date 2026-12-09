@@ -50,17 +50,19 @@ def own(kind: int, hidden: list[int]) -> RawSQL:
 
 
 def blinded_bearers(
-    hidden: dict[int, frozenset[str]], organization: object
+    hidden: dict[int, frozenset[str]],
+    organization: object,
+    types: tuple[str, ...] = ("BEARS",),
 ) -> list[int]:
-    """Of the entities a viewer is blind to some columns of, those blind to their kind's BEARS column."""
+    """Of the entities a viewer is blind to some columns of, those blind to a column their kind marks for one of ``types``."""
     if not hidden:
         return []
-    columns = dict(
-        models.KindBehaviour.objects.filter(
-            type="BEARS", attribute__isnull=False, kind__organization=organization
-        ).values_list("kind_id", "attribute")
-    )
+    columns: dict[int, set[str]] = {}
+    for kind, column in models.KindBehaviour.objects.filter(
+        type__in=types, attribute__isnull=False, kind__organization=organization
+    ).values_list("kind_id", "attribute"):
+        columns.setdefault(kind, set()).add(column)
     rows = models.Entity.objects.filter(pk__in=list(hidden)).values_list(
         "pk", "kind_id"
     )
-    return [pk for pk, kind in rows if columns.get(kind) in hidden[pk]]
+    return [pk for pk, kind in rows if columns.get(kind, set()) & hidden[pk]]
