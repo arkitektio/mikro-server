@@ -114,7 +114,7 @@ class Behaviours:
         # Those different for each entity are read off the entities a sample holds.
         for row in models.KindBehaviour.objects.filter(
             kind__organization_id=organization_id, attribute__isnull=True
-        ).values_list("kind_id", "type", "target_id", "excitation", "emission"):
+        ).exclude(type="RELATES").values_list("kind_id", "type", "target_id", "excitation", "emission"):
             found.add(*row)
         return found
 

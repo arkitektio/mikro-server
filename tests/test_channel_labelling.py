@@ -78,6 +78,7 @@ async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, di
         return data["createEntity"]["id"]
 
     slice_ = await entity("Slice", "Slice 3")
+    slice_kind = await kind(ctx, "Slice")
     primary = await entity("AntiMAP2", "lot 11")
     secondary = await entity("GoatAntiChicken488", "lot 22")
     staining = (
@@ -88,7 +89,7 @@ async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, di
                 "input": {
                     "name": "Immunostaining",
                     "roles": [
-                        {"key": "subject", "kinds": ["Slice"], "min": 1, "max": 1},
+                        {"key": "subject", "kinds": [slice_kind], "min": 1, "max": 1},
                         {
                             "key": "reagent",
                             "categories": ["REAGENT"],

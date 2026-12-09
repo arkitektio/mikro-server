@@ -4,7 +4,7 @@ from typing import Annotated, cast
 
 import kante
 import strawberry
-from django.db.models import QuerySet
+from django.db.models import Q, QuerySet
 from kante.types import Info
 from strawberry import auto
 from strawberry.scalars import JSON
@@ -27,6 +27,7 @@ from entity import (
     models,
     order,
     readouts,
+    relations,
 )
 from arkitekt_datalayer.types import MediaStore
 from kanne_server import scalars as kanne_scalars
@@ -173,11 +174,12 @@ class KindBehaviour:
         description="EXPIRES, the same for every one: the day they expire"
     )
 
-    @strawberry.field(
-        description="Whether it is different for each of the kind's entities (then `attribute` names the column)"
+    per_entity: bool = strawberry.field(
+        description="Whether it is different for each of the kind's entities: `attribute` names the column, or (RELATES) each one has relations of its own"
     )
-    def per_entity(self) -> bool:
-        return self.attribute is not None
+    relation: "RelationType | None" = strawberry.field(
+        description="RELATES: the relation type; with a `target` every one relates to that kind"
+    )
 
     target: "EntityKind | None" = strawberry.field(
         description="BINDS, BEARS: the kind it binds or bears"
@@ -214,7 +216,7 @@ class EntityKind(OrgScoped):
         description="What it does: fluoresces, binds a kind, bears a kind (channel labelling walks these); expires, carries (fields of its entities)"
     )
     def behaviours(self, info: Info) -> list[KindBehaviour]:
-        rows = models.KindBehaviour.objects.filter(kind=self).select_related("target")
+        rows = models.KindBehaviour.objects.filter(kind=self).select_related("target", "relation")
         return [
             KindBehaviour(
                 id=strawberry.ID(str(r.pk)),
@@ -224,6 +226,8 @@ class EntityKind(OrgScoped):
                 emission=r.emission,
                 expires_on=r.expires_on,
                 attribute=r.attribute,
+                relation=cast("RelationType | None", r.relation),
+                per_entity=r.each,
             )
             for r in rows.order_by("type", "target__key", "emission")
         ]
@@ -270,6 +274,15 @@ class EntityKind(OrgScoped):
     )
     def archived_attributes(self, info: Info) -> list[Parameter]:
         return _parameters(cast(models.EntityKind, self).archived_attributes)
+
+    @kante.django_field(
+        description="Relations its entities keep of types it no longer relates by: hidden, kept; related by again, shown. An admin deletes them for good"
+    )
+    def archived_relations(self, info: Info) -> list["ArchivedRelation"]:
+        return [
+            ArchivedRelation(type=cast("RelationType", t), count=n)
+            for t, n in relations.archived(cast(models.EntityKind, self))
+        ]
 
     @kante.django_field(
         only=["measures"],
@@ -415,6 +428,16 @@ class Entity(OrgScoped):
     projects: list["Project"] = kante.django_field(
         description="The projects it was added to (not those it is in through what it is part of)"
     )
+
+    @kante.django_field(
+        description="Its relations, either end: those from it read by their label, those to it by their inverse. Archived ones are left out"
+    )
+    def relations(self, info: Info) -> list["Relation"]:
+        entity = cast(models.Entity, self)
+        rows = relations.shown_relations(
+            models.Relation.objects.filter(Q(source=entity) | Q(target=entity))
+        ).select_related("type", "source", "target")
+        return cast(list["Relation"], list(rows.order_by("type__label", "created_at")))
 
     @kante.django_field(
         description="The data mentioning it: MEASURES (about it) and MARKS (where it is)"
@@ -1623,3 +1646,61 @@ async def lookup_kinds(
         KindCandidate(**dataclasses.asdict(c), url=c.url)  # pyright: ignore[reportCallIssue]
         for c in found
     ]
+
+
+@kante.django_type(
+    models.RelationType,
+    filters=filters.RelationTypeFilter,
+    pagination=True,
+    description="A curated way one entity relates to another: `Synapses onto` (read back `Receives synapses from`), `Littermate of` (the same both ways). Kinds take it up as a RELATES behaviour",
+)
+class RelationType(OrgScoped):
+    id: auto
+    label: str
+    inverse_label: str | None = kante.django_field(
+        description="How the target reads it; null, it reads the same both ways"
+    )
+    description: str | None
+    created_at: datetime.datetime
+    creator: User | None
+    targets: list[EntityKind] = kante.django_field(
+        description="The kinds it may point to; none, any"
+    )
+
+    @kante.django_field(only=["inverse_label"], description="Whether it reads the same both ways")
+    def symmetric(self, info: Info) -> bool:
+        return cast(models.RelationType, self).inverse_label is None
+
+
+@kante.django_type(
+    models.Relation,
+    filters=filters.RelationFilter,
+    pagination=True,
+    description="One entity related to another by a relation type, at a feature of each if named. Hidden (kept) while its source's kind no longer relates that way",
+)
+class Relation(OrgScoped):
+    id: auto
+    type: RelationType
+    source: "Entity"
+    target: "Entity"
+    source_feature: str | None = kante.django_field(
+        description="The source's feature it starts at; null, the whole thing"
+    )
+    target_feature: str | None = kante.django_field(
+        description="The target's feature it ends at; null, the whole thing"
+    )
+    event: ProtocolEvent | None = kante.django_field(
+        description="The protocol event that shows it; null, it is asserted"
+    )
+    created_at: datetime.datetime
+    creator: User | None
+
+    @classmethod
+    def get_queryset(cls, queryset: QuerySet, info: Info, **kwargs: object) -> QuerySet:
+        return relations.shown_relations(super().get_queryset(queryset, info, **kwargs))
+
+
+@strawberry.type(description="Relations a kind's entities keep of a type the kind no longer relates by")
+class ArchivedRelation:
+    type: RelationType
+    count: int = strawberry.field(description="How many its entities keep")

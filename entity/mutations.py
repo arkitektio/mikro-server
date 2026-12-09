@@ -14,7 +14,7 @@ from core.input_unions import prose_errors
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.mutations._generic import assert_app_may_delete
 from core.scoping import get_for_org
-from entity import enums, features, logic, models, readouts, types
+from entity import enums, features, logic, models, readouts, relations, types
 from entity.inputs import KindIdentifierInput
 from kanne_server import scalars as kanne_scalars
 
@@ -58,13 +58,25 @@ class FluorescesInput:
 
 
 @strawberry.input(
-    description="Something each of a kind's entities does differently: the column holding each one's own value",
+    description="Something each of a kind's entities does differently: the column holding each one's own value; RELATES: each one's relations of a type",
 )
 class EachOwnInput:
     type: enums.BehaviourType
     attribute: str | None = strawberry.field(
         default=None,
-        description="The column it marks: PEAKS for FLUORESCES, KINDS for BINDS and BEARS, DATE for EXPIRES. Omitted: `peaks`, `binds`, `bears` or `expires_on`, declared if the kind has none",
+        description="The column it marks: PEAKS for FLUORESCES, KINDS for BINDS and BEARS, DATE for EXPIRES. Omitted: `peaks`, `binds`, `bears` or `expires_on`, declared if the kind has none. Not for RELATES",
+    )
+    relation: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="RELATES: the relation type each of its entities relates by, to entities of their own",
+    )
+
+
+@strawberry.input(description="Every one of a kind relates to a kind, by a relation type")
+class RelatesInput:
+    relation: strawberry.ID = strawberry.field(description="The relation type")
+    target: strawberry.ID = strawberry.field(
+        description="The kind every one relates to: a Purkinje cell projects to the deep cerebellar nuclei"
     )
 
 
@@ -86,9 +98,13 @@ class BehaviourInput:
         default=strawberry.UNSET,
         description="The day every one of its entities expires",
     )
+    relates: RelatesInput | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="Every one relates to a kind, by a curated relation type",
+    )
     each: EachOwnInput | None = strawberry.field(
         default=strawberry.UNSET,
-        description="Different for each of its entities: a reporter mouse bears its own YFP, each lot expires on its own day",
+        description="Different for each of its entities: a reporter mouse bears its own YFP, each lot expires on its own day, each cell synapses onto cells of its own",
     )
 
 
@@ -105,11 +121,18 @@ def _behaviour(b: BehaviourInput) -> dict:
         return {"type": "BEARS", "target": b.bears}
     if b.expires:
         return {"type": "EXPIRES", "expires_on": b.expires}
+    if b.relates:
+        return {"type": "RELATES", "relation": b.relates.relation, "target": b.relates.target}
     if not b.each:
         raise ValueError(
-            "Say one thing it does: fluoresces, binds, bears, expires or each"
+            "Say one thing it does: fluoresces, binds, bears, expires, relates or each"
         )
-    return {"type": b.each.type.value, "each": True, "attribute": b.each.attribute}
+    return {
+        "type": b.each.type.value,
+        "each": True,
+        "attribute": b.each.attribute,
+        "relation": b.each.relation,
+    }
 
 
 _REAGENT_FIELDS = ("behaviours", "smiles", "identifiers")
@@ -331,8 +354,135 @@ def delete_kind_attribute(
     return cast(types.EntityKind, kind)
 
 
+# --- relations ------------------------------------------------------------------------------
+
+
 @strawberry.input(
-    description="Delete by id; `cascade` also takes its parts, mentions and participations"
+    description="A curated way one entity relates to another (curators): `Synapses onto`, read back as `Receives synapses from`"
+)
+class CreateRelationTypeInput:
+    label: str
+    inverse_label: str | None = strawberry.field(
+        default=None,
+        description="How the target reads it; omitted, it reads the same both ways (`Littermate of`)",
+    )
+    description: str | None = None
+    targets: list[strawberry.ID] = strawberry.field(
+        default_factory=list, description="The kinds it may point to; none, any"
+    )
+
+
+def create_relation_type(info: Info, input: CreateRelationTypeInput) -> types.RelationType:
+    with transaction.atomic():
+        made = relations.create_type(
+            info,
+            label=input.label,
+            inverse_label=input.inverse_label,
+            description=input.description,
+            targets=input.targets,
+        )
+    return cast(types.RelationType, made)
+
+
+@strawberry.input(description="Relabel a relation type or change what it may point to (curators)")
+class UpdateRelationTypeInput:
+    id: strawberry.ID
+    label: str | None = None
+    inverse_label: str | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="Null: it reads the same both ways",
+    )
+    description: str | None = None
+    targets: list[strawberry.ID] | None = None
+
+
+def update_relation_type(info: Info, input: UpdateRelationTypeInput) -> types.RelationType:
+    type_ = get_for_org(models.RelationType, info, pk=input.id)
+    given = input.inverse_label is not strawberry.UNSET
+    with transaction.atomic():
+        relations.update_type(
+            info,
+            type_,
+            label=input.label,
+            inverse_label=input.inverse_label if given else None,
+            clear_inverse=given and input.inverse_label is None,
+            description=input.description,
+            targets=input.targets,
+        )
+    return cast(types.RelationType, type_)
+
+
+@strawberry.input(description="Delete a relation type no kind and no relation uses (curators)")
+class DeleteRelationTypeInput:
+    id: strawberry.ID
+
+
+def delete_relation_type(info: Info, input: DeleteRelationTypeInput) -> strawberry.ID:
+    relations.delete_type(get_for_org(models.RelationType, info, pk=input.id))
+    return input.id
+
+
+@strawberry.input(
+    description="Relate one entity to another: its kind must relate by the type, each its own; at a feature of either, if named"
+)
+class CreateRelationInput:
+    type: strawberry.ID
+    source: strawberry.ID
+    target: strawberry.ID
+    source_feature: str | None = strawberry.field(
+        default=None, description="The source's feature it starts at (its AIS); omitted, the whole thing"
+    )
+    target_feature: str | None = strawberry.field(
+        default=None, description="The target's feature it ends at; omitted, the whole thing"
+    )
+    event: strawberry.ID | None = strawberry.field(
+        default=None, description="The protocol event that shows it; omitted, it is asserted"
+    )
+
+
+def create_relation(info: Info, input: CreateRelationInput) -> types.Relation:
+    made = relations.create(
+        info,
+        type_id=input.type,
+        source_id=input.source,
+        target_id=input.target,
+        source_feature=input.source_feature,
+        target_feature=input.target_feature,
+        event_id=input.event,
+    )
+    return cast(types.Relation, made)
+
+
+@strawberry.input(description="Delete a relation")
+class DeleteRelationInput:
+    id: strawberry.ID
+
+
+def delete_relation(info: Info, input: DeleteRelationInput) -> strawberry.ID:
+    relation = get_for_org(models.Relation, info, pk=input.id)
+    assert_app_may_delete(info, relation)
+    relation.delete()
+    return input.id
+
+
+@strawberry.input(
+    description="Delete the relations a kind's entities keep of a type it no longer relates by; an admin's, deliberately"
+)
+class DeleteKindRelationsInput:
+    kind: strawberry.ID
+    type: strawberry.ID
+
+
+def delete_kind_relations(info: Info, input: DeleteKindRelationsInput) -> types.EntityKind:
+    kind = get_for_org(models.EntityKind, info, pk=input.kind)
+    type_ = get_for_org(models.RelationType, info, pk=input.type)
+    with transaction.atomic():
+        relations.delete_archived(kind, type_)
+    return cast(types.EntityKind, kind)
+
+
+@strawberry.input(
+    description="Delete by id; `cascade` also takes its parts, mentions, participations and relations"
 )
 class DeleteEntityInput:
     id: strawberry.ID
@@ -347,6 +497,8 @@ def delete_entity(info: Info, input: DeleteEntityInput) -> strawberry.ID:
             ids = logic.descendant_ids([entity.pk])
             models.InstanceMention.objects.filter(entity_id__in=ids).delete()
             models.Participant.objects.filter(entity_id__in=ids).delete()
+            models.Relation.objects.filter(source_id__in=ids).delete()
+            models.Relation.objects.filter(target_id__in=ids).delete()
             # Leaves first: `part_of` is PROTECT.
             for depth_ids in reversed(_levels(entity.pk)):
                 models.Entity.objects.filter(pk__in=depth_ids).delete()

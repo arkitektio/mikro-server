@@ -80,7 +80,9 @@ class EntityKind(Described, Made):
 
 
 #: A behaviour the same for every entity of its kind; one different for each marks a column, and holds nothing else.
-_FOR_KIND = Q(attribute__isnull=True)
+#: The same for every entity of the kind. Different for each: a marked column, or (RELATES) no target: each one's relations.
+_FOR_KIND = Q(attribute__isnull=True) & ~Q(type="RELATES", target__isnull=True)
+EACH = ~_FOR_KIND
 _BARE = dict(
     target__isnull=True,
     excitation__isnull=True,
@@ -127,9 +129,32 @@ class KindBehaviour(models.Model):
         blank=True,
         help_text="Different for each entity: the column holding each one's own value (its peaks, the kinds it binds or bears, its expiry); its target, peaks and date are then unset",
     )
+    relation = models.ForeignKey(
+        "RelationType",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="behaviours",
+        help_text="RELATES: the relation type; with a target the same for every one, without one each entity's own relations",
+    )
+
+    @property
+    def each(self) -> bool:
+        """Different for each of the kind's entities."""
+        return self.attribute is not None or (self.type == "RELATES" and self.target_id is None)  # pyright: ignore[reportAttributeAccessIssue]
 
     class Meta:
         constraints = [
+            models.CheckConstraint(
+                condition=Q(type="RELATES", relation__isnull=False, attribute__isnull=True, emission__isnull=True, excitation__isnull=True, expires_on__isnull=True)
+                | (~Q(type="RELATES") & Q(relation__isnull=True)),
+                name="relates_names_a_relation",
+            ),
+            models.UniqueConstraint(
+                fields=["kind", "relation"],
+                condition=Q(type="RELATES", target__isnull=True),
+                name="one_each_per_relation",
+            ),
             models.CheckConstraint(
                 condition=_FOR_KIND | Q(**_BARE), name="each_ones_own_marks_a_column"
             ),
@@ -162,7 +187,7 @@ class KindBehaviour(models.Model):
                 condition=~Q(target=models.F("kind")), name="behaviour_not_to_itself"
             ),
             models.UniqueConstraint(
-                fields=["kind", "type", "target", "excitation", "emission", "expires_on"],
+                fields=["kind", "type", "target", "excitation", "emission", "expires_on", "relation"],
                 condition=_FOR_KIND,
                 nulls_distinct=False,
                 name="one_behaviour_each",
@@ -171,6 +196,76 @@ class KindBehaviour(models.Model):
                 fields=["kind", "type"],
                 condition=Q(attribute__isnull=False),
                 name="one_column_per_behaviour",
+            ),
+        ]
+
+
+class RelationType(Made):
+    """A curated way one entity relates to another: Synapses onto, Littermate of. Kinds take it up as a RELATES behaviour."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    label = models.CharField(max_length=200, help_text="How the source relates: `Synapses onto`")
+    inverse_label = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="How the target reads it: `Receives synapses from`; unset, it reads the same both ways (`Littermate of`)",
+    )
+    description = models.TextField(null=True, blank=True)
+    targets = models.ManyToManyField(
+        EntityKind,
+        blank=True,
+        related_name="relation_types_to",
+        help_text="The kinds it may point to; none, any",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Made.Meta):
+        ordering = ["label"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "label"], name="one_relation_type_per_label"
+            )
+        ]
+
+
+class Relation(Made):
+    """One entity related to another by a relation type, at a feature of each if named: Cell 12's AIS synapses onto Cell 40."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    type = models.ForeignKey(RelationType, on_delete=models.PROTECT, related_name="relations")
+    source = models.ForeignKey(
+        "Entity", on_delete=models.PROTECT, related_name="relations_out"
+    )
+    target = models.ForeignKey(
+        "Entity", on_delete=models.PROTECT, related_name="relations_in"
+    )
+    source_feature = models.CharField(
+        max_length=200, null=True, blank=True, help_text="The source's feature it starts at; unset, the whole thing"
+    )
+    target_feature = models.CharField(
+        max_length=200, null=True, blank=True, help_text="The target's feature it ends at; unset, the whole thing"
+    )
+    event = models.ForeignKey(
+        "ProtocolEvent",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="relations",
+        help_text="The event that shows it; unset, it is asserted",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Made.Meta):
+        ordering = ["created_at"]
+        constraints = [
+            models.CheckConstraint(
+                condition=~Q(source=models.F("target")), name="relation_not_to_itself"
+            ),
+            models.UniqueConstraint(
+                fields=["type", "source", "target", "source_feature", "target_feature"],
+                nulls_distinct=False,
+                name="one_relation_each",
             ),
         ]
 

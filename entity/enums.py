@@ -40,6 +40,10 @@ class BehaviourTypeChoices(models.TextChoices):
         "EXPIRES",
         "Expires: every one on one day, or each (a lot, a prep) on its own",
     )
+    RELATES = (
+        "RELATES",
+        "Relates by a curated relation type: every one to a kind, or each to entities of its own",
+    )
 
 
 #: What a behaviour different for each entity marks: the type of the column holding each one's own value.
@@ -108,6 +112,7 @@ class BehaviourType(str, Enum):
     BINDS = "BINDS"
     BEARS = "BEARS"
     EXPIRES = "EXPIRES"
+    RELATES = "RELATES"
 
 
 @strawberry.enum(

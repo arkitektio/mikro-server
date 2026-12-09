@@ -573,3 +573,41 @@ class MeasurementEventFilter(IdsFilterMixin, OwnedFilterMixin):
     def current(self, info: Info, value: bool, prefix: str) -> Q:
         head = Q(**{f"{prefix}superseded_by__isnull": True, f"{prefix}retracts": False})
         return head if value else ~head
+
+
+@kante.filter_type(models.RelationType)
+class RelationTypeFilter(IdsFilterMixin, OwnedFilterMixin):
+    id: auto
+
+    @kante.filter_field(description="Search label and inverse label (case-insensitive substring)")
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}label__icontains": value}) | Q(
+            **{f"{prefix}inverse_label__icontains": value}
+        )
+
+    @kante.filter_field(
+        description="Only types that may point to this kind: those naming it, and those pointing to any"
+    )
+    def points_to(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}targets": value}) | Q(**{f"{prefix}targets__isnull": True})
+
+
+@kante.filter_type(models.Relation)
+class RelationFilter(IdsFilterMixin, OwnedFilterMixin):
+    id: auto
+
+    @kante.filter_field(description="Only relations of this type")
+    def type(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}type_id": value})
+
+    @kante.filter_field(description="Only relations this entity is at either end of")
+    def entity(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}source_id": value}) | Q(**{f"{prefix}target_id": value})
+
+    @kante.filter_field(description="Only relations from this entity")
+    def source(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}source_id": value})
+
+    @kante.filter_field(description="Only relations to this entity")
+    def target(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}target_id": value})

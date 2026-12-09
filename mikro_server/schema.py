@@ -294,6 +294,13 @@ class Query:
         description="List entities: the things data is about and protocols happen to"
     )
     entity: entity_types.Entity = field(description="Get an entity by ID")
+    relation_types: list[entity_types.RelationType] = field(
+        description="List relation types: the curated ways entities relate (Synapses onto, Littermate of)"
+    )
+    relation_type: entity_types.RelationType = field(description="Get a relation type by ID")
+    relations: list[entity_types.Relation] = field(
+        description="List relations between entities; archived ones (their source's kind no longer relates that way) are left out"
+    )
     instance_mentions: list[entity_types.InstanceMention] = field(
         description="List instance mentions: data about a thing (MEASURES) or showing where it is (MARKS)"
     )
@@ -1315,6 +1322,35 @@ class Mutation:
         resolver=entity_mutations.delete_kind_attribute,
         description="Delete an archived column of a kind and every value of it (admins): what archiving keeps",
     )
+    create_relation_type = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.create_relation_type,
+        description="Declare a relation type (curators): a way entities relate, its inverse and the kinds it may point to",
+    )
+    update_relation_type = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.update_relation_type,
+        description="Relabel a relation type or change the kinds it may point to (curators)",
+    )
+    delete_relation_type = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.delete_relation_type,
+        description="Delete a relation type no kind and no relation uses (curators)",
+    )
+    create_relation = mutation(
+        resolver=entity_mutations.create_relation,
+        description="Relate one entity to another by a type its kind relates by, each its own",
+    )
+    delete_relation = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_relation,
+        description="Delete a relation",
+    )
+    delete_kind_relations = mutation(
+        roles=[ADMIN],
+        resolver=entity_mutations.delete_kind_relations,
+        description="Delete the relations a kind's entities keep of a type it no longer relates by (admins): what archiving keeps",
+    )
     delete_entity_kind = mutation(
         scope=DELETE_OWN,
         resolver=entity_mutations.delete_entity_kind,
@@ -1331,7 +1367,7 @@ class Mutation:
     delete_entity = mutation(
         scope=DELETE_OWN,
         resolver=entity_mutations.delete_entity,
-        description="Delete an entity; refused while it has parts, mentions or participations unless `cascade`",
+        description="Delete an entity; refused while it has parts, mentions, participations or relations unless `cascade`",
     )
     create_instance_mention = mutation(
         resolver=entity_mutations.create_instance_mention,

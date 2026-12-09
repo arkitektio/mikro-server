@@ -19,7 +19,7 @@ from core import models as core_models
 from core.creation import CreationContext
 from core.logic import coordinate_system as coordinate_system_logic
 from core.scoping import for_org, get_for_org
-from entity import enums, features, models
+from entity import enums, features, models, relations
 
 #: A kind key: one word.
 KIND_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -136,26 +136,46 @@ def fluoresces(kind: models.EntityKind) -> bool:
 
 
 def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
-    """A behaviour as `(type, target id, excitation, emission, expires on, column)`, checked.
+    """A behaviour as `(type, target id, excitation, emission, expires on, column, relation type id)`, checked.
 
-    With ``each`` it is different for each entity and marks a column; otherwise its value is the kind's.
+    With ``each`` it is different for each entity and marks a column (RELATES: each one's
+    relations, no column); otherwise its value is the kind's.
     """
     type_ = spec["type"]
+    if type_ == "RELATES":
+        return _relates_key(info, kind, spec)
     if spec.get("each"):
-        return (type_, None, None, None, None, _marked_column(kind, type_, spec.get("attribute")))
+        return (type_, None, None, None, None, _marked_column(kind, type_, spec.get("attribute")), None)
     if type_ == FLUORESCES:
         _check_peaks(spec.get("excitation"), spec.get("emission"))
         if spec.get("emission") is None:
             raise ValueError(f"{kind.key} fluoresces: give at least its emission peak")
-        return (type_, None, spec.get("excitation"), spec["emission"], None, None)
+        return (type_, None, spec.get("excitation"), spec["emission"], None, None, None)
     if type_ == "EXPIRES":
         if spec.get("expires_on") is None:
             raise ValueError(f"Say the day every {kind.key} expires, or make it each one's own")
-        return (type_, None, None, None, spec["expires_on"], None)
+        return (type_, None, None, None, spec["expires_on"], None, None)
     target = get_for_org(models.EntityKind, info, pk=spec["target"])
     if target.pk == kind.pk:
         raise ValueError(f"{kind.key} cannot {type_.lower().rstrip('s')} itself")
-    return (type_, target.pk, None, None, None, None)
+    return (type_, target.pk, None, None, None, None, None)
+
+
+def _relates_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
+    if not spec.get("relation"):
+        raise ValueError(f"Say how {kind.key} relates: pick a relation type")
+    type_ = get_for_org(models.RelationType, info, pk=spec["relation"])
+    if spec.get("each"):
+        return ("RELATES", None, None, None, None, None, type_.pk)
+    if not spec.get("target"):
+        raise ValueError(
+            f"Say which kind every {kind.key} {type_.label.lower()}, or make it each one's own"
+        )
+    target = get_for_org(models.EntityKind, info, pk=spec["target"])
+    if target.pk == kind.pk:
+        raise ValueError(f"{kind.key} cannot relate to itself")
+    relations.check_target_kind(type_, target)
+    return ("RELATES", target.pk, None, None, None, None, type_.pk)
 
 
 def _check_peaks(excitation: object, emission: object) -> None:
@@ -208,7 +228,7 @@ def _set_behaviours(
         raise ValueError(f"{kind.key} marks one column for each thing each one does")
     rows = models.KindBehaviour.objects.filter(kind=kind)
     have = {
-        (r.type, r.target_id, r.excitation, r.emission, r.expires_on, r.attribute): r
+        (r.type, r.target_id, r.excitation, r.emission, r.expires_on, r.attribute, r.relation_id): r
         for r in rows
     }
     glows = {key for key in have if key[0] == FLUORESCES and key[5] is None}
@@ -243,8 +263,9 @@ def _set_behaviours(
                 emission=em,
                 expires_on=day,
                 attribute=column,
+                relation_id=relation,
             )
-            for t, target, ex, em, day, column in wanted - set(have)
+            for t, target, ex, em, day, column, relation in wanted - set(have)
         ]
     )
 
