@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from devicekit.models import SettingModel
+from devicekit.models import canonical as _canonical
 from kanne_server import quantities
 from lightpath.enums import (
     ChannelKind,
@@ -373,17 +374,6 @@ class LightpathGraphModel(BaseModel):
     def element(self, element_id: str) -> OpticalElementBaseModel | None:
         """The element with this id, if the instrument has it."""
         return next((e for e in self.elements if e.id == element_id), None)
-
-
-def _canonical(value: object) -> object:
-    """A quantity by its canonical magnitude alone, so spelling never changes a hash."""
-    if isinstance(value, dict):
-        if set(value) == {"canonical", "given", "unit"}:
-            return value["canonical"]
-        return {key: _canonical(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_canonical(item) for item in value]
-    return value
 
 
 def instrument_ref(graph: LightpathGraphModel) -> str:

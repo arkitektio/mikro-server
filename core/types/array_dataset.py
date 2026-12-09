@@ -70,6 +70,8 @@ from core.types.coords import (
 from core.types.visualization import Visualization
 from ctkit.models import CtStateModel
 from ctkit.types import CtStateGraph
+from devicekit.models import DeviceGraphModel
+from devicekit.types import DeviceGraph
 from embeddings.strawberry import Embedding, embedding_of
 from kanne_server import scalars as kanne_scalars
 from lightpath.objects.models import LightpathGraphModel
@@ -631,6 +633,20 @@ class DataArray(OrgScoped):
         return factors
 
 
+def _named_instrument(
+    spoke: object, info: Info, modality: enums.InstrumentModality
+) -> Optional["Instrument"]:
+    """The instrument of this modality a state spoke names by ref."""
+    ref = (spoke.state or {}).get("instrument")
+    if ref is None:
+        return None
+    return (
+        for_org(models.Instrument, info)
+        .filter(ref=ref, modality=modality.value)
+        .first()
+    )
+
+
 @kante.django_type(
     models.OptikitState,
     pagination=True,
@@ -652,10 +668,7 @@ class OptikitState:
         description="The instrument the state names, null when it names none"
     )
     def instrument(self, info: Info) -> Optional["Instrument"]:
-        ref = (self.state or {}).get("instrument")
-        if ref is None:
-            return None
-        return for_org(models.Instrument, info).filter(ref=ref).first()
+        return _named_instrument(self, info, enums.InstrumentModality.OPTICAL)
 
     @kante.django_field(
         description="The light path at this coordinate: the instrument's part this state engaged. An element drops out when disengaged, or when another of its group is engaged"
@@ -665,7 +678,9 @@ class OptikitState:
         if state.instrument is None:
             return None
         instrument = (
-            for_org(models.Instrument, info).filter(ref=state.instrument).first()
+            for_org(models.Instrument, info)
+            .filter(ref=state.instrument, modality=enums.InstrumentModality.OPTICAL)
+            .first()
         )
         if instrument is None:
             return None
@@ -689,6 +704,12 @@ class RigState:
         """The recorded rig state."""
         return RigStateModel(**self.state)
 
+    @kante.django_field(
+        description="The instrument the state names, null when it names none"
+    )
+    def instrument(self, info: Info) -> Optional["Instrument"]:
+        return _named_instrument(self, info, enums.InstrumentModality.RIG)
+
 
 @kante.django_type(
     models.MrState,
@@ -707,6 +728,12 @@ class MrState:
         """The recorded scanner state."""
         return MrStateModel(**self.state)
 
+    @kante.django_field(
+        description="The instrument the state names, null when it names none"
+    )
+    def instrument(self, info: Info) -> Optional["Instrument"]:
+        return _named_instrument(self, info, enums.InstrumentModality.MR)
+
 
 @kante.django_type(
     models.CtState,
@@ -724,6 +751,12 @@ class CtState:
     def state(self, info: Info) -> CtStateGraph:
         """The recorded scanner state."""
         return CtStateModel(**self.state)
+
+    @kante.django_field(
+        description="The instrument the state names, null when it names none"
+    )
+    def instrument(self, info: Info) -> Optional["Instrument"]:
+        return _named_instrument(self, info, enums.InstrumentModality.CT)
 
 
 @kante.django_type(
@@ -748,14 +781,17 @@ class ValueHistogram:
     filters=filters.InstrumentFilter,
     ordering=order.InstrumentOrder,
     pagination=True,
-    description="A microscope's optics, stored once by content: every element it has (alternatives included), the edges light can take, and the groups of which one is engaged at a time. The optics are immutable, the name is a label; an optikit state names it by `ref` and says how it was set",
+    description="An instrument, stored once by content. OPTICAL: a microscope's light path, every element (alternatives included), the edges light can take and the groups of which one is engaged (`graph`). MR, CT, RIG: a scanner's or rig's components, their wiring and groups (`deviceGraph`). The content is immutable, the name is a label; a state of its modality names it by `ref` and says how it was set",
 )
 class Instrument(OrgScoped):
-    """A microscope's optics, stored once by content."""
+    """An instrument, stored once by content."""
 
     id: auto
     ref: str = kante.django_field(
-        description="`sha256:` of its canonical JSON: the same optics always get the same ref"
+        description="`sha256:` of its canonical JSON: the same hardware always gets the same ref"
+    )
+    modality: enums.InstrumentModality = kante.django_field(
+        description="OPTICAL (a light path, `graph`), or MR, CT, RIG (components, `deviceGraph`)"
     )
     name: str | None = kante.django_field(
         description="What the facility calls it (`updateInstrument`). Not part of its content"
@@ -764,12 +800,40 @@ class Instrument(OrgScoped):
         description="When it was first stored"
     )
 
-    @kante.django_field(description="Its elements, edges and groups")
+    setup: Optional["Setup"] = kante.django_field(
+        description="The setup it is a revision of, if grouped. Not part of its content"
+    )
+
+    @kante.django_field(
+        description="When its datasets were first acquired: where it starts as a revision. Null when none says"
+    )
+    def first_used(self, info: Info) -> datetime.datetime | None:
+        return instrument_logic.in_use(self)[0]
+
+    @kante.django_field(
+        description="When its datasets were last acquired. Null when none says"
+    )
+    def last_used(self, info: Info) -> datetime.datetime | None:
+        return instrument_logic.in_use(self)[1]
+
+    @kante.django_field(
+        description="Its light path: elements, edges and groups. Empty unless OPTICAL"
+    )
     def graph(self, info: Info) -> LightpathGraph:
+        if self.modality != enums.InstrumentModality.OPTICAL.value:
+            return LightpathGraphModel()
         return LightpathGraphModel(**self.graph)
 
     @kante.django_field(
-        description="The array datasets acquired on it: a microscope state at one of their anchors names it. Newest first"
+        description="Its components, connections and groups. Null when OPTICAL"
+    )
+    def device_graph(self, info: Info) -> DeviceGraph | None:
+        if self.modality == enums.InstrumentModality.OPTICAL.value:
+            return None
+        return DeviceGraphModel(**self.graph)
+
+    @kante.django_field(
+        description="The array datasets acquired on it: a state of its modality at one of their anchors names it. Newest first"
     )
     def datasets(
         self, info: Info, pagination: OffsetPaginationInput | None = None
@@ -808,6 +872,56 @@ class Instrument(OrgScoped):
             stores.filter(ref__in=refs, populated=True)
             .order_by("ref", "-id")
             .distinct("ref")
+        )
+
+
+@kante.django_type(
+    models.Setup,
+    filters=filters.SetupFilter,
+    ordering=order.SetupOrder,
+    pagination=True,
+    description="Instruments that are revisions of one physical setup -- an upgraded scanner, a swapped objective, a new headstage -- grouped by hand. A label over content: no instrument's ref changes",
+)
+class Setup(OrgScoped):
+    """Instruments that are revisions of one physical setup."""
+
+    id: auto
+    name: str = kante.django_field(description="What the facility calls it")
+    description: str | None = kante.django_field(description="Free text about it")
+    created_at: datetime.datetime = kante.django_field(description="When it was made")
+
+    @kante.django_field(
+        description="Its instruments, oldest revision first: by when their datasets were first acquired, else by when they were stored"
+    )
+    def revisions(self, info: Info) -> list[Instrument]:
+        return instrument_logic.revisions(self)
+
+    @kante.django_field(
+        description="The array datasets acquired on any of its revisions. Newest first"
+    )
+    def datasets(
+        self, info: Info, pagination: OffsetPaginationInput | None = None
+    ) -> list[ArrayDataset]:
+        datasets = (
+            for_org(models.ArrayDataset, info)
+            .filter(instrument_logic.setup_datasets(self))
+            .order_by("-created_at", "-id")
+        )
+        if pagination is not None:
+            offset = pagination.offset or 0
+            datasets = (
+                datasets[offset:]
+                if pagination.limit is None or pagination.limit < 0
+                else datasets[offset : offset + pagination.limit]
+            )
+        return list(datasets)
+
+    @kante.django_field(description="How many datasets `datasets` lists")
+    def dataset_count(self, info: Info) -> int:
+        return (
+            for_org(models.ArrayDataset, info)
+            .filter(instrument_logic.setup_datasets(self))
+            .count()
         )
 
 

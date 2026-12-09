@@ -3,7 +3,7 @@
 import strawberry
 from strawberry.experimental import pydantic
 
-from devicekit.types import DeviceState
+from devicekit.types import ComponentState, DeviceState
 from kanne_server import scalars as kanne_scalars
 from mrkit import models
 from mrkit.models import AcquisitionKind, ScanningSequence
@@ -40,6 +40,12 @@ class Diffusion:
     description="The recorded MRI scanner state: the hardware truth at the moment of acquisition",
 )
 class MrStateGraph:
+    instrument: str | None = strawberry.field(
+        default=None, description="The ref of the instrument it was taken on"
+    )
+    components: list[ComponentState] = strawberry.field(
+        default_factory=list, description="How the instrument's components were set"
+    )
     field_strength: kanne_scalars.MagneticFluxDensity | None = strawberry.field(
         default=None, description="The static field B0"
     )

@@ -10,9 +10,13 @@ from __future__ import annotations
 from enum import Enum
 
 import strawberry
-from pydantic import BaseModel, Field, model_validator
+from pydantic import Field, model_validator
 
-from devicekit.models import DeviceStateModel
+from devicekit.models import (
+    DeviceStateModel,
+    InstrumentStateInputMixin,
+    InstrumentStateModel,
+)
 from kanne_server import quantities
 from kanne_server import scalars as kanne_scalars
 
@@ -33,7 +37,7 @@ class AcquisitionKind(str, Enum):
     FREE = "FREE"
 
 
-class CtStateModel(BaseModel):
+class CtStateModel(InstrumentStateModel):
     """The recorded scanner state pinned to a coordinate anchor."""
 
     tube_voltage: quantities.ElectricPotential | None = None
@@ -64,3 +68,7 @@ class CtStateModel(BaseModel):
                     f"A dose index (CTDIvol) is an absorbed dose, e.g. '12 mGy', but {self.dose_index!r} is {dimension}."
                 )
         return self
+
+
+class CtStateInputModel(InstrumentStateInputMixin, CtStateModel):
+    """A state as sent: its instrument by ref, or inline to be stored by its content."""

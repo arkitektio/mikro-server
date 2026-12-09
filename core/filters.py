@@ -724,7 +724,7 @@ class ArrayDatasetFilter(
         return descriptor_filter.requires(models.ArrayDataset, queryset, value, prefix)
 
     @kante.filter_field(
-        description="Only the datasets acquired on this instrument: a microscope state at one of their anchors names it"
+        description="Only the datasets acquired on this instrument: a state of its modality at one of their anchors names it"
     )
     def instrument(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         instrument = for_org(models.Instrument, info).filter(pk=value).first()
@@ -732,6 +732,21 @@ class ArrayDatasetFilter(
             return Q(**{f"{prefix}pk__in": []})
         return Q(
             **{f"{prefix}id__in": instrument_logic.acquired_dataset_ids(instrument)}
+        )
+
+    @kante.filter_field(
+        description="Only the datasets acquired on any revision of this setup"
+    )
+    def setup(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        setup = for_org(models.Setup, info).filter(pk=value).first()
+        if setup is None:
+            return Q(**{f"{prefix}pk__in": []})
+        return Q(
+            **{
+                f"{prefix}id__in": models.ArrayDataset.objects.filter(
+                    instrument_logic.setup_datasets(setup)
+                ).values("id")
+            }
         )
 
     @kante.filter_field(
@@ -1946,6 +1961,13 @@ class MeshCollectionFilter(
         )
 
 
+@kante.filter_type(models.Setup)
+class SetupFilter(IdsFilterMixin):
+    @kante.filter_field(description="Search by name (case-insensitive substring)")
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}name__icontains": value})
+
+
 @kante.filter_type(models.Instrument)
 class InstrumentFilter(IdsFilterMixin):
     @kante.filter_field(
@@ -1955,6 +1977,22 @@ class InstrumentFilter(IdsFilterMixin):
         return Q(**{f"{prefix}name__icontains": value}) | Q(
             **{f"{prefix}ref__icontains": value}
         )
+
+    @kante.filter_field(description="Only the revisions of this setup")
+    def setup(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}setup_id": value})
+
+    @kante.filter_field(
+        description="True: only instruments in no setup; false: only grouped ones"
+    )
+    def ungrouped(self, info: Info, value: bool, prefix: str) -> Q:
+        return Q(**{f"{prefix}setup__isnull": value})
+
+    @kante.filter_field(description="Only instruments of these modalities")
+    def modality(
+        self, info: Info, value: list[enums.InstrumentModality], prefix: str
+    ) -> Q:
+        return Q(**{f"{prefix}modality__in": [m.value for m in value]})
 
 
 @kante.filter_type(models.Fixture)

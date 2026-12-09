@@ -3,7 +3,7 @@
 import strawberry
 from strawberry.experimental import pydantic
 
-from devicekit.types import DeviceState
+from devicekit.types import ComponentState, DeviceState
 from kanne_server import scalars as kanne_scalars
 from rigkit import models
 from rigkit.models import ClampMode
@@ -14,6 +14,12 @@ from rigkit.models import ClampMode
     description="The recorded electrophysiology rig state: the hardware truth at the moment of acquisition",
 )
 class RigStateGraph:
+    instrument: str | None = strawberry.field(
+        default=None, description="The ref of the instrument it was taken on"
+    )
+    components: list[ComponentState] = strawberry.field(
+        default_factory=list, description="How the instrument's components were set"
+    )
     mode: ClampMode | None = strawberry.field(
         default=None, description="Which quantity was clamped"
     )

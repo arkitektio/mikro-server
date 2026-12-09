@@ -3,17 +3,33 @@
 import strawberry
 from strawberry.experimental import pydantic
 
-from devicekit.inputs import DeviceStateInput
+from devicekit.inputs import (
+    ComponentStateInput,
+    DeviceGraphInput,
+    DeviceStateInput,
+)
 from kanne_server import scalars as kanne_scalars
 from rigkit import models
 from rigkit.models import ClampMode
 
 
 @pydantic.input(
-    models.RigStateModel,
+    models.RigStateInputModel,
     description="The recorded electrophysiology rig state: the hardware truth at the moment of acquisition. The common facts (clamp mode, holding level, access and membrane measurements, temperature) are first-class and quantity-typed; everything else is per-device named settings",
 )
 class RigStateInput:
+    instrument: str | None = strawberry.field(
+        default=None,
+        description="The instrument -- the rig and its parts -- by its ref (`sha256:<hex>`, from `ensureDeviceInstrument`)",
+    )
+    instrument_graph: DeviceGraphInput | None = strawberry.field(
+        default=None,
+        description="The instrument inline: stored once by its content, as `ensureDeviceInstrument` would",
+    )
+    components: list[ComponentStateInput] = strawberry.field(
+        default_factory=list,
+        description="How the instrument's components were set: which were in use, and their settings",
+    )
     mode: ClampMode | None = strawberry.field(
         default=None,
         description="Which quantity was clamped. It decides which holding level may be stated",

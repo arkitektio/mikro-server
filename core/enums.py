@@ -1548,6 +1548,27 @@ _describe(
 )
 
 
+class InstrumentModalityChoices(TextChoices):
+    """What an instrument images or records with."""
+
+    OPTICAL = "OPTICAL", "Optical (a light path)"
+    MR = "MR", "MR scanner"
+    CT = "CT", "CT scanner"
+    RIG = "RIG", "Electrophysiology rig"
+
+
+@strawberry.enum(
+    description="What an instrument images or records with: OPTICAL is a light path (optikit states name it), MR, CT and RIG are component graphs (mr, ct and rig states name them)"
+)
+class InstrumentModality(str, Enum):
+    """What an instrument images or records with."""
+
+    OPTICAL = "OPTICAL"
+    MR = "MR"
+    CT = "CT"
+    RIG = "RIG"
+
+
 @strawberry.enum(
     description="A kind of fact pinned to a coordinate anchor: what `CoordinateAnchorFilter.spokes` asks for"
 )

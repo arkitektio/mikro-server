@@ -5,15 +5,31 @@ from strawberry.experimental import pydantic
 
 from ctkit import models
 from ctkit.models import AcquisitionKind
-from devicekit.inputs import DeviceStateInput
+from devicekit.inputs import (
+    ComponentStateInput,
+    DeviceGraphInput,
+    DeviceStateInput,
+)
 from kanne_server import scalars as kanne_scalars
 
 
 @pydantic.input(
-    models.CtStateModel,
+    models.CtStateInputModel,
     description="The recorded CT scanner state: the hardware truth at the moment of acquisition. The common facts are first-class and quantity-typed, named after the DICOM CT Image module; everything else (detector, filter, collimation) is per-device named settings. Voxel spacing is a transformation edge: it does not belong here",
 )
 class CtStateInput:
+    instrument: str | None = strawberry.field(
+        default=None,
+        description="The instrument -- the scanner and its parts -- by its ref (`sha256:<hex>`, from `ensureDeviceInstrument`)",
+    )
+    instrument_graph: DeviceGraphInput | None = strawberry.field(
+        default=None,
+        description="The instrument inline: stored once by its content, as `ensureDeviceInstrument` would",
+    )
+    components: list[ComponentStateInput] = strawberry.field(
+        default_factory=list,
+        description="How the instrument's components were set: which were in use, and their settings",
+    )
     tube_voltage: kanne_scalars.ElectricPotential | None = strawberry.field(
         default=None, description="The peak tube voltage (DICOM `KVP`), e.g. '120 kV'"
     )

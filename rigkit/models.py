@@ -9,9 +9,13 @@ from __future__ import annotations
 from enum import Enum
 
 import strawberry
-from pydantic import BaseModel, Field, model_validator
+from pydantic import Field, model_validator
 
-from devicekit.models import DeviceStateModel
+from devicekit.models import (
+    DeviceStateModel,
+    InstrumentStateInputMixin,
+    InstrumentStateModel,
+)
 from kanne_server import quantities
 
 
@@ -26,7 +30,7 @@ class ClampMode(str, Enum):
     ZERO_CURRENT = "ZERO_CURRENT"
 
 
-class RigStateModel(BaseModel):
+class RigStateModel(InstrumentStateModel):
     """The recorded rig state pinned to a coordinate anchor."""
 
     mode: ClampMode | None = None
@@ -55,3 +59,7 @@ class RigStateModel(BaseModel):
                 "`mode: ZERO_CURRENT` (I=0) holds nothing, so it takes neither `holdingCurrent` nor `holdingPotential`."
             )
         return self
+
+
+class RigStateInputModel(InstrumentStateInputMixin, RigStateModel):
+    """A state as sent: its instrument by ref, or inline to be stored by its content."""

@@ -115,6 +115,13 @@ class TableDatasetOrder:
     id: auto
 
 
+@strawberry_django.order_type(models.Setup)
+class SetupOrder:
+    created_at: auto
+    name: auto
+    id: auto
+
+
 @strawberry_django.order_type(models.Instrument)
 class InstrumentOrder:
     created_at: auto

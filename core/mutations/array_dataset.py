@@ -30,12 +30,12 @@ from core.logic import scene as scene_logic
 from core.mutations._generic import assert_can_delete, make_delete, self_owner
 from core.scoping import get_for_org
 from ctkit.inputs import CtStateInput
-from ctkit.models import CtStateModel
+from ctkit.models import CtStateInputModel, CtStateModel
 from mrkit.inputs import MrStateInput
-from mrkit.models import MrStateModel
+from mrkit.models import MrStateInputModel, MrStateModel
 from optikit.inputs import OptikitStateInput, OptikitStateInputModel
 from rigkit.inputs import RigStateInput
-from rigkit.models import RigStateModel
+from rigkit.models import RigStateInputModel, RigStateModel
 
 logger = logging.getLogger(__name__)
 
@@ -365,9 +365,9 @@ class AcquisitionWindowInput:
 class CoordinateAnchorInputModel(BaseModel):
     axis_anchors: list[AxisAnchorInputModel]
     microscope: OptikitStateInputModel | None = None
-    rig: RigStateModel | None = None
-    mr: MrStateModel | None = None
-    ct: CtStateModel | None = None
+    rig: RigStateInputModel | None = None
+    mr: MrStateInputModel | None = None
+    ct: CtStateInputModel | None = None
     ome_metadata: OmeMetadataInputModel | None = None
     acquisition_metadata: AcquisitionMetadataInputModel | None = None
     value_histogram: ValueHistogramInputModel | None = None
@@ -1081,8 +1081,11 @@ def _write_anchor_spokes(
         )
 
     if input.rig:
+        rig = instrument_logic.resolve_device_state(
+            anchor.organization, enums.InstrumentModality.RIG, input.rig, RigStateModel
+        )
         models.RigState.objects.update_or_create(
-            anchor=anchor, defaults={"state": input.rig.model_dump()}
+            anchor=anchor, defaults={"state": rig.model_dump()}
         )
 
     if input.mr:
@@ -1094,13 +1097,19 @@ def _write_anchor_spokes(
                 raise ValueError(
                     f"An MR {role.replace('_', ' ')} names an axis of its dataset, but {encoding.axis!r} is not among {axis_names}."
                 )
+        mr = instrument_logic.resolve_device_state(
+            anchor.organization, enums.InstrumentModality.MR, input.mr, MrStateModel
+        )
         models.MrState.objects.update_or_create(
-            anchor=anchor, defaults={"state": input.mr.model_dump()}
+            anchor=anchor, defaults={"state": mr.model_dump()}
         )
 
     if input.ct:
+        ct = instrument_logic.resolve_device_state(
+            anchor.organization, enums.InstrumentModality.CT, input.ct, CtStateModel
+        )
         models.CtState.objects.update_or_create(
-            anchor=anchor, defaults={"state": input.ct.model_dump()}
+            anchor=anchor, defaults={"state": ct.model_dump()}
         )
 
     if input.acquisition_metadata:

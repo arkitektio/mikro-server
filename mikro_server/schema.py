@@ -627,9 +627,13 @@ class Query:
     )
     fixture: types.Fixture = field(description="Get a single fixture by ID")
     instruments: list[types.Instrument] = field(
-        description="List instruments (microscope optics, each stored once by its content)"
+        description="List instruments (microscope optics, MR and CT scanners, ephys rigs; each stored once by its content)"
     )
     instrument: types.Instrument = field(description="Get a single instrument by ID")
+    setups: list[types.Setup] = field(
+        description="List setups (instruments grouped as revisions of one physical setup)"
+    )
+    setup: types.Setup = field(description="Get a single setup by ID")
 
     sparse_datasets: list[types.SparseDataset] = field(
         description="List sparse datasets (matrices over two enumerated axes, stored as anndata-spelled zarr groups)"
@@ -1558,6 +1562,31 @@ class Mutation:
     ensure_instrument = mutation(
         resolver=mutations.ensure_instrument,
         description="Store an instrument -- a microscope's optics, alternatives included -- by its content: the existing one when the same optics were stored before. Name it from an optikit state by its `ref`",
+    )
+    ensure_device_instrument = mutation(
+        resolver=mutations.ensure_device_instrument,
+        description="Store an MR, CT or rig instrument -- its components, wiring and groups -- by its content: the existing one when the same hardware was stored before. Name it from an mr, ct or rig state by its `ref`",
+    )
+    create_setup = mutation(
+        resolver=mutations.create_setup,
+        description="Make a setup -- a physical setup whose instruments are revisions of each other, e.g. 'Prisma, room 0.12' -- and group instruments in it",
+    )
+    update_setup = mutation(
+        resolver=mutations.update_setup,
+        description="Rename or describe a setup",
+    )
+    set_instrument_setup = mutation(
+        resolver=mutations.set_instrument_setup,
+        description="Put an instrument in a setup as a revision, move it to another, or take it out. Its ref stays",
+    )
+    merge_setups = mutation(
+        resolver=mutations.merge_setups,
+        description="Merge setups: every revision moves into one, the emptied setups are deleted",
+    )
+    delete_setup = mutation(
+        scope=DELETE_OWN,
+        resolver=mutations.delete_setup,
+        description="Delete a setup. Its instruments stay, ungrouped",
     )
     update_instrument = mutation(
         resolver=mutations.update_instrument,

@@ -510,6 +510,13 @@ class RigState(models.Model):
     )
     state = models.JSONField(default=dict)
 
+    class Meta:
+        indexes = [
+            models.Index(
+                KeyTransform("instrument", "state"), name="rig_state_instrument"
+            )
+        ]
+
 
 class MrState(models.Model):
     """1:1 Spoke (Hardware Truth): the MRI scanner -- see :mod:`mrkit`."""
@@ -519,6 +526,13 @@ class MrState(models.Model):
     )
     state = models.JSONField(default=dict)
 
+    class Meta:
+        indexes = [
+            models.Index(
+                KeyTransform("instrument", "state"), name="mr_state_instrument"
+            )
+        ]
+
 
 class CtState(models.Model):
     """1:1 Spoke (Hardware Truth): the CT scanner -- see :mod:`ctkit`."""
@@ -527,6 +541,13 @@ class CtState(models.Model):
         CoordinateAnchor, related_name="ct", on_delete=models.CASCADE
     )
     state = models.JSONField(default=dict)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                KeyTransform("instrument", "state"), name="ct_state_instrument"
+            )
+        ]
 
 
 class AcquisitionMetadata(models.Model):
@@ -726,11 +747,44 @@ class PositionLabel(models.Model):
     )
 
 
-class Instrument(models.Model):
-    """A microscope's optics, stored once by content (see :mod:`lightpath`).
+class Setup(models.Model):
+    """Instruments that are revisions of one physical setup: an upgraded scanner, a swapped objective.
 
-    The optics are immutable: changed optics are a new instrument. ``name`` is a label,
-    not content. An optikit state names one by ``ref`` and says how it was set.
+    A label over content: grouping changes no instrument's ref. An instrument is in at most
+    one setup, put there by hand; its instruments may differ in modality (a 2-photon with a
+    patch rig).
+    """
+
+    organization = models.ForeignKey(
+        Organization,
+        on_delete=models.CASCADE,
+        help_text="The organization this setup belongs to",
+    )
+    name = models.CharField(
+        max_length=1000,
+        help_text="What the facility calls it, e.g. 'Prisma, room 0.12'",
+    )
+    description = models.TextField(
+        null=True, blank=True, help_text="Free text about the setup"
+    )
+    creator = models.ForeignKey(
+        get_user_model(),
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        help_text="The user that made this setup",
+    )
+    created_at = models.DateTimeField(
+        auto_now_add=True, help_text="When this setup was made"
+    )
+
+
+class Instrument(models.Model):
+    """An instrument, stored once by content.
+
+    OPTICAL is a light path (:mod:`lightpath`); MR, CT and RIG are component graphs
+    (:mod:`devicekit`). Content is immutable: changed hardware is a new instrument. ``name``
+    is a label, not content. A state of its modality names it by ``ref``.
     """
 
     organization = models.ForeignKey(
@@ -742,12 +796,28 @@ class Instrument(models.Model):
         max_length=71,
         help_text="`sha256:` and the hex digest of the instrument's canonical JSON",
     )
-    graph = models.JSONField(help_text="The instrument's elements, edges and groups")
+    modality = models.CharField(
+        max_length=20,
+        choices=enums.InstrumentModalityChoices.choices,
+        default=enums.InstrumentModalityChoices.OPTICAL,
+        help_text="OPTICAL (a light path), MR, CT or RIG (a component graph)",
+    )
+    graph = models.JSONField(
+        help_text="Its light path, or for MR, CT and RIG its components, connections and groups"
+    )
     name = models.CharField(
         max_length=1000,
         null=True,
         blank=True,
         help_text="What the facility calls it, e.g. 'LSM 980, room 2.14'. Not hashed",
+    )
+    setup = models.ForeignKey(
+        Setup,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="instruments",
+        help_text="The setup this instrument is a revision of. Not hashed",
     )
     creator = models.ForeignKey(
         get_user_model(),

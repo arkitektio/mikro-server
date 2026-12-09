@@ -14,7 +14,11 @@ from enum import Enum
 import strawberry
 from pydantic import BaseModel, Field, model_validator
 
-from devicekit.models import DeviceStateModel
+from devicekit.models import (
+    DeviceStateModel,
+    InstrumentStateInputMixin,
+    InstrumentStateModel,
+)
 from kanne_server import quantities
 from kanne_server import scalars as kanne_scalars
 
@@ -81,7 +85,7 @@ class DiffusionModel(BaseModel):
         return self
 
 
-class MrStateModel(BaseModel):
+class MrStateModel(InstrumentStateModel):
     """The recorded scanner state pinned to a coordinate anchor."""
 
     field_strength: quantities.MagneticFluxDensity | None = None
@@ -100,3 +104,7 @@ class MrStateModel(BaseModel):
     multiband_factor: int | None = None
     diffusion: DiffusionModel | None = None
     devices: list[DeviceStateModel] = Field(default_factory=list)
+
+
+class MrStateInputModel(InstrumentStateInputMixin, MrStateModel):
+    """A state as sent: its instrument by ref, or inline to be stored by its content."""

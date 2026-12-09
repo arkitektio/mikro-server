@@ -57,7 +57,16 @@ from .folder import (
     revert_folder,
     update_folder,
 )
-from .instrument import ensure_instrument, update_instrument
+from .instrument import (
+    create_setup,
+    delete_setup,
+    ensure_device_instrument,
+    ensure_instrument,
+    merge_setups,
+    set_instrument_setup,
+    update_instrument,
+    update_setup,
+)
 from .layer import (
     create_intensity_layer,
     create_label_layer,

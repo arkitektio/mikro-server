@@ -2,13 +2,17 @@
 
 import kante
 import strawberry
+from django.db import transaction
 from kante.types import Info
 from pydantic import BaseModel
 
-from core import models, types
+from core import enums, models, types
 from core.creation import CreationContext
 from core.logic import instrument as instrument_logic
+from core.mutations._generic import make_delete
 from core.scoping import get_for_org
+from devicekit.inputs import ComponentGroupInput, ComponentInput, ConnectionInput
+from devicekit.models import DeviceGraphModel
 from lightpath.inputs.types import InstrumentInput
 
 
@@ -17,6 +21,44 @@ def ensure_instrument(info: Info, input: InstrumentInput) -> types.Instrument:
     ctx = CreationContext.from_info(info)
     return instrument_logic.ensure_instrument(
         ctx.organization, input.to_pydantic().to_graph(), ctx.user
+    )
+
+
+class DeviceInstrumentInputModel(DeviceGraphModel):
+    modality: enums.InstrumentModality
+
+
+@kante.pydantic_input(
+    DeviceInstrumentInputModel,
+    description="An MR, CT or rig instrument: its components, their wiring and its groups. Stored once by its content; an mr, ct or rig state names it and says how it was set",
+)
+class DeviceInstrumentInput:
+    """An MR, CT or rig instrument."""
+
+    modality: enums.InstrumentModality = strawberry.field(
+        description="MR, CT or RIG. OPTICAL instruments are light paths: `ensureInstrument`"
+    )
+    components: list[ComponentInput] = strawberry.field(
+        description="Every component, alternatives included. Keep to the hardware's identity -- per-series facts (software version, the coil used) belong in the state, or every series makes a new instrument"
+    )
+    connections: list[ConnectionInput] = strawberry.field(
+        default_factory=list, description="The wires between them"
+    )
+    groups: list[ComponentGroupInput] = strawberry.field(
+        default_factory=list,
+        description="Groups of which at most one component is engaged",
+    )
+
+
+def ensure_device_instrument(
+    info: Info, input: DeviceInstrumentInput
+) -> types.Instrument:
+    """The stored MR, CT or rig instrument with this content."""
+    ctx = CreationContext.from_info(info)
+    model = input.to_pydantic()
+    graph = DeviceGraphModel(**model.model_dump(exclude={"modality"}))
+    return instrument_logic.ensure_device_instrument(
+        ctx.organization, model.modality, graph, ctx.user
     )
 
 
@@ -45,3 +87,161 @@ def update_instrument(info: Info, input: UpdateInstrumentInput) -> types.Instrum
     instrument.name = model.name or None
     instrument.save(update_fields=["name"])
     return instrument
+
+
+class CreateSetupInputModel(BaseModel):
+    name: str
+    description: str | None = None
+    instruments: list[str] = []
+
+
+@kante.pydantic_input(
+    CreateSetupInputModel,
+    description="Input for a setup: a name, and the instruments that are its revisions",
+)
+class CreateSetupInput:
+    """Input for a setup."""
+
+    name: str = strawberry.field(description="What the facility calls it")
+    description: str | None = strawberry.field(
+        default=None, description="Free text about it"
+    )
+    instruments: list[strawberry.ID] = strawberry.field(
+        default_factory=list,
+        description="Instruments to group in it; one already in another setup moves",
+    )
+
+
+def _group(info: Info, setup: models.Setup, instrument_ids: list[str]) -> None:
+    for instrument_id in instrument_ids:
+        instrument = get_for_org(models.Instrument, info, id=instrument_id)
+        instrument.setup = setup
+        instrument.save(update_fields=["setup"])
+
+
+def create_setup(info: Info, input: CreateSetupInput) -> types.Setup:
+    """Make a setup, with its first revisions."""
+    ctx = CreationContext.from_info(info)
+    model = input.to_pydantic()
+    setup = models.Setup.objects.create(
+        organization=ctx.organization,
+        name=model.name,
+        description=model.description,
+        creator=ctx.user,
+    )
+    _group(info, setup, model.instruments)
+    return setup
+
+
+class UpdateSetupInputModel(BaseModel):
+    id: str
+    name: str | None = None
+    description: str | None = None
+
+
+@kante.pydantic_input(
+    UpdateSetupInputModel,
+    description="Input for renaming or describing a setup. Unset fields stay",
+)
+class UpdateSetupInput:
+    """Input for renaming or describing a setup."""
+
+    id: strawberry.ID = strawberry.field(description="The setup")
+    name: str | None = strawberry.field(default=None, description="Its new name")
+    description: str | None = strawberry.field(
+        default=None, description="Its new description"
+    )
+
+
+def update_setup(info: Info, input: UpdateSetupInput) -> types.Setup:
+    """Rename or describe a setup. Anyone in its organization may."""
+    model = input.to_pydantic()
+    setup = get_for_org(models.Setup, info, id=model.id)
+    if model.name:
+        setup.name = model.name
+    if model.description is not None:
+        setup.description = model.description or None  # "" clears it
+    setup.save(update_fields=["name", "description"])
+    return setup
+
+
+class SetInstrumentSetupInputModel(BaseModel):
+    instrument: str
+    setup: str | None = None
+
+
+@kante.pydantic_input(
+    SetInstrumentSetupInputModel,
+    description="Input for putting an instrument in a setup, moving it, or taking it out",
+)
+class SetInstrumentSetupInput:
+    """Input for grouping one instrument."""
+
+    instrument: strawberry.ID = strawberry.field(description="The instrument")
+    setup: strawberry.ID | None = strawberry.field(
+        default=None, description="The setup it is a revision of; null takes it out"
+    )
+
+
+def set_instrument_setup(
+    info: Info, input: SetInstrumentSetupInput
+) -> types.Instrument:
+    """Put an instrument in a setup, move it, or take it out. Its ref stays."""
+    model = input.to_pydantic()
+    instrument = get_for_org(models.Instrument, info, id=model.instrument)
+    instrument.setup = (
+        get_for_org(models.Setup, info, id=model.setup) if model.setup else None
+    )
+    instrument.save(update_fields=["setup"])
+    return instrument
+
+
+class MergeSetupsInputModel(BaseModel):
+    into: str
+    setups: list[str]
+
+
+@kante.pydantic_input(
+    MergeSetupsInputModel,
+    description="Input for merging setups: their revisions move into one, the others go",
+)
+class MergeSetupsInput:
+    """Input for merging setups."""
+
+    into: strawberry.ID = strawberry.field(description="The setup that stays")
+    setups: list[strawberry.ID] = strawberry.field(
+        description="The setups whose revisions move into it; they are deleted"
+    )
+
+
+def merge_setups(info: Info, input: MergeSetupsInput) -> types.Setup:
+    """Move every revision into one setup and delete the emptied ones."""
+    model = input.to_pydantic()
+    into = get_for_org(models.Setup, info, id=model.into)
+    others = [
+        get_for_org(models.Setup, info, id=setup_id)
+        for setup_id in model.setups
+        if setup_id != model.into
+    ]
+    with transaction.atomic():
+        for setup in others:
+            setup.instruments.update(setup=into)
+            setup.delete()
+    return into
+
+
+class DeleteSetupInputModel(BaseModel):
+    id: str
+
+
+@kante.pydantic_input(
+    DeleteSetupInputModel,
+    description="Input for deleting a setup. Its instruments stay, ungrouped",
+)
+class DeleteSetupInput:
+    """Input for deleting a setup."""
+
+    id: strawberry.ID = strawberry.field(description="The setup to delete")
+
+
+delete_setup = make_delete(models.Setup, DeleteSetupInput)

@@ -3,7 +3,11 @@
 import strawberry
 from strawberry.experimental import pydantic
 
-from devicekit.inputs import DeviceStateInput
+from devicekit.inputs import (
+    ComponentStateInput,
+    DeviceGraphInput,
+    DeviceStateInput,
+)
 from kanne_server import scalars as kanne_scalars
 from mrkit import models
 from mrkit.models import AcquisitionKind, ScanningSequence
@@ -40,10 +44,22 @@ class DiffusionInput:
 
 
 @pydantic.input(
-    models.MrStateModel,
+    models.MrStateInputModel,
     description="The recorded MRI scanner state: the hardware truth at the moment of acquisition. The common facts are first-class and quantity-typed, named after the BIDS sidecar; everything else (scanner, coils, gradients) is per-device named settings. Geometry is a transformation edge and slice timing an acquisition window: neither belongs here",
 )
 class MrStateInput:
+    instrument: str | None = strawberry.field(
+        default=None,
+        description="The instrument -- the scanner and its parts -- by its ref (`sha256:<hex>`, from `ensureDeviceInstrument`)",
+    )
+    instrument_graph: DeviceGraphInput | None = strawberry.field(
+        default=None,
+        description="The instrument inline: stored once by its content, as `ensureDeviceInstrument` would",
+    )
+    components: list[ComponentStateInput] = strawberry.field(
+        default_factory=list,
+        description="How the instrument's components were set: which were in use, and their settings",
+    )
     field_strength: kanne_scalars.MagneticFluxDensity | None = strawberry.field(
         default=None, description="The static field B0, e.g. '3 T'"
     )
