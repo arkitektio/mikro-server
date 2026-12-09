@@ -292,7 +292,7 @@ class Query:
         description="List the kinds of things (Animal, Cell, MAP2)"
     )
     entity_kind: entity_types.EntityKind = field(description="Get a kind by ID")
-    kind_tags: list[entity_tags.KindTag] = strawberry.field(
+    kind_tags: list[entity_tags.KindTag] = field(
         resolver=entity_tags.kind_tags,
         description="The words kinds are filed under (`antibody`), most used first: what a protocol role can admit besides kinds",
     )
