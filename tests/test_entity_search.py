@@ -364,3 +364,52 @@ async def test_what_carries_a_dye_through_any_chain_of_bears(
         {"name": "Kit 1"}
     ]
     assert "Conj 9" in await _carrying(ctx, at.af488)
+
+
+async def _measured(ctx: HttpContext, filters: dict) -> tuple[list[str], list[int]]:
+    """The names found, and each statement's placeholder count: one fresh request, warmed first."""
+    from tests.test_placement_queries import QueryCounter, _fresh_request
+
+    variables = {"filters": filters}
+    await schema.execute(
+        FIND, context_value=_fresh_request(ctx), variable_values=variables
+    )
+    with QueryCounter() as counter:
+        result = await schema.execute(
+            FIND, context_value=_fresh_request(ctx), variable_values=variables
+        )
+    assert not result.errors, result.errors
+    assert result.data is not None
+    names = sorted(r["name"] for r in result.data["measuredArrayDatasets"])
+    return names, [q.count("%s") for q in counter.queries]
+
+
+async def test_the_sentence_costs_the_same_statements_whatever_it_finds(
+    authenticated_context: HttpContext,
+) -> None:
+    """No hop hands Postgres a list: 2 matches or 6, the same statements with the same parameters."""
+    ctx = authenticated_context
+    at = await seeded(ctx)
+    asked = [
+        sentence(at, {"kinds": [at.secondary_488]}),
+        sentence(at, {"carries": at.af488}),
+    ]
+    before = [await _measured(ctx, filters) for filters in asked]
+    assert [names for names, _ in before] == [["V1 cell", "V7 with its mouse"]] * 2
+
+    freezer = (
+        await run(
+            ctx, STORAGE, {"input": {"name": "Freezer B3", "parent": at.basement}}
+        )
+    )["createStorage"]["id"]
+    for n in range(4):
+        made = await _entity(ctx, at.slice_kind, f"Extra {n}")
+        await stain(ctx, at, made, at.lot_488, "2026-10-01T09:00:00Z")
+        await put(ctx, made, freezer)
+        await image(
+            ctx, f"V extra {n}", await _entity(ctx, at.cell_kind, f"Cell {n}", made)
+        )
+
+    after = [await _measured(ctx, filters) for filters in asked]
+    assert [len(names) for names, _ in after] == [6, 6]
+    assert [shape for _, shape in after] == [shape for _, shape in before]
