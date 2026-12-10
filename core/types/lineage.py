@@ -2,11 +2,18 @@
 
 import datetime
 from enum import Enum
+from typing import TYPE_CHECKING, Annotated, cast
 
 import kante
 import strawberry
+from asgiref.sync import sync_to_async
+from kante.types import Info
 
 from core import enums
+
+if TYPE_CHECKING:
+    from core.types.array_dataset import ArrayDataset, ArrayLens
+    from core.types.coords import LensPlacement
 
 
 @strawberry.enum(
@@ -424,3 +431,50 @@ class MeasuredNode:
             root=strawberry.ID("{}:{}".format(*measured.root)),
             source=ref(measured.source),
         )
+
+
+@kante.type(
+    description="A source dataset and a dataset made from it along `derivedPairs`' steps: one training pair"
+)
+class DerivedPair:
+    source: Annotated["ArrayDataset", strawberry.lazy("core.types.array_dataset")] = (
+        strawberry.field(description="The dataset `sources` admitted")
+    )
+    derived: Annotated["ArrayDataset", strawberry.lazy("core.types.array_dataset")] = (
+        strawberry.field(description="What the last step admitted, made from `source`")
+    )
+    source_lens: (
+        Annotated["ArrayLens", strawberry.lazy("core.types.array_dataset")] | None
+    ) = strawberry.field(
+        description="The lens of `source` the first step was computed from -- a channel, a crop, or the whole dataset. Null when that hop was no derivation edge"
+    )
+
+    @strawberry.field(
+        description="Where `derived`'s voxels land on `sourceLens` (the whole source when null), composed. Computed per pair: ask only when needed"
+    )
+    async def placement(
+        self, info: Info
+    ) -> Annotated["LensPlacement", strawberry.lazy("core.types.coords")] | None:
+        from core import models
+        from core.logic import space_graph
+        from core.types.coords import LensPlacement
+
+        # The fields hold the rows the resolver found; strawberry resolves them as types.
+        source = cast("models.ArrayDataset", self.source)
+        derived = cast("models.ArrayDataset", self.derived)
+        source_lens = cast("models.ArrayLens | None", self.source_lens)
+
+        def place() -> "LensPlacement | None":
+            target = (
+                source_lens
+                or models.ArrayLens.objects.filter(dataset=source, slices=[])
+                .order_by("pk")
+                .first()
+            )
+            if target is None or derived.coordinate_system is None:
+                return None
+            return LensPlacement.of(
+                space_graph.placement_onto(info, derived.coordinate_system, target)
+            )
+
+        return await sync_to_async(place)()

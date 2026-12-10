@@ -2019,3 +2019,78 @@ def roots(
     }
     _hydrate_nodes(nodes, organization)
     return [nodes[(kind, pk)] for kind, pk, _ in rows if (kind, pk) in nodes]
+
+
+#: Sources one pairs walk may start from, and rows it may visit; past either it refuses.
+MAX_PAIR_SOURCES = 10000
+MAX_PAIR_ROWS = 200000
+
+
+class PairsTooLarge(ValueError):
+    """A pairs walk past its bounds: an error, since a cut-short training set is a wrong one."""
+
+
+@cache
+def _pairs_sql(steps: int) -> str:
+    """The walk from many dataset roots down ``steps`` direct hops, each into the datasets its step admits.
+
+    Every row carries its root and the edge of its first hop (the lens the way left the root
+    by). Unlike :func:`_path_sql` a hop is never cut at a fan-out: a step admits by id
+    (``step<i>_pks``) after the hop, so what the walk sees is what it returns.
+    """
+    admit = " ".join(
+        f"WHEN {index} THEN {_as('s.kind', 'dataset', 's.pk')} = ANY(%(step{index}_pks)s::bigint[])"
+        for index in range(steps)
+    )
+    return (
+        "WITH RECURSIVE walk(root_pk, kind, pk, step, first_via) AS ("
+        " SELECT r.pk, 'dataset'::text, r.pk, 0, NULL::bigint FROM unnest(%(roots)s::text[]) AS r(pk)"
+        " UNION"
+        " SELECT n.root_pk, s.kind, s.pk, n.step + 1, COALESCE(n.first_via, CASE WHEN s.via = "
+        f"'{VIA_TRANSFORMATION}' THEN s.via_id END)"
+        " FROM walk n"
+        f" CROSS JOIN LATERAL ({_step('n', down=True)}) s"
+        f" WHERE n.step < {steps} AND s.kind = 'dataset' AND CASE n.step {admit} ELSE false END"
+        f") SELECT root_pk, pk, first_via FROM walk WHERE step = {steps} LIMIT %(rows)s"
+    )
+
+
+def derived_pairs(
+    sources: list[int],
+    steps: list[list[int]],
+    *,
+    organization: Organization,
+) -> list[tuple[int, int, int | None]]:
+    """``(source, derived, first edge)`` for every way from a source down one direct hop per step.
+
+    ``steps[i]`` are the dataset ids step ``i`` admits. The first edge is the derivation the
+    way left the source by (None when it was no edge). One statement; refuses rather than
+    truncates (:class:`PairsTooLarge`).
+    """
+    _assert_direct_scoping()
+    if not sources or not steps:
+        return []
+    if len(sources) > MAX_PAIR_SOURCES:
+        raise PairsTooLarge(
+            f"{len(sources)} sources; at most {MAX_PAIR_SOURCES}: narrow `sources`"
+        )
+    if len(steps) > MAX_STEPS:
+        raise PairsTooLarge(f"{len(steps)} steps; at most {MAX_STEPS}")
+    params: dict[str, str | int | list[str] | list[int]] = {
+        "roots": [str(pk) for pk in sources],
+        "rows": MAX_PAIR_ROWS + 1,
+        "org": organization.pk,
+    }
+    for index, admitted in enumerate(steps):
+        params[f"step{index}_pks"] = admitted
+    with connection.cursor() as cursor:
+        cursor.execute(_pairs_sql(len(steps)), params)
+        rows = cursor.fetchall()
+    if len(rows) > MAX_PAIR_ROWS:
+        raise PairsTooLarge(
+            f"more than {MAX_PAIR_ROWS} ways; narrow `sources` or the steps"
+        )
+    return sorted(
+        {(int(root), int(pk), via) for root, pk, via in rows},
+        key=lambda row: (row[0], row[1], row[2] is None, row[2] or 0),
+    )

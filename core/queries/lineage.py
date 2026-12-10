@@ -7,26 +7,32 @@ __all__ = [
     "root_nodes",
     "created_with_apps",
     "lineage_step_options",
+    "derived_pairs",
 ]
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import strawberry
+import strawberry_django
 from kante.types import Info
 from strawberry_django.pagination import OffsetPaginationInput
 
 from core import enums, models
+from core.filters import ArrayDatasetFilter
 from core.logic import lineage as lineage_logic
 from core.logic import measured as measured_logic
 from core.logic.organization import organization_row
-from core.scoping import get_for_org
+from core.scoping import for_org, get_for_org
 
 if TYPE_CHECKING:
     from django.db.models import QuerySet
 
+    from core.types.array_dataset import ArrayDataset, ArrayLens
+
 from core.types.lineage import (
     CreatingAction,
     CreatingApp,
+    DerivedPair,
     DescendantNode,
     Descendants,
     Lineage,
@@ -355,3 +361,96 @@ def lineage_step_options(info: Info) -> LineageStepOptions:
             for action, name, count in actions
         ],
     )
+
+
+def derived_pairs(
+    info: Info,
+    sources: ArrayDatasetFilter,
+    steps: list[ArrayDatasetFilter],
+    pick: enums.DerivedPick = enums.DerivedPick.ALL,
+) -> list[DerivedPair]:
+    """Pairs of a source and what was made from it, one direct hop per step; see :func:`core.logic.lineage.derived_pairs`."""
+
+    def admitted(given: ArrayDatasetFilter) -> list[int]:
+        rows = strawberry_django.filters.apply(
+            given, for_org(models.ArrayDataset, info), info
+        )
+        return list(rows.values_list("pk", flat=True).distinct())
+
+    if not steps:
+        raise ValueError("`derivedPairs` needs at least one step")
+    walked = lineage_logic.derived_pairs(
+        admitted(sources),
+        [admitted(step) for step in steps],
+        organization=organization_row(info.context.request.organization),
+    )
+    # One pair per (source, derived), with every first edge a way down took.
+    first: dict[tuple[int, int], set[int]] = {}
+    for source, derived, via in walked:
+        first.setdefault((source, derived), set()).update(
+            [via] if via is not None else []
+        )
+
+    datasets = models.ArrayDataset.objects.in_bulk(
+        {pk for pair in first for pk in pair}
+    )
+    by_source: dict[int, list[int]] = {}
+    for source, derived in first:
+        by_source.setdefault(source, []).append(derived)
+    if pick == enums.DerivedPick.ONLY:
+        several = sorted(pk for pk, found in by_source.items() if len(found) > 1)
+        if several:
+            raise ValueError(
+                f"`pick: ONLY`, but sources {several} have several matches: narrow the last step"
+            )
+    elif pick != enums.DerivedPick.ALL:
+        for source, found in by_source.items():
+            found.sort(key=lambda pk: (datasets[pk].created_at, pk))
+            by_source[source] = [
+                found[-1] if pick == enums.DerivedPick.LATEST else found[0]
+            ]
+
+    kept = [(s, d) for s, found in sorted(by_source.items()) for d in sorted(found)]
+    lenses = _source_lenses({pair: first[pair] for pair in kept})
+    return [
+        # The rows themselves: strawberry resolves each field's type off them.
+        DerivedPair(
+            source=cast("ArrayDataset", datasets[source]),
+            derived=cast("ArrayDataset", datasets[derived]),
+            source_lens=cast("ArrayLens | None", lenses.get((source, derived))),
+        )
+        for source, derived in kept
+    ]
+
+
+def _source_lenses(
+    edges: dict[tuple[int, int], set[int]],
+) -> dict[tuple[int, int], models.ArrayLens]:
+    """The lens of each source a pair's first edges land in, a cut one (a channel, a crop) over the whole.
+
+    The whole lens loses because an edge naming shapes (`labelledBy`) may land in the grid too.
+    """
+    outputs = dict(
+        models.Transformation.objects.filter(
+            pk__in={via for vias in edges.values() for via in vias}
+        ).values_list("pk", "output_id")
+    )
+    lenses = models.ArrayLens.objects.filter(
+        coordinate_system_id__in=set(outputs.values()),
+        dataset_id__in={source for source, _ in edges},
+    ).order_by("pk")
+    by_space: dict[tuple[int, int], models.ArrayLens] = {}
+    for lens in lenses:
+        by_space.setdefault((lens.dataset_id, lens.coordinate_system_id), lens)
+    found = {}
+    for (source, derived), vias in edges.items():
+        landed = [
+            lens
+            for via in sorted(vias)
+            if (lens := by_space.get((source, outputs.get(via, -1)))) is not None
+        ]
+        if landed:
+            found[(source, derived)] = min(
+                landed, key=lambda lens: (not lens.slices, lens.pk)
+            )
+    return found

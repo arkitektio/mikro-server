@@ -1245,6 +1245,7 @@ class Lens(PolymorphicModel, Described, MadeWith):  # pyright: ignore[reportInco
         related_name="lenses",
         help_text="The coordinate system this lens' selection is expressed in: a sliced array lens' own crop space, with a stored edge carrying the shift; otherwise the container's own system",
     )
+    coordinate_system_id: int
 
     stored_spec = models.JSONField(
         default=list,

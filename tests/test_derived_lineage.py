@@ -371,3 +371,68 @@ async def test_a_step_offers_the_apps_and_actions_of_the_organization(
         {"hash": "sha-b", "name": "b", "count": 4},
         {"hash": "sha-a", "name": "a", "count": 3},
     ]
+
+
+PAIRS = """
+query P($sources: ArrayDatasetFilter!, $steps: [ArrayDatasetFilter!]!, $pick: DerivedPick!) {
+  derivedPairs(sources: $sources, steps: $steps, pick: $pick) {
+    source { id }
+    derived { id }
+    sourceLens { id }
+  }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_derived_pairs_take_one_direct_hop_per_step(
+    authenticated_context: HttpContext,
+) -> None:
+    """Two steps are exactly two hops (A1's children, not B4 or A1); `pick` keeps one per source
+    or refuses; the source lens is the crop a pair was computed from."""
+    ctx = authenticated_context
+    ids = await _graph(ctx)
+    acquired = await sync_to_async(models.ArrayDataset.objects.get)(pk=ids["acquired"])
+    crop = await seed.create_lens(
+        ctx, acquired, [{"axis": "y", "start": 0, "stop": 32}]
+    )
+    ids["M"] = await _derived(ctx, "M", lens=crop)
+
+    async def pairs(
+        steps: list[dict], pick: str = "ALL"
+    ) -> list[tuple[str, str, str | None]]:
+        result = await schema.execute(
+            PAIRS,
+            context_value=ctx,
+            variable_values={
+                "sources": {"ids": [ids["acquired"]]},
+                "steps": steps,
+                "pick": pick,
+            },
+        )
+        assert not result.errors, result.errors
+        assert result.data is not None
+        return [
+            (p["source"]["id"], p["derived"]["id"], (p["sourceLens"] or {}).get("id"))
+            for p in result.data["derivedPairs"]
+        ]
+
+    two = await pairs([{}, {}])
+    assert {derived for _, derived, _ in two} == {ids["A2"], ids["B2"], ids["H"]}
+    assert all(lens is not None for *_, lens in two)
+    assert await pairs([{}, {}], "LATEST") == [t for t in two if t[1] == ids["H"]]
+    assert await pairs([{"ids": [ids["M"]]}]) == [
+        (ids["acquired"], ids["M"], str(crop.pk))
+    ]
+
+    result = await schema.execute(
+        PAIRS,
+        context_value=ctx,
+        variable_values={
+            "sources": {"ids": [ids["acquired"]]},
+            "steps": [{}, {}],
+            "pick": "ONLY",
+        },
+    )
+    assert result.errors and ids["acquired"] in result.errors[0].message

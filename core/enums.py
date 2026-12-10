@@ -1597,3 +1597,24 @@ class AnchorSpoke(str, Enum):
     DEFAULT_DISPLAY = "DEFAULT_DISPLAY"
     PHASOR_HISTOGRAM = "PHASOR_HISTOGRAM"
     PHASOR_CALIBRATION = "PHASOR_CALIBRATION"
+
+
+@strawberry.enum(
+    description="Which pairs `derivedPairs` keeps when one source has several matches"
+)
+class DerivedPick(str, Enum):
+    """Which matches of one source a pairs query keeps."""
+
+    ALL = "ALL"
+    LATEST = "LATEST"
+    EARLIEST = "EARLIEST"
+    ONLY = "ONLY"
+
+
+_describe(
+    DerivedPick,
+    ALL="Every match: a source with n matches is n pairs",
+    LATEST="The newest match per source",
+    EARLIEST="The oldest match per source",
+    ONLY="Exactly one match per source; several refuse the query, naming those sources",
+)
