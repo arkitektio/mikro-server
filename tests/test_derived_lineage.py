@@ -110,17 +110,22 @@ def _expected(
         )
 
     path = steps or [lineage_logic.PathStep()]
-    shown: set[str] = {f"{root[0]}:{root[1]}"}
+    start = f"{root[0]}:{root[1]}"
+    shown: set[str] = {start}
     matched: dict[str, set[int]] = {}
-    ways = [[f"{root[0]}:{root[1]}"]]
+    # A file is not the root of its lineage: its series are, so the steps start below them.
+    begin = 1 if root[0] == "file" else 0
+    ways = (
+        [[start, series] for series in children.get(start, [])] if begin else [[start]]
+    )
     while ways:
         way = ways.pop()
         ways.extend([*way, child] for child in children.get(way[-1], []))
         # The way ends in the last step's match: choose where every step met it.
-        for at in itertools.combinations(range(1, len(way)), len(path)):
+        for at in itertools.combinations(range(begin + 1, len(way)), len(path)):
             if at[-1] != len(way) - 1:
                 continue
-            previous = (0, *at[:-1])
+            previous = (begin, *at[:-1])
             if all(
                 meets(way[i], step) and (not step.direct or i == before + 1)
                 for i, before, step in zip(at, previous, path, strict=True)
@@ -153,6 +158,7 @@ async def test_the_walk_answers_what_every_way_down_answers(
         [b, a],
         [lineage_logic.PathStep(app="static_app"), direct_b],
         [lineage_logic.PathStep(kinds=("dataset",), direct=True), a],
+        [lineage_logic.PathStep(action="sha-a", direct=True)],
         [a, lineage_logic.PathStep(app="nobody")],
     ]
 
@@ -166,6 +172,19 @@ async def test_the_walk_answers_what_every_way_down_answers(
                 assert {
                     node.key: set(node.steps) for node in got.nodes if node.steps
                 } == matched, (root, steps)
+
+        # From the file, the next hop is the one below its series: the file is not the root.
+        got = lineage_logic.derived(
+            ("file", int(ids["raw"])),
+            [lineage_logic.PathStep(action="sha-a", direct=True)],
+            organization=org,
+        )
+        assert {node.key: node.steps for node in got.nodes} == {
+            f"file:{ids['raw']}": [],
+            f"dataset:{ids['acquired']}": [],
+            f"dataset:{ids['A1']}": [1],
+        }
+        assert {node.key: node.depth for node in got.nodes}[f"dataset:{ids['A1']}"] == 2
 
         # The one it is about, spelled out.
         got = lineage_logic.derived(
@@ -243,8 +262,7 @@ async def test_the_path_is_one_walk_whatever_it_finds(
 
 
 ROOTS = """
-query R($file: ID!, $acquired: ID!, $derived: ID!) {
-  file(id: $file) { isLineageRoot }
+query R($acquired: ID!, $derived: ID!) {
   acquired: arrayDataset(id: $acquired) { isLineageRoot }
   derived: arrayDataset(id: $derived) { isLineageRoot }
 }
@@ -256,21 +274,16 @@ query R($file: ID!, $acquired: ID!, $derived: ID!) {
 async def test_a_page_knows_whether_it_is_a_root(
     authenticated_context: HttpContext,
 ) -> None:
-    """The file is; the series converted out of it and what was made from that are not."""
+    """The series converted out of the file is the root, not the file; what was made from it is not."""
     ids = await _graph(authenticated_context)
     result = await schema.execute(
         ROOTS,
         context_value=authenticated_context,
-        variable_values={
-            "file": ids["raw"],
-            "acquired": ids["acquired"],
-            "derived": ids["A1"],
-        },
+        variable_values={"acquired": ids["acquired"], "derived": ids["A1"]},
     )
     assert not result.errors, result.errors
     assert result.data == {
-        "file": {"isLineageRoot": True},
-        "acquired": {"isLineageRoot": False},
+        "acquired": {"isLineageRoot": True},
         "derived": {"isLineageRoot": False},
     }
 
@@ -317,6 +330,8 @@ async def test_the_home_page_keeps_the_roots_a_path_finds_something_from(
     )
     assert await home([{"action": "sha-b"}]) == ({file, alone}, {file, alone})
     assert await home([{"action": "sha-b"}, {"action": "sha-b"}]) == (set(), set())
+    # The file is judged by its series: the next hop is the one below the series.
+    assert await home([{"action": "sha-a", "direct": True}]) == ({file}, {file})
 
     def statements(steps: list[lineage_logic.PathStep]) -> list[str]:
         org = Organization.objects.get(identifier=ORG)

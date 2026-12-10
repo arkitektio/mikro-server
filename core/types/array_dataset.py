@@ -352,7 +352,7 @@ class ArrayDataset(OrgScoped):
     )
 
     @kante.django_field(
-        description="Whether nothing is above it in its lineage -- no derivation edge into another container, no file it was converted from -- so it is what `roots` lists, and where `derivedLineage` asks from"
+        description="Whether its lineage starts here: no derivation edge from another container above it. A file it was converted out of does not count -- the file is the bytes the lineage came in as, and its series are the roots. Where `derivedLineage` asks from"
     )
     def is_lineage_root(self, info: Info) -> bool:
         dataset = cast("models.ArrayDataset", self)

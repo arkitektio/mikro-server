@@ -172,7 +172,10 @@ record, `_creation_sql`) and/or its kind, any number of hops below the previous 
 unless `direct`. It is one recursive walk whose rows are states -- node, steps met, parent state
 -- and every hop both advances and stays (advancing at the first match loses `A → A → B`
 under `[A, direct B]`); the nodes on a way to a full match are drawn by `lineage`'s own
-`_assemble`. `RootFilter.derived` (home page) asks the same per root as a correlated EXISTS,
+`_assemble`. **A file is not the root of a lineage**: it is the bytes the lineage came in as,
+and the series converted out of it are the roots (`is_root`, `isLineageRoot` on a dataset), so a
+path from a file starts at its series (`conversions_sql`) and a first `direct` step is the hop
+below them. `RootFilter.derived` (home page) asks the same per root as a correlated EXISTS,
 which stops at a root's first match but walks a root with none to its depth: a path that
 matches nothing walks every root. `tests/test_derived_lineage.py` holds the walk to a brute
 force over every way down a small graph.

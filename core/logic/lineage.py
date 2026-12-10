@@ -1098,18 +1098,34 @@ MAX_ROOTS = 100
 
 
 def is_root(kind: str, pk: int, organization_id: int) -> bool:
-    """Whether a node has nothing above it: no up-hop of the walk, the test :func:`roots` lists by.
+    """Whether a node starts its lineage: nothing above it but the files it was converted out of.
 
-    What a page asks before it offers :func:`derived` from here. One statement.
+    A file is the bytes a lineage came in as, not its root: the series converted out of it are
+    (:func:`conversions_sql`), and a file is never one. What a page asks before it offers
+    :func:`derived` from here. One statement.
     """
+    if kind == FILE:
+        return False
     with connection.cursor() as cursor:
         cursor.execute(
-            f"SELECT NOT EXISTS (SELECT 1 FROM ({_step('n', down=False)}) up LIMIT 1)"
+            f"SELECT NOT EXISTS (SELECT 1 FROM ({_step('n', down=False)}) up WHERE up.via <> '{VIA_FILE_LINK}' LIMIT 1)"
             " FROM (SELECT %(kind)s::text AS kind, %(pk)s::text AS pk) n",
             {"kind": kind, "pk": str(pk), "org": organization_id},
         )
         row = cursor.fetchone()
     return bool(row and row[0])
+
+
+def conversions_sql(pk_sql: str) -> str:
+    """The containers the file whose id ``pk_sql`` reads was converted into, as ``(kind, pk)``.
+
+    Where a path from a file starts: the file is not the root of its lineage, its series are,
+    so a path's first step is asked of what was made from them (:func:`is_root`).
+    """
+    return (
+        f"SELECT h.kind, h.pk FROM (SELECT '{FILE}'::text AS kind, ({pk_sql})::text AS pk) n"
+        f" CROSS JOIN LATERAL ({_step('n', down=True)}) h"
+    )
 
 
 #: Steps one path takes.
@@ -1228,6 +1244,8 @@ def derived(
 ) -> Lineage:
     """What was made from ``root`` along a path: every node on a way down from it that meets ``steps`` in order.
 
+    From a file, the way starts at the series converted out of it: they are the roots of its
+    lineage, and a first step is asked of what was made from them (the file is drawn above).
     The graph :func:`lineage` draws, of only those nodes -- the root, each node a step matched
     (``LineageNode.steps``) and every node a way passes through between them -- with every edge
     among them. No steps is one step that matches anything: everything made from the root.
@@ -1240,9 +1258,13 @@ def derived(
     limit, fanout = max(1, min(limit, MAX_LIMIT)), max(1, min(fanout, MAX_FANOUT))
     path = tuple(steps[:MAX_STEPS]) or (PathStep(),)
     root = (root[0], int(root[1]))
+    # From a file, the path starts at its series: they are the roots, a hop below it.
+    from_file = root[0] == FILE
     sql = _path_sql(
         tuple(step.shape for step in path),
-        "SELECT %(root_kind)s::text, %(root_pk)s::text",
+        conversions_sql("%(root_pk)s")
+        if from_file
+        else "SELECT %(root_kind)s::text, %(root_pk)s::text",
     )
     params: dict[str, str | int | list[str]] = {
         "root_kind": root[0],
@@ -1268,6 +1290,7 @@ def derived(
         :MAX_PATH_ROWS
     ]:
         state = (kind, int(pk), step)
+        hops += int(from_file)
         nearest[state] = min(hops, nearest.get(state, hops))
         if parent_kind is not None:
             parents.setdefault(state, set()).add(
@@ -1566,7 +1589,8 @@ class RootFilter:
     of a series converted out of it. A kind that carries an embedding also matches by meaning,
     and the result is ranked as ``embeddings.search.hybrid_search`` ranks, then newest first.
     ``derived`` keeps a root something was made from along these steps, in order: what
-    :func:`derived` would find from it, walked ``ROOT_PATH_DEPTH`` hops deep.
+    :func:`derived` would find from it, walked ``ROOT_PATH_DEPTH`` hops deep -- a file from
+    its series, as there.
     ``datasets`` is a set of array datasets the caller decided on (the entity app: what they
     are about, what a channel shows), kept lazy: it joins the statement as a subquery and is
     judged like ``spec`` -- a file by one of its series meeting it with the rest.
@@ -1794,7 +1818,11 @@ def _root_arm_filters(
     clauses = []
     if path:
         # The path walk seeded by this row; EXISTS stops at its first match.
-        walk = _path_sql(path, f"SELECT '{key}'::text, {pk}::text")
+        # A file is judged by its series, the roots of its lineage (:func:`is_root`).
+        seed = (
+            conversions_sql(pk) if key == FILE else f"SELECT '{key}'::text, {pk}::text"
+        )
+        walk = _path_sql(path, seed)
         clauses.append(
             f"EXISTS ({walk} SELECT 1 FROM walk WHERE walk.step = {len(path)})"
         )

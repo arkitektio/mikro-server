@@ -22,8 +22,6 @@ from strawberry_django.pagination import OffsetPaginationInput
 
 from core import enums, filters, models, order
 from core.logic import file_duplicates
-from core.logic import lineage as lineage_logic
-from core.logic.organization import organization_row
 from core.scoping import for_org
 from core.types._shared import (
     DESCRIPTORS_DESCRIPTION,
@@ -126,15 +124,6 @@ class File:
     folder: Optional["Folder"] = kante.django_field(
         description="The folder this file is filed in, or null once its folder was deleted (deleting a folder unfiles what is in it and destroys nothing). Organisational only: it says where a user keeps the file, nothing about its contents"
     )
-
-    @kante.django_field(
-        description="Whether nothing is above it in its lineage -- not exported from a container -- so it is what `roots` lists, and where `derivedLineage` asks from"
-    )
-    def is_lineage_root(self, info: Info) -> bool:
-        file = cast("models.File", self)
-        # The file was read scoped to the request's organization: its walk is that one's.
-        organization = organization_row(info.context.request.organization)
-        return lineage_logic.is_root("file", file.pk, organization.pk)
 
     @kante.django_field(
         description=(
