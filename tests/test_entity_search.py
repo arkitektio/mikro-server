@@ -276,10 +276,10 @@ async def test_the_volumes_of_what_was_stained_before_friday_and_is_in_the_basem
     assert "V2 late" in await find(ctx, either)
 
 
-async def test_what_kind_of_sample_counts_what_it_is_part_of(
+async def test_what_sample_it_is_counts_what_it_is_part_of(
     authenticated_context: HttpContext,
 ) -> None:
-    """A cell of a slice is the slice's; a slice of a mouse is the mouse's. `kinds` is the own kind only."""
+    """A cell of a slice is the slice's; a slice of a mouse is the mouse's, by kind or by the one mouse. `kinds` is the own kind only."""
     ctx = authenticated_context
     at = await seeded(ctx)
 
@@ -294,6 +294,18 @@ async def test_what_kind_of_sample_counts_what_it_is_part_of(
     slices = await find(ctx, within(at.slice_kind))
     assert "V1 cell" in slices and len(slices) == 8
     assert await find(ctx, {"about": {"kinds": [at.mouse_kind]}}) == []
+    # One sample of the kind, and what is part of it.
+    mouse = (
+        await run(
+            ctx,
+            "query M($f: EntityFilter) { entities(filters: $f) { id } }",
+            {"f": {"name": {"exact": "M2"}}},
+        )
+    )["entities"][0]["id"]
+    assert await find(ctx, {"about": {"withinEntities": [mouse]}}) == [
+        "V6 slice moved out",
+        "V7 with its mouse",
+    ]
     # Beside the rest of the sentence: the stained mouse slices in the basement.
     assert await find(
         ctx,

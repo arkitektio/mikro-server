@@ -336,6 +336,17 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}id__in": within})
 
     @kante.filter_field(
+        description="Only these entities (their ids) or their parts, transitively: a mouse and its slices and their cells. Empty, any"
+    )
+    def within_entities(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
+        if not value:
+            return Q()
+        within = models.EntityAncestry.objects.filter(ancestor_id__in=value).values(
+            "descendant_id"
+        )
+        return Q(**{f"{prefix}id__in": within})
+
+    @kante.filter_field(
         description="Only entities whose kind is of these categories: SUBJECT, SPECIMEN, ..."
     )
     def category(self, info: Info, value: list[enums.KindCategory], prefix: str) -> Q:
