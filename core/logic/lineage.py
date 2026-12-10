@@ -35,7 +35,7 @@ from functools import cache
 from typing import TYPE_CHECKING
 
 from django.db import connection
-from django.db.models import Count
+from django.db.models import Count, Max
 
 from core import enums, models
 from core.logic.graph import _KEYING_ORDER, CONTAINERS, MODEL_BY_KEY, Container
@@ -1519,6 +1519,32 @@ def created_with_apps(
             app = row["client__release__app__identifier"]
             counts[app] = counts.get(app, 0) + row["count"]
     return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+
+
+def path_step_options(
+    organization: Organization,
+) -> tuple[list[tuple[str, int]], list[tuple[str, str | None, int]]]:
+    """What a path step can ask anywhere in the organization: the apps its data was made with
+    (every kind, :func:`created_with_apps` per kind) and the actions its tasks ran, as
+    ``(hash, latest name, tasks)``. Most first. What a picker offers where no one root's
+    lineage is at hand (the home page's path).
+    """
+    from koherent.models import Task
+
+    apps: dict[str, int] = {}
+    for kind in (*NON_CONTAINER_MODELS, *MODEL_BY_KEY):
+        for identifier, count in created_with_apps(organization, kind):
+            apps[identifier] = apps.get(identifier, 0) + count
+    actions = [
+        (row["action_hash"], row["name"], row["count"])
+        for row in Task.objects.filter(
+            organization=organization, action_hash__isnull=False
+        )
+        .values("action_hash")
+        .annotate(count=Count("id"), name=Max("action_name"))
+        .order_by("-count", "action_hash")
+    ]
+    return sorted(apps.items(), key=lambda item: (-item[1], item[0])), actions
 
 
 @dataclasses.dataclass(frozen=True)

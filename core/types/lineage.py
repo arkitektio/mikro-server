@@ -289,6 +289,29 @@ class Lineage:
     )
 
 
+@kante.type(description="An action the organization's tasks ran, and how often")
+class CreatingAction:
+    hash: str = strawberry.field(
+        description="The action's hash, as `LineageStepInput.action` takes it"
+    )
+    name: str | None = strawberry.field(
+        description="Its name when a task last ran it, if the token said"
+    )
+    count: int = strawberry.field(description="How many tasks ran it here")
+
+
+@kante.type(
+    description="What a step of a lineage path can ask anywhere in the organization"
+)
+class LineageStepOptions:
+    apps: list["CreatingApp"] = strawberry.field(
+        description="The apps any of its data was made with, most first"
+    )
+    actions: list[CreatingAction] = strawberry.field(
+        description="The actions its tasks ran, most first"
+    )
+
+
 @kante.type(
     description="An app the organization's data was made with, and how much of it"
 )

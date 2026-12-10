@@ -332,3 +332,27 @@ async def test_the_home_page_keeps_the_roots_a_path_finds_something_from(
     one = await sync_to_async(statements)([lineage_logic.PathStep(action="sha-a")])
     two = await sync_to_async(statements)([lineage_logic.PathStep(action="sha-b")])
     assert len(one) == len(two) == 1
+
+
+OPTIONS = (
+    "{ lineageStepOptions { apps { identifier count } actions { hash name count } } }"
+)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_step_offers_the_apps_and_actions_of_the_organization(
+    authenticated_context: HttpContext,
+) -> None:
+    """Every kind's apps, derived data included; each action once, by its tasks."""
+    await _graph(authenticated_context)
+    result = await schema.execute(OPTIONS, context_value=authenticated_context)
+    assert not result.errors, result.errors
+    assert result.data is not None
+    options = result.data["lineageStepOptions"]
+    # The eight datasets made through the API (the file and acquisition are ORM-seeded).
+    assert options["apps"] == [{"identifier": "static_app", "count": 8}]
+    assert options["actions"] == [
+        {"hash": "sha-b", "name": "b", "count": 4},
+        {"hash": "sha-a", "name": "a", "count": 3},
+    ]

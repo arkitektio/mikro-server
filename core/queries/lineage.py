@@ -6,6 +6,7 @@ __all__ = [
     "roots",
     "root_nodes",
     "created_with_apps",
+    "lineage_step_options",
 ]
 
 from typing import TYPE_CHECKING
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
     from django.db.models import QuerySet
 
 from core.types.lineage import (
+    CreatingAction,
     CreatingApp,
     DescendantNode,
     Descendants,
@@ -39,6 +41,7 @@ from core.types.lineage import (
     LineageRootInput,
     LineageSlice,
     LineageStepInput,
+    LineageStepOptions,
     MeasuredNode,
     RootFilter,
     RootNode,
@@ -335,3 +338,20 @@ def created_with_apps(
             LineageNodeKind(kind).value if kind else None,
         )
     ]
+
+
+def lineage_step_options(info: Info) -> LineageStepOptions:
+    """What a path step can ask here; see :func:`core.logic.lineage.path_step_options`."""
+    apps, actions = lineage_logic.path_step_options(
+        organization_row(info.context.request.organization)
+    )
+    return LineageStepOptions(
+        apps=[
+            CreatingApp(identifier=identifier, count=count)
+            for identifier, count in apps
+        ],
+        actions=[
+            CreatingAction(hash=action, name=name, count=count)
+            for action, name, count in actions
+        ],
+    )
