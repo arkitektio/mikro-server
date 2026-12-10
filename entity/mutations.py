@@ -1226,6 +1226,22 @@ def pin_project(info: Info, input: PinProjectInput) -> types.Project:
     return cast(types.Project, project)
 
 
+@strawberry.input(description="Pin a kind to your home, or unpin it")
+class PinEntityKindInput:
+    id: strawberry.ID
+    pin: bool = strawberry.field(description="True to pin, false to unpin")
+
+
+def pin_entity_kind(info: Info, input: PinEntityKindInput) -> types.EntityKind:
+    kind = get_for_org(models.EntityKind, info, pk=input.id)
+    user = info.context.request.user.id
+    if input.pin:
+        kind.pinned_by.add(user)
+    else:
+        kind.pinned_by.remove(user)
+    return cast(types.EntityKind, kind)
+
+
 @strawberry.input(description="Delete a project; its entities stay")
 class DeleteProjectInput:
     id: strawberry.ID

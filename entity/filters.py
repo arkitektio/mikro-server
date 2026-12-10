@@ -122,7 +122,7 @@ class InProjectInput:
 
 
 @kante.filter_type(models.EntityKind)
-class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin):
+class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin, PinnedFilterMixin):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
         self,

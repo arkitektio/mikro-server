@@ -237,6 +237,10 @@ class EntityKind(OrgScoped):
         description=DESCRIPTORS_DESCRIPTION,
     )
 
+    @kante.django_field(description="Whether you pinned it to your home")
+    def pinned(self, root: models.EntityKind, info: Info) -> bool:
+        return root.pinned_by.filter(id=info.context.request.user.id).exists()
+
     @kante.django_field(
         description="What it does: fluoresces, binds a kind, bears a kind (channel labelling walks these); expires, carries (fields of its entities)"
     )

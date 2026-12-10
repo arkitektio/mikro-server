@@ -59,6 +59,12 @@ class EntityKind(Described, Made):
         blank=True,
         help_text="Columns taken away: their values stay on its entities until an admin deletes them; declared again, restored",
     )
+    pinned_by = models.ManyToManyField(
+        get_user_model(),
+        related_name="pinned_entity_kinds",
+        blank=True,
+        help_text="The users who pinned it to their home",
+    )
     measures = models.JSONField(
         default=list,
         blank=True,

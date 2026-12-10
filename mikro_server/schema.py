@@ -1366,6 +1366,10 @@ class Mutation:
         resolver=entity_mutations.update_entity_kind,
         description="Relabel, redescribe or recategorize a kind",
     )
+    pin_entity_kind = mutation(
+        resolver=entity_mutations.pin_entity_kind,
+        description="Pin a kind to your home, or unpin it",
+    )
     add_kind_feature = mutation(
         roles=[CURATOR],
         resolver=entity_mutations.add_kind_feature,
