@@ -85,23 +85,30 @@ def derived_lineage(
     instance = get_for_org(lineage_logic.model_of(kind), info, id=start.id)
     result = lineage_logic.derived(
         (kind, instance.pk),
-        [
-            lineage_logic.PathStep(
-                app=step.app or None,
-                action=step.action or None,
-                kinds=tuple(LineageNodeKind(k).value for k in step.kinds)
-                if step.kinds
-                else None,
-                direct=step.direct,
-            )
-            for step in steps or []
-        ],
+        list(_path(steps)),
         organization=organization_row(info.context.request.organization),
         depth=depth,
         limit=limit,
         fanout=fanout,
     )
     return _lineage_answer(f"{kind}:{instance.pk}", result)
+
+
+def _path(
+    steps: list[LineageStepInput] | None,
+) -> tuple[lineage_logic.PathStep, ...]:
+    """A path's steps as the walk takes them."""
+    return tuple(
+        lineage_logic.PathStep(
+            app=step.app or None,
+            action=step.action or None,
+            kinds=tuple(LineageNodeKind(kind).value for kind in step.kinds)
+            if step.kinds
+            else None,
+            direct=step.direct,
+        )
+        for step in steps or []
+    )
 
 
 def _lineage_answer(root: str, result: lineage_logic.Lineage) -> Lineage:
@@ -300,6 +307,7 @@ def root_nodes(
             search=filters.search.strip() or None if filters.search else None,
             app=filters.app or None,
             datasets=datasets,
+            derived=_path(filters.derived) or None,
         )
         if filters
         else lineage_logic.RootFilter(datasets=datasets),

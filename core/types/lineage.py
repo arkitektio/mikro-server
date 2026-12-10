@@ -98,6 +98,10 @@ class RootFilter:
         default=None,
         description="Only what was made with this app (its identifier, e.g. 'openuc'): through one of its clients, by a task or not, as the creation's provenance record names it -- the app `lineage` names on a node",
     )
+    derived: list[LineageStepInput] | None = strawberry.field(
+        default=None,
+        description="Only roots something was made from along these steps, in order: what `derivedLineage` would find from the root, walked 8 hops deep. Each root is walked until its first match, so a selective path over many roots costs a walk per root",
+    )
     spec: list[enums.ArrayDatasetSpec] | None = strawberry.field(
         default=None,
         description="Only data satisfying every one of these specs, as `ArrayDatasetFilter.spec` reads them, e.g. [VOLUME, TIMESERIES]. A file is judged by the series converted out of it, and matches only when one series meets both this and the acquisition window; kinds that are not array data drop out",

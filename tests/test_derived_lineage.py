@@ -273,3 +273,62 @@ async def test_a_page_knows_whether_it_is_a_root(
         "acquired": {"isLineageRoot": False},
         "derived": {"isLineageRoot": False},
     }
+
+
+HOME = """
+query H($steps: [LineageStepInput!]) {
+  roots(filters: {derived: $steps}, pagination: {limit: 50}) { key }
+  measuredRoots(filters: {derived: $steps}, pagination: {limit: 50}) { key }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_the_home_page_keeps_the_roots_a_path_finds_something_from(
+    authenticated_context: HttpContext,
+) -> None:
+    """The file finds ``[a, direct b]`` through its series; a lone acquisition with only a ``b``
+    below it does not, and both find ``[b]``. One statement however many roots match."""
+    ctx = authenticated_context
+    ids = await _graph(ctx)
+    lonely = await seed.create_array_dataset(
+        ctx, "Lonely", axes=seed.YX_AXES, shapes=[[64, 64]]
+    )
+    await _made(ctx, "LB", str(lonely.pk), "b")
+
+    async def home(steps: list[dict] | None) -> tuple[set[str], set[str]]:
+        result = await schema.execute(
+            HOME, context_value=ctx, variable_values={"steps": steps}
+        )
+        assert not result.errors, result.errors
+        assert result.data is not None
+        return (
+            {root["key"] for root in result.data["roots"]},
+            {root["key"] for root in result.data["measuredRoots"]},
+        )
+
+    file, alone = f"file:{ids['raw']}", f"dataset:{lonely.pk}"
+    everything, _ = await home(None)
+    assert {file, alone} <= everything
+    assert await home([{"action": "sha-a"}, {"action": "sha-b", "direct": True}]) == (
+        {file},
+        {file},
+    )
+    assert await home([{"action": "sha-b"}]) == ({file, alone}, {file, alone})
+    assert await home([{"action": "sha-b"}, {"action": "sha-b"}]) == (set(), set())
+
+    def statements(steps: list[lineage_logic.PathStep]) -> list[str]:
+        org = Organization.objects.get(identifier=ORG)
+        with CaptureQueriesContext(connection) as captured:
+            lineage_logic.roots(
+                organization=org,
+                filters=lineage_logic.RootFilter(derived=tuple(steps)),
+            )
+        return [
+            q["sql"] for q in captured.captured_queries if "parent_step" in q["sql"]
+        ]
+
+    one = await sync_to_async(statements)([lineage_logic.PathStep(action="sha-a")])
+    two = await sync_to_async(statements)([lineage_logic.PathStep(action="sha-b")])
+    assert len(one) == len(two) == 1

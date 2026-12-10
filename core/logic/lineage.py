@@ -1116,6 +1116,8 @@ def is_root(kind: str, pk: int, organization_id: int) -> bool:
 MAX_STEPS = 6
 #: Rows one path walk may visit: a state is a node at a step, reached from a parent state.
 MAX_PATH_ROWS = 20000
+#: How deep `roots` walks below each root for ``RootFilter.derived``.
+ROOT_PATH_DEPTH = 8
 
 
 #: A row of the path walk: a node, as ``(kind, pk)``, and how many steps were met on the way.
@@ -1537,6 +1539,8 @@ class RootFilter:
     ``search`` matches a name, ignoring case, anywhere in it; a file also matches by the name
     of a series converted out of it. A kind that carries an embedding also matches by meaning,
     and the result is ranked as ``embeddings.search.hybrid_search`` ranks, then newest first.
+    ``derived`` keeps a root something was made from along these steps, in order: what
+    :func:`derived` would find from it, walked ``ROOT_PATH_DEPTH`` hops deep.
     ``datasets`` is a set of array datasets the caller decided on (the entity app: what they
     are about, what a channel shows), kept lazy: it joins the statement as a subquery and is
     judged like ``spec`` -- a file by one of its series meeting it with the rest.
@@ -1552,6 +1556,7 @@ class RootFilter:
     search: str | None = None
     app: str | None = None
     datasets: QuerySet[models.ArrayDataset] | None = None
+    derived: tuple[PathStep, ...] | None = None
 
     @property
     def acquired(self) -> bool:
@@ -1752,11 +1757,21 @@ def _series_sql(x_pk: str, condition: str) -> str:
 
 
 def _root_arm_filters(
-    key: str, model: type, shape: tuple[str, ...], semantic: bool = False
+    key: str,
+    model: type,
+    shape: tuple[str, ...],
+    semantic: bool = False,
+    path: tuple[tuple[bool, bool, bool, bool], ...] = (),
 ) -> list[str] | None:
     """The extra conditions on one kind's arm, or ``None`` when the filter rules the kind out."""
     pk = f"x.{_q(model._meta.pk.column)}"
     clauses = []
+    if path:
+        # The path walk seeded by this row; EXISTS stops at its first match.
+        walk = _path_sql(path, f"SELECT '{key}'::text, {pk}::text")
+        clauses.append(
+            f"EXISTS ({walk} SELECT 1 FROM walk WHERE walk.step = {len(path)})"
+        )
     if "owner" in shape:
         if not _has_field(model, "creator"):
             return None
@@ -1817,7 +1832,10 @@ def _not_a_field_sql() -> str:
 
 @cache
 def _roots_sql(
-    kinds: tuple[str, ...], shape: tuple[str, ...] = (), semantic: bool = False
+    kinds: tuple[str, ...],
+    shape: tuple[str, ...] = (),
+    semantic: bool = False,
+    path: tuple[tuple[bool, bool, bool, bool], ...] = (),
 ) -> str | None:
     """The newest nodes with no up-hop, across ``kinds``, as ``(kind, pk, created_at)``.
 
@@ -1834,7 +1852,7 @@ def _roots_sql(
     arms = []
     for key in kinds:
         model = models.File if key == FILE else MODEL_BY_KEY[key]
-        extra = _root_arm_filters(key, model, shape, semantic)
+        extra = _root_arm_filters(key, model, shape, semantic, path)
         if extra is None:
             continue
         table = _q(model._meta.db_table)
@@ -1890,7 +1908,11 @@ def roots(
     limit, offset = max(1, min(limit, MAX_LIMIT)), max(0, offset)
     filters = filters or RootFilter()
     shape = _shape(filters)
-    params = {name: getattr(filters, name) for name in shape if name != "datasets"}
+    params = {
+        name: getattr(filters, name)
+        for name in shape
+        if name not in ("datasets", "derived")
+    }
     semantic = False
     if filters.search is not None:
         needle = filters.search.strip()
@@ -1908,7 +1930,12 @@ def roots(
             params.update(
                 search_vector=str(vector), search_threshold=engine.distance_threshold()
             )
-    sql = _roots_sql(wanted, shape, semantic) if wanted else None
+    path = tuple(step.shape for step in filters.derived or ())[:MAX_STEPS]
+    for index, step in enumerate((filters.derived or ())[:MAX_STEPS]):
+        params.update(step.params(index))
+    if path:
+        params.update(depth=ROOT_PATH_DEPTH, fanout=MAX_FANOUT)
+    sql = _roots_sql(wanted, shape, semantic, path) if wanted else None
     if sql is None:
         return []
     if filters.datasets is not None:
