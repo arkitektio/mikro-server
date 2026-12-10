@@ -729,6 +729,7 @@ class Mention(Made):
         blank=True,
         related_name="+",
     )
+    annotation_id: int | None
     segmentation = models.ForeignKey(
         "core.CoordinateAnchor",
         on_delete=models.CASCADE,
@@ -737,6 +738,7 @@ class Mention(Made):
         related_name="+",
         help_text="The anchor carrying the mask's Segmentation spoke; `label` names the value",
     )
+    segmentation_id: int | None
     label = models.BigIntegerField(null=True, blank=True)
     feature = models.CharField(
         max_length=200,
@@ -751,6 +753,7 @@ class Mention(Made):
         blank=True,
         related_name="+",
     )
+    scalar_id: int | None
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta(Made.Meta):

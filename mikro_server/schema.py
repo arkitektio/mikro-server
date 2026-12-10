@@ -53,6 +53,7 @@ from entity import filters as entity_filters
 from entity import mutations as entity_mutations
 from entity import roots as entity_roots
 from entity import storage_mutations as entity_storage
+from entity import subjects as entity_subjects
 from entity import tags as entity_tags
 from entity import types as entity_types
 from grid import filters as grid_filters
@@ -503,6 +504,11 @@ class Query:
     measured_roots = field(
         resolver=entity_roots.measured_roots,
         description="`roots`, narrowed also by what the data is about: `filters.about` takes an entity filter (what the sample underwent, what was applied to it, where it is stored), `filters.channel` what a channel shows or detects. Only array data answers either -- a file by the series converted out of it -- so other kinds drop out while one is set",
+    )
+
+    subjects = field(
+        resolver=entity_subjects.subjects,
+        description="What some data is about, through what it was made from: the MEASURES mentions of `start` and of every container `up` hops up its lineage, nearest first, each with `depth` and the container it was said of (`via`). A mask, a table or a crop says nothing of its own and answers with its image's; a shape answers with what the image under its collection measures. Computed on every read; nothing is stored",
     )
 
     lineage_step_options = field(
