@@ -45,6 +45,27 @@ class LineageRootInput:
     id: strawberry.ID = strawberry.field(description="Its ID")
 
 
+@strawberry.input(
+    description="One step of a path down the lineage: what a node further down must be. Every field set must hold; none set matches anything"
+)
+class LineageStepInput:
+    app: str | None = strawberry.field(
+        default=None,
+        description="Made with this app (its identifier, e.g. 'openuc'): the app `lineage` names on a node, from its creation's provenance record",
+    )
+    action: str | None = strawberry.field(
+        default=None,
+        description="Made under a task running this action, by its hash: what `lineage` names on the edge into it (`action.hash`). A node made without a task, or under a token from before rekuest named actions, never matches",
+    )
+    kinds: list[LineageNodeKind] | None = strawberry.field(
+        default=None, description="Of one of these kinds"
+    )
+    direct: bool = strawberry.field(
+        default=False,
+        description="The very next hop below the node the previous step matched (the root, for the first) rather than any number of hops below it, past nodes that match nothing",
+    )
+
+
 @strawberry.input(description="What narrows `roots`. A field left out does not narrow")
 class RootFilter:
     owner: strawberry.ID | None = strawberry.field(
@@ -197,6 +218,10 @@ class LineageNode:
     )
     creator: strawberry.ID | None = strawberry.field(
         description="The sub of the user it was made for, from the same record: the assigner of the task it was made through, else the user who wrote it"
+    )
+    steps: list[int] = strawberry.field(
+        default_factory=list,
+        description="(`derivedLineage`) The steps of the path it matched, counted from 1: empty for a node a path only passes through, and for every node of `lineage`",
     )
 
 

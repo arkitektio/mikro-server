@@ -450,6 +450,9 @@ class LineageNode:
     app_version: str | None = None
     client_id: str | None = None
     creator: str | None = None
+    #: (:func:`derived`) The steps of the path it matched, counted from 1: none for a node
+    #: a path only passes through, and more than one where two steps ask the same.
+    steps: list[int] = dataclasses.field(default_factory=list)
 
     @property
     def key(self) -> str:
@@ -1094,6 +1097,202 @@ def _assemble(
 MAX_ROOTS = 100
 
 
+#: Steps one path takes.
+MAX_STEPS = 6
+#: Rows one path walk may visit: a state is a node at a step, reached from a parent state.
+MAX_PATH_ROWS = 20000
+
+
+#: A row of the path walk: a node, as ``(kind, pk)``, and how many steps were met on the way.
+_PathState = tuple[str, int, int]
+
+
+@dataclasses.dataclass(frozen=True)
+class PathStep:
+    """One step of a path down the lineage (:func:`derived`): what a node further down must be.
+
+    ``app`` is an app's identifier and ``action`` an action's hash, both read off the node's
+    creation record (:func:`_creation_sql`) -- the app the lineage names on a node, and the
+    action of the task that made it. ``kinds`` are node kinds. Every field set must hold; none
+    set matches anything. The node may lie any number of hops below the one the previous step
+    matched (the root, for the first), past nodes that match nothing -- a file's conversion, a
+    pyramid level -- unless ``direct``: then it is the very next hop.
+    """
+
+    app: str | None = None
+    action: str | None = None
+    kinds: tuple[str, ...] | None = None
+    direct: bool = False
+
+    @property
+    def shape(self) -> tuple[bool, bool, bool, bool]:
+        """Which of its fields are set: the SQL's shape, so part of its cache key."""
+        return (
+            self.app is not None,
+            self.action is not None,
+            self.kinds is not None,
+            self.direct,
+        )
+
+    def params(self, index: int) -> dict[str, str | list[str]]:
+        return {
+            **({f"step{index}_app": self.app} if self.app is not None else {}),
+            **({f"step{index}_action": self.action} if self.action is not None else {}),
+            **(
+                {f"step{index}_kinds": list(self.kinds)}
+                if self.kinds is not None
+                else {}
+            ),
+        }
+
+
+def _path_step_sql(index: int, shape: tuple[bool, bool, bool, bool]) -> str:
+    """Whether the hop ``s`` (a node as ``(kind, pk)``) is what step ``index`` asks."""
+    app, action, kinds, _direct = shape
+    clauses = []
+    if kinds:
+        clauses.append(f"s.kind = ANY(%(step{index}_kinds)s::text[])")
+    if app or action:
+        arms = []
+        for key in (*NON_CONTAINER_MODELS, *MODEL_BY_KEY):
+            made = _creation_sql(
+                model_of(key),
+                _as("s.kind", key, "s.pk"),
+                app=f"step{index}_app" if app else None,
+                action=f"step{index}_action" if action else None,
+            )
+            if made is not None:
+                arms.append(f"(s.kind = '{key}' AND {made})")
+        clauses.append(f"({' OR '.join(arms)})" if arms else "false")
+    return " AND ".join(clauses) or "true"
+
+
+@cache
+def _path_sql(shape: tuple[tuple[bool, bool, bool, bool], ...], seed: str) -> str:
+    """The walk down from ``seed`` (a ``SELECT`` of one ``(kind, pk)``) along a path of steps, as a ``WITH`` clause.
+
+    A row is a state: a node, how many steps of the path are met on the way to it, and the
+    state it was reached from. From every state a hop may *advance* (the node is what the next
+    step asks) and may *stay* (the next step is not ``direct``), both at once: advancing at the
+    first match would lose a later one -- under ``[A, direct B]``, ``A → A → B`` matches through
+    the second ``A``. A state that met every step is a match and walks no further. ``UNION``
+    keeps each ``(state, parent state, depth)`` once, so the walk is bounded by
+    ``states x depth`` whatever the diamonds and cycles, as :func:`_walk_sql` is.
+    """
+    steps = len(shape)
+    advance = " ".join(
+        f"WHEN {index} THEN {_path_step_sql(index, step)}"
+        for index, step in enumerate(shape)
+    )
+    staying = [str(index) for index, step in enumerate(shape) if not step[3]]
+    stay = f"n.step IN ({', '.join(staying)})" if staying else "false"
+    return (
+        "WITH RECURSIVE walk(kind, pk, step, depth, parent_kind, parent_pk, parent_step) AS ("
+        f" SELECT seed.kind, seed.pk, 0, 0, NULL::text, NULL::text, NULL::int FROM ({seed}) seed(kind, pk)"
+        " UNION"
+        " SELECT s.kind, s.pk, nx.step, n.depth + 1, n.kind, n.pk, n.step"
+        " FROM walk n"
+        f" CROSS JOIN LATERAL ({_hops('n', down=True, limit='%(fanout)s')}) s"
+        f" CROSS JOIN LATERAL (SELECT n.step + 1 WHERE CASE n.step {advance} ELSE false END"
+        f" UNION ALL SELECT n.step WHERE {stay}) nx(step)"
+        f" WHERE n.step < {steps} AND n.depth < %(depth)s"
+        ")"
+    )
+
+
+def derived(
+    root: tuple[str, int],
+    steps: list[PathStep],
+    *,
+    organization: Organization,
+    depth: int = 8,
+    limit: int = 300,
+    fanout: int = 50,
+) -> Lineage:
+    """What was made from ``root`` along a path: every node on a way down from it that meets ``steps`` in order.
+
+    The graph :func:`lineage` draws, of only those nodes -- the root, each node a step matched
+    (``LineageNode.steps``) and every node a way passes through between them -- with every edge
+    among them. No steps is one step that matches anything: everything made from the root.
+    ``depth`` bounds the whole way; ``limit`` the nodes drawn, nearest first, which sets
+    ``truncated``, as does a walk that visited ``MAX_PATH_ROWS`` states. One walk, then what
+    :func:`lineage` costs to draw.
+    """
+    _assert_direct_scoping()
+    depth = max(1, min(depth, MAX_DEPTH))
+    limit, fanout = max(1, min(limit, MAX_LIMIT)), max(1, min(fanout, MAX_FANOUT))
+    path = tuple(steps[:MAX_STEPS]) or (PathStep(),)
+    root = (root[0], int(root[1]))
+    sql = _path_sql(
+        tuple(step.shape for step in path),
+        "SELECT %(root_kind)s::text, %(root_pk)s::text",
+    )
+    params: dict[str, str | int | list[str]] = {
+        "root_kind": root[0],
+        "root_pk": str(root[1]),
+        "depth": depth,
+        "fanout": fanout,
+        "org": organization.pk,
+        "rows": MAX_PATH_ROWS + 1,
+    }
+    for index, step in enumerate(path):
+        params.update(step.params(index))
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"{sql} SELECT kind, pk, step, depth, parent_kind, parent_pk, parent_step FROM walk LIMIT %(rows)s",
+            params,
+        )
+        rows = cursor.fetchall()
+    truncated = len(rows) > MAX_PATH_ROWS
+
+    parents: dict[_PathState, set[_PathState]] = {}
+    nearest: dict[_PathState, int] = {}
+    for kind, pk, step, hops, parent_kind, parent_pk, parent_step in rows[
+        :MAX_PATH_ROWS
+    ]:
+        state = (kind, int(pk), step)
+        nearest[state] = min(hops, nearest.get(state, hops))
+        if parent_kind is not None:
+            parents.setdefault(state, set()).add(
+                (parent_kind, int(parent_pk), parent_step)
+            )
+
+    # Every state a match was reached through: each was itself reached from the root.
+    queue = [state for state in nearest if state[2] == len(path)]
+    kept = set(queue)
+    while queue:
+        for parent in parents.get(queue.pop(), ()):
+            if parent not in kept:
+                kept.add(parent)
+                queue.append(parent)
+
+    nodes: dict[tuple[str, int], LineageNode] = {
+        root: LineageNode(kind=root[0], pk=root[1], depth=0)
+    }
+    for kind, pk, step in kept:
+        key = (kind, pk)
+        node = nodes.setdefault(
+            key, LineageNode(kind=kind, pk=pk, depth=nearest[(kind, pk, step)])
+        )
+        node.depth = min(node.depth, nearest[(kind, pk, step)])
+        if step and any(
+            parent[2] == step - 1 for parent in parents.get((kind, pk, step), ())
+        ):
+            node.steps = sorted({*node.steps, step})
+    if len(nodes) > limit:
+        # The nearest, so what is kept still hangs together: a node's way up is nearer.
+        kept_nodes = sorted(
+            nodes.values(), key=lambda node: (node.depth, node.kind, node.pk)
+        )
+        nodes = {(node.kind, node.pk): node for node in kept_nodes[:limit]}
+        truncated = True
+
+    ordered_nodes, ordered_edges = _assemble(
+        nodes, organization=organization, fanout=fanout
+    )
+    return Lineage(nodes=ordered_nodes, edges=ordered_edges, truncated=truncated)
+
+
 @cache
 def _descendants_sql() -> str:
     """The downward walk from many roots at once, each row tagged with the root it was reached from.
@@ -1404,20 +1603,51 @@ def _created_with_app_sql(model: type, pk_sql: str) -> str | None:
     came through, task or not, and a client belongs to a release of an app. The history's
     ``id`` (the row's own id) is indexed. ``None`` for a kind that keeps no history.
     """
+    return _creation_sql(model, pk_sql, app="app")
+
+
+def _creation_sql(
+    model: type, pk_sql: str, *, app: str | None = None, action: str | None = None
+) -> str | None:
+    """Whether the row whose id ``pk_sql`` reads was created through the app named by the
+    parameter ``app`` and/or under a task running the action whose hash the parameter
+    ``action`` holds.
+
+    Both are read off one record, the row's creation record in its provenance history: the
+    client it came through (and that client's app), and the task it was made under (and the
+    action that task ran, from its provenance token -- none for a write without a task, or
+    by an issuer older than the claim). ``None`` for a kind that keeps no history.
+    """
     from authentikate.models import App, Client, Release
+    from koherent.models import Task
 
     manager = getattr(model._meta, "simple_history_manager_attribute", None)
     if manager is None:
         return None
     history = getattr(model, manager).model
-    client, release, app = Client._meta, Release._meta, App._meta
+    client, release, made_with, task = (
+        Client._meta,
+        Release._meta,
+        App._meta,
+        Task._meta,
+    )
+    joins, conditions = [], []
+    if app is not None:
+        joins += [
+            f" JOIN {_q(client.db_table)} c ON c.{_q(client.pk.column)} = h.{_q(_column(history, 'client'))}",
+            f" JOIN {_q(release.db_table)} r ON r.{_q(release.pk.column)} = c.{_q(_column(Client, 'release'))}",
+            f" JOIN {_q(made_with.db_table)} a ON a.{_q(made_with.pk.column)} = r.{_q(_column(Release, 'app'))}",
+        ]
+        conditions.append(f"a.{_q(_column(App, 'identifier'))} = %({app})s")
+    if action is not None:
+        joins.append(
+            f" JOIN {_q(task.db_table)} t ON t.{_q(task.pk.column)} = h.{_q(_column(history, 'task'))}"
+        )
+        conditions.append(f"t.{_q(_column(Task, 'action_hash'))} = %({action})s")
     return (
-        f"EXISTS (SELECT 1 FROM {_q(history._meta.db_table)} h"
-        f" JOIN {_q(client.db_table)} c ON c.{_q(client.pk.column)} = h.{_q(_column(history, 'client'))}"
-        f" JOIN {_q(release.db_table)} r ON r.{_q(release.pk.column)} = c.{_q(_column(Client, 'release'))}"
-        f" JOIN {_q(app.db_table)} a ON a.{_q(app.pk.column)} = r.{_q(_column(Release, 'app'))}"
+        f"EXISTS (SELECT 1 FROM {_q(history._meta.db_table)} h{''.join(joins)}"
         f" WHERE h.{_q(_column(history, 'id'))} = {pk_sql} AND h.history_type = '+'"
-        f" AND a.{_q(_column(App, 'identifier'))} = %(app)s)"
+        f"{''.join(f' AND {condition}' for condition in conditions)})"
     )
 
 

@@ -1,0 +1,242 @@
+"""`derivedLineage`: what was made from one root along a path of steps.
+
+The walk is held to a brute force: every way down a small graph, every way of meeting the
+steps along it, enumerated in Python from what `lineage` itself says about each node.
+"""
+
+import itertools
+
+import pytest
+from asgiref.sync import sync_to_async
+from authentikate.models import Organization
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
+from kante.context import HttpContext
+
+from core import enums, models
+from core.logic import lineage as lineage_logic
+from mikro_server.schema import schema
+from tests import seed
+from tests.test_cross_container_derivation import _derived
+from tests.test_task_provenance import (
+    attach_provenance,
+    clear_provenance,
+    make_provenance,
+)
+
+ORG = "static_issuer#static_org"
+
+DERIVED = """
+query D($start: LineageRootInput!, $steps: [LineageStepInput!]) {
+  derivedLineage(start: $start, steps: $steps) {
+    root
+    truncated
+    nodes { key steps }
+    edges { source target }
+  }
+}
+"""
+
+
+async def _made(
+    ctx: HttpContext, name: str, parent: str | int, action: str | None
+) -> str:
+    """A dataset derived from ``parent``'s whole data, under a task running ``action`` (none: by hand)."""
+    dataset = await sync_to_async(models.ArrayDataset.objects.get)(pk=parent)
+    lens = await seed.create_lens(ctx, dataset)
+    if action is not None:
+        token = make_provenance(task_id=f"task-{name}").model_copy(
+            update={"aid": action, "ach": f"sha-{action}", "anm": action}
+        )
+        attach_provenance(ctx, token)
+    try:
+        return await _derived(ctx, name, lens=lens)
+    finally:
+        clear_provenance(ctx)
+
+
+async def _graph(ctx: HttpContext) -> dict[str, str]:
+    """raw.czi -ingest-> Acquired, then by action::
+
+    Acquired -a-> A1 -a-> A2 -b-> B1
+                  A1 -b-> B2 -a-> A3
+                  A1 -(by hand)-> H -b-> B3
+    Acquired -b-> B4
+
+    Two `a`s in a row, a `b` straight after an `a` and one only past a step by hand.
+    """
+    raw = await seed.create_file(ctx, "raw.czi", await seed.create_folder(ctx, "D"))
+    acquired = await seed.create_array_dataset(
+        ctx, "Acquired", axes=seed.YX_AXES, shapes=[[64, 64]]
+    )
+    await sync_to_async(models.FileLink.objects.create)(
+        file=raw,
+        dataset=acquired,
+        direction=enums.FileLinkDirectionChoices.SOURCE.value,
+        organization=ctx.request.organization,
+    )
+    ids = {"raw": str(raw.pk), "acquired": str(acquired.pk)}
+    ids["A1"] = await _made(ctx, "A1", ids["acquired"], "a")
+    ids["A2"] = await _made(ctx, "A2", ids["A1"], "a")
+    ids["B1"] = await _made(ctx, "B1", ids["A2"], "b")
+    ids["B2"] = await _made(ctx, "B2", ids["A1"], "b")
+    ids["A3"] = await _made(ctx, "A3", ids["B2"], "a")
+    ids["H"] = await _made(ctx, "H", ids["A1"], None)
+    ids["B3"] = await _made(ctx, "B3", ids["H"], "b")
+    ids["B4"] = await _made(ctx, "B4", ids["acquired"], "b")
+    return ids
+
+
+def _expected(
+    root: tuple[str, int], steps: list[lineage_logic.PathStep], org: Organization
+) -> tuple[set[str], dict[str, set[int]]]:
+    """By brute force: every way down from ``root`` and every way of meeting ``steps`` on it."""
+    full = lineage_logic.lineage(root, organization=org, up=0, down=10)
+    nodes = {node.key: node for node in full.nodes}
+    children: dict[str, list[str]] = {}
+    action: dict[str, str | None] = {}
+    for edge in full.edges:
+        parent = f"{edge.parent[0]}:{edge.parent[1]}"
+        child = f"{edge.child[0]}:{edge.child[1]}"
+        children.setdefault(parent, []).append(child)
+        action[child] = edge.action_hash
+
+    def meets(key: str, step: lineage_logic.PathStep) -> bool:
+        node = nodes[key]
+        return (
+            (step.app is None or node.app == step.app)
+            and (step.action is None or action.get(key) == step.action)
+            and (step.kinds is None or node.kind in step.kinds)
+        )
+
+    path = steps or [lineage_logic.PathStep()]
+    shown: set[str] = {f"{root[0]}:{root[1]}"}
+    matched: dict[str, set[int]] = {}
+    ways = [[f"{root[0]}:{root[1]}"]]
+    while ways:
+        way = ways.pop()
+        ways.extend([*way, child] for child in children.get(way[-1], []))
+        # The way ends in the last step's match: choose where every step met it.
+        for at in itertools.combinations(range(1, len(way)), len(path)):
+            if at[-1] != len(way) - 1:
+                continue
+            previous = (0, *at[:-1])
+            if all(
+                meets(way[i], step) and (not step.direct or i == before + 1)
+                for i, before, step in zip(at, previous, path, strict=True)
+            ):
+                shown.update(way)
+                for number, i in enumerate(at, start=1):
+                    matched.setdefault(way[i], set()).add(number)
+    return shown, matched
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_the_walk_answers_what_every_way_down_answers(
+    authenticated_context: HttpContext,
+) -> None:
+    """Under ``[a, direct b]`` the way is A1 → A2 → B1: matched through the second ``a``, which a
+    walk that advanced at the first match would have lost."""
+    ids = await _graph(authenticated_context)
+    a = lineage_logic.PathStep(action="sha-a")
+    b = lineage_logic.PathStep(action="sha-b")
+    direct_b = lineage_logic.PathStep(action="sha-b", direct=True)
+    paths = [
+        [],
+        [a],
+        [b],
+        [a, b],
+        [a, direct_b],
+        [direct_b],
+        [a, a],
+        [b, a],
+        [lineage_logic.PathStep(app="static_app"), direct_b],
+        [lineage_logic.PathStep(kinds=("dataset",), direct=True), a],
+        [a, lineage_logic.PathStep(app="nobody")],
+    ]
+
+    def check() -> None:
+        org = Organization.objects.get(identifier=ORG)
+        for root in (("file", int(ids["raw"])), ("dataset", int(ids["acquired"]))):
+            for steps in paths:
+                got = lineage_logic.derived(root, steps, organization=org)
+                shown, matched = _expected(root, steps, org)
+                assert {node.key for node in got.nodes} == shown, (root, steps)
+                assert {
+                    node.key: set(node.steps) for node in got.nodes if node.steps
+                } == matched, (root, steps)
+
+        # The one it is about, spelled out.
+        got = lineage_logic.derived(
+            ("dataset", int(ids["acquired"])), [a, direct_b], organization=org
+        )
+        assert {node.key: node.steps for node in got.nodes} == {
+            f"dataset:{ids['acquired']}": [],
+            f"dataset:{ids['A1']}": [1],
+            f"dataset:{ids['A2']}": [1],
+            f"dataset:{ids['B1']}": [2],
+            f"dataset:{ids['B2']}": [2],
+        }
+
+    await sync_to_async(check)()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_the_api_draws_the_ways_with_their_edges(
+    authenticated_context: HttpContext,
+) -> None:
+    """From the file: the ingest in between needs no step. Every edge among the nodes, none beyond."""
+    ids = await _graph(authenticated_context)
+    result = await schema.execute(
+        DERIVED,
+        context_value=authenticated_context,
+        variable_values={
+            "start": {"kind": "FILE", "id": ids["raw"]},
+            "steps": [{"action": "sha-a"}, {"action": "sha-b", "direct": True}],
+        },
+    )
+    assert not result.errors, result.errors
+    assert result.data is not None
+    answer = result.data["derivedLineage"]
+    assert answer["root"] == f"file:{ids['raw']}"
+    assert {node["key"]: node["steps"] for node in answer["nodes"]} == {
+        f"file:{ids['raw']}": [],
+        f"dataset:{ids['acquired']}": [],
+        f"dataset:{ids['A1']}": [1],
+        f"dataset:{ids['A2']}": [1],
+        f"dataset:{ids['B1']}": [2],
+        f"dataset:{ids['B2']}": [2],
+    }
+    assert {(edge["source"], edge["target"]) for edge in answer["edges"]} == {
+        (f"file:{ids['raw']}", f"dataset:{ids['acquired']}"),
+        (f"dataset:{ids['acquired']}", f"dataset:{ids['A1']}"),
+        (f"dataset:{ids['A1']}", f"dataset:{ids['A2']}"),
+        (f"dataset:{ids['A2']}", f"dataset:{ids['B1']}"),
+        (f"dataset:{ids['A1']}", f"dataset:{ids['B2']}"),
+    }
+    assert answer["truncated"] is False
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_the_path_is_one_walk_whatever_it_finds(
+    authenticated_context: HttpContext,
+) -> None:
+    """One statement walks, and the steps ride as parameters: no list of what it found."""
+    ids = await _graph(authenticated_context)
+
+    def walks(steps: list[lineage_logic.PathStep]) -> list[str]:
+        org = Organization.objects.get(identifier=ORG)
+        with CaptureQueriesContext(connection) as captured:
+            lineage_logic.derived(
+                ("dataset", int(ids["acquired"])), steps, organization=org
+            )
+        return [
+            q["sql"] for q in captured.captured_queries if "parent_step" in q["sql"]
+        ]
+
+    few = await sync_to_async(walks)([lineage_logic.PathStep(action="sha-a")])
+    many = await sync_to_async(walks)([lineage_logic.PathStep()])
+    assert len(few) == len(many) == 1

@@ -1,5 +1,6 @@
 __all__ = [
     "lineage",
+    "derived_lineage",
     "descendants",
     "measured",
     "roots",
@@ -37,6 +38,7 @@ from core.types.lineage import (
     LineageNodeKind,
     LineageRootInput,
     LineageSlice,
+    LineageStepInput,
     MeasuredNode,
     RootFilter,
     RootNode,
@@ -67,9 +69,45 @@ def lineage(
         limit=limit,
         fanout=fanout,
     )
+    return _lineage_answer(f"{kind}:{instance.pk}", result)
 
+
+def derived_lineage(
+    info: Info,
+    start: LineageRootInput,
+    steps: list[LineageStepInput] | None = None,
+    depth: int = 8,
+    limit: int = 300,
+    fanout: int = 50,
+) -> Lineage:
+    """What was made from one container or file along a path; see :func:`core.logic.lineage.derived`."""
+    kind = LineageNodeKind(start.kind).value
+    instance = get_for_org(lineage_logic.model_of(kind), info, id=start.id)
+    result = lineage_logic.derived(
+        (kind, instance.pk),
+        [
+            lineage_logic.PathStep(
+                app=step.app or None,
+                action=step.action or None,
+                kinds=tuple(LineageNodeKind(k).value for k in step.kinds)
+                if step.kinds
+                else None,
+                direct=step.direct,
+            )
+            for step in steps or []
+        ],
+        organization=organization_row(info.context.request.organization),
+        depth=depth,
+        limit=limit,
+        fanout=fanout,
+    )
+    return _lineage_answer(f"{kind}:{instance.pk}", result)
+
+
+def _lineage_answer(root: str, result: lineage_logic.Lineage) -> Lineage:
+    """A walk's graph as the API draws it."""
     return Lineage(
-        root=f"{kind}:{instance.pk}",
+        root=strawberry.ID(root),
         nodes=[
             LineageNode(
                 key=node.key,
@@ -121,6 +159,7 @@ def lineage(
                 creator=strawberry.ID(node.creator)
                 if node.creator is not None
                 else None,
+                steps=node.steps,
             )
             for node in result.nodes
         ],
