@@ -6,7 +6,6 @@ First what this place already links to, then what was linked lately from places 
 things made around the data's acquisition, nearest first.
 """
 
-import re
 from datetime import datetime, timedelta
 
 import strawberry
@@ -340,16 +339,8 @@ def thing_options(
     return [option for _, option in ranked[:limit]]
 
 
-_NUMBERED = re.compile(r"(\d+)\s*$")
-
-
 def next_thing_name(info: Info, kind: strawberry.ID) -> str:
     """A name for a new thing of a kind: its label and the next number after its things' (`Sample 13`)."""
-    the_kind = get_for_org(models.EntityKind, info, pk=kind)
-    names = (
-        for_org(models.Entity, info)
-        .filter(kind=the_kind)
-        .values_list("name", flat=True)
-    )
-    numbers = [int(m.group(1)) for name in names if (m := _NUMBERED.search(name))]
-    return f"{the_kind.label} {max(numbers, default=len(numbers)) + 1}"
+    from entity import logic
+
+    return logic.next_name(get_for_org(models.EntityKind, info, pk=kind))

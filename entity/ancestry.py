@@ -1,14 +1,17 @@
 """The `part_of` tree as a table (`EntityAncestry`): every walk up or down is a join, never a loop.
 
-An entity's rows are written once, when it is made, from its `part_of` chain; `part_of` is never
-changed afterwards. A row for every ancestor and for itself (depth 0), so "it or what it is part
-of" and "it or its parts" are one condition each. `rebuild` derives the whole table from
-`part_of` again: what `repair_entity_tables` runs, and what migration 0030 ran first.
+An entity's rows are written when it is made, from its `part_of` chain. `part_of` is set at
+most once more, from nothing (`setPartOf`: a structure marked before anyone said what it is in),
+and never moved, so the table only grows: `attach` adds what the new parent implies for the
+entity and everything below it. A row for every ancestor and for itself (depth 0), so "it or
+what it is part of" and "it or its parts" are one condition each. `rebuild` derives the whole
+table from `part_of` again: what `repair_entity_tables` runs, and what migration 0030 ran first.
 """
 
 from collections.abc import Iterable
 
 from django.db import connection
+from django.db.backends.utils import CursorWrapper
 from django.db.models import QuerySet
 
 from entity import models
@@ -25,10 +28,44 @@ def _tables() -> tuple[str, str]:
     )
 
 
+def _hold_chain(cursor: CursorWrapper, entity_id: int) -> None:
+    """Key-share lock every thing up a new entity's chain, until the chain locked is the chain there is.
+
+    `attach` locks the thing it hangs and its new parent for update, so a part made below
+    either meanwhile waits here and then reads the chain that attach left. Read again after
+    each wait: the thing at the top may have gained a parent while we waited for it.
+    """
+    _, entity = _tables()
+    held: list[int] = []
+    for _ in range(MAX_DEPTH):
+        cursor.execute(
+            f"""
+            WITH RECURSIVE up(id, depth) AS (
+                SELECT part_of_id, 1 FROM {entity} WHERE id = %s AND part_of_id IS NOT NULL
+                UNION ALL
+                SELECT e.part_of_id, up.depth + 1 FROM {entity} e
+                JOIN up ON e.id = up.id
+                WHERE e.part_of_id IS NOT NULL AND up.depth < %s
+            )
+            SELECT id FROM up ORDER BY id
+            """,
+            [entity_id, MAX_DEPTH],
+        )
+        chain = [row[0] for row in cursor.fetchall()]
+        if chain == held:
+            return
+        cursor.execute(
+            f"SELECT id FROM {entity} WHERE id = ANY(%s) ORDER BY id FOR KEY SHARE",
+            [chain],
+        )
+        held = chain
+
+
 def write(entity_id: int) -> None:
     """The rows of one new entity: itself and each thing up its `part_of` chain."""
     ancestry, entity = _tables()
     with connection.cursor() as cursor:
+        _hold_chain(cursor, entity_id)
         cursor.execute(
             f"""
             WITH RECURSIVE up(id, depth) AS (
@@ -44,6 +81,23 @@ def write(entity_id: int) -> None:
             """,
             [entity_id, MAX_DEPTH, entity_id],
         )
+
+
+def attach(entity_id: int, parent_id: int) -> int:
+    """The rows an entity that was part of nothing gains under ``parent_id``: every one of its parts, itself included, below the parent and everything the parent is in. Returns the rows added."""
+    ancestry, _ = _tables()
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"""
+            INSERT INTO {ancestry} (ancestor_id, descendant_id, depth)
+            SELECT up.ancestor_id, down.descendant_id, down.depth + 1 + up.depth
+            FROM {ancestry} down, {ancestry} up
+            WHERE down.ancestor_id = %s AND up.descendant_id = %s
+            ON CONFLICT (descendant_id, ancestor_id) DO NOTHING
+            """,
+            [entity_id, parent_id],
+        )
+        return cursor.rowcount
 
 
 #: Every (ancestor, descendant, depth) `part_of` implies, as SQL.

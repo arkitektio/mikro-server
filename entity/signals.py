@@ -1,6 +1,7 @@
 """What keeps the entity app's derived tables in step with their writers.
 
-* `EntityAncestry`: written as an entity is made (`part_of` never changes after).
+* `EntityAncestry`: written as an entity is made; `setPartOf` adds its rows itself, before the
+  save whose receiver refreshes the channel facts of what is measured in or below it.
 * `ChannelFact`: every input of a dataset's labelling refreshes the datasets it reaches, in the
   same transaction (`entity.channel_facts`). Not on the way out of a dataset, a kind or an
   organization: what would be refreshed is going too, and a fact written then would outlive

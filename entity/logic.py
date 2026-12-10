@@ -706,6 +706,84 @@ def check_kind_lists(kind: models.EntityKind, values: dict) -> None:
 # --- the part_of tree -----------------------------------------------------------------------
 
 
+def set_part_of(info: Info, *, entity: str, part_of: str) -> models.Entity:
+    """Say once what a thing that was part of nothing is in: ``entity`` and its parts go below ``part_of``.
+
+    Never a move: a thing already in something keeps it (asking for the same is no change). Both
+    rows are locked, entities in pk order as every write on the tree takes them, so two of these
+    cannot cross into a cycle and a part made meanwhile below either waits (`ancestry.write`).
+    The caller holds the transaction.
+    """
+    thing = get_for_org(models.Entity, info, pk=entity)
+    parent = get_for_org(models.Entity, info, pk=part_of)
+    if thing.pk == parent.pk:
+        raise ValueError(f"'{thing.name}' cannot be part of itself")
+    locked = {
+        row.pk: row
+        for row in models.Entity.objects.select_for_update()
+        .filter(pk__in=[thing.pk, parent.pk])
+        .order_by("pk")
+    }
+    thing, parent = locked[thing.pk], locked[parent.pk]
+    if thing.part_of_id is not None:
+        if thing.part_of_id == parent.pk:
+            return thing
+        raise ValueError(
+            f"'{thing.name}' is already part of entity {thing.part_of_id}: what a thing is part of is said once, never moved"
+        )
+    if models.EntityAncestry.objects.filter(
+        ancestor_id=thing.pk, descendant_id=parent.pk
+    ).exists():
+        raise ValueError(
+            f"'{parent.name}' is part of '{thing.name}': it cannot also hold it"
+        )
+    below = (
+        models.EntityAncestry.objects.filter(ancestor_id=thing.pk)
+        .order_by("-depth")
+        .values_list("depth", flat=True)
+        .first()
+    ) or 0
+    above = (
+        models.EntityAncestry.objects.filter(descendant_id=parent.pk)
+        .order_by("-depth")
+        .values_list("depth", flat=True)
+        .first()
+    ) or 0
+    if below + 1 + above > ancestry.MAX_DEPTH:
+        raise ValueError(
+            f"Under '{parent.name}' the tree would be {below + 1 + above} deep; {ancestry.MAX_DEPTH} at most"
+        )
+    # The rows first: saving refreshes the channel facts of what is measured in or below it,
+    # and those read what it is now part of.
+    ancestry.attach(thing.pk, parent.pk)
+    thing.part_of = parent
+    thing.save(update_fields=["part_of"])
+    return thing
+
+
+def next_name(kind: models.EntityKind) -> str:
+    """A name for a new thing of a kind: its label and the next number after its things' (`Sample 13`).
+
+    Two callers asking at once get the same answer; one about to make the thing locks the kind
+    first (`lock_kind`), so the second asks after the first's thing is committed.
+    """
+    names = models.Entity.objects.filter(kind=kind).values_list("name", flat=True)
+    numbers = [int(m.group(1)) for name in names if (m := _NUMBERED.search(name))]
+    return f"{kind.label} {max(numbers, default=len(numbers)) + 1}"
+
+
+_NUMBERED = re.compile(r"(\d+)\s*$")
+
+
+def lock_kind(kind: models.EntityKind) -> models.EntityKind:
+    """Hold a kind until the transaction ends: what names its next thing is asked one at a time.
+
+    NO KEY: a row naming the kind (an entity of it, a fact) key-shares it at commit, and must not
+    wait on a name being picked.
+    """
+    return models.EntityKind.objects.select_for_update(no_key=True).get(pk=kind.pk)
+
+
 def _tree(ids: Iterable[int], *, down: bool, depth: int) -> set[int]:
     """``ids`` and everything below them (``down``) or above them, ``depth`` hops at most."""
     start = list({int(i) for i in ids})

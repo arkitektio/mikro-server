@@ -577,6 +577,7 @@ class Entity(Described, Made):
         related_name="parts",
         help_text="The one thing this is part of: a tree",
     )
+    part_of_id: int | None
     frame = models.ForeignKey(
         "core.CoordinateSystem",
         on_delete=models.SET_NULL,
@@ -632,8 +633,9 @@ class Entity(Described, Made):
 class EntityAncestry(models.Model):
     """One row per entity and each thing it is part of, itself included at depth 0: a `part_of` walk is a join.
 
-    Written when an entity is made (`part_of` is never changed afterwards), gone with it by
-    CASCADE; `repair_entity_tables` rebuilds it from `part_of`.
+    Written when an entity is made; `part_of` is set at most once more, from nothing
+    (`setPartOf`), and never moved, so the rows only grow (`ancestry.attach`). Gone with the
+    entity by CASCADE; `repair_entity_tables` rebuilds it from `part_of`.
     """
 
     ancestor = models.ForeignKey(

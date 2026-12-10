@@ -196,13 +196,25 @@ Queries that start from data live there too, as mention filters and fields. Kind
 REAGENT, OTHER); a `MeasurementEvent` is one acquisition, linked through MEASURES mentions (`event`, `region`). A `Project` holds
 entities (many-to-many); their parts are in it too (`entities(filters: {project})`, `projects(filters: {entity})`).
 
+**A structure is marked, never measured** (`entity/marking.py`): it lies in the sample the
+data under a shape measures (`subjects`, the nearest and most specific; several are never guessed
+between, the caller names one). `createInstanceMention(newEntity:)` makes the structure and its
+first mark in one transaction, named with its kind locked (`logic.lock_kind`, `next_name`) and
+placed in that sample; `markingOptions` lists what a shape not yet drawn may be, judging a
+linkable's `requires` on the descriptors the shape will have (`features.Place.descriptors`,
+mirrored from `requires_q`). That a subject or specimen is not offered is the picker's choice:
+the server lets a shape mark any kind (a slice outlined on a slide overview).
+
 **Asking data by what it is about is one statement.** Every filter hop hands Postgres a
 subquery, never a Python id list: `measuredArrayDatasets(filters: {about: EntityFilter})` →
 `underwent` (protocol optional, `applied: EntityFilter`, `before` strict) → `storedIn`
 (`inherited`: the nearest placed of an entity and what it is part of) → `carries` (a recursive
 closure over BEARS, kind-level and each entity's own column). The `part_of` tree is the
 `EntityAncestry` table (a row per entity and each thing it is part of, itself at depth 0,
-written when the entity is made); `Participant.direction` stores its role's direction so
+written when the entity is made). `part_of` is set at most once more, from nothing
+(`setPartOf`), never moved: the rows only grow (`ancestry.attach`), the thing and its new parent
+are locked for update and a new entity key-shares its chain while it writes, so neither misses
+the other (`tests/test_marking.py` races them). `Participant.direction` stores its role's direction so
 APPLIED is SQL. `tests/test_entity_search.py` holds the sentence to one data statement whose
 parameters do not grow with what it finds -- a hop that builds a list breaks it. The home page
 asks the same through `measuredRoots(filters: MeasuredRootFilter)` -- `roots`' filter plus

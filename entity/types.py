@@ -368,6 +368,39 @@ _CURRENT_PLACEMENT_PREFETCH = lambda info: Prefetch(  # noqa: E731
     to_attr=_CURRENT_PLACEMENT_ATTR,
 )
 
+#: Where `Entity.sample` and `Entity.subject` find what it is in, nearest first, on a page of entities.
+_SAMPLED_IN_ATTR = "_prefetched_sampled_in"
+_SAMPLED_IN_PREFETCH = lambda info: Prefetch(  # noqa: E731
+    "ancestor_links",
+    queryset=models.EntityAncestry.objects.filter(
+        depth__gte=1,
+        ancestor__kind__category__in=[
+            enums.KindCategoryChoices.SPECIMEN.value,
+            enums.KindCategoryChoices.SUBJECT.value,
+        ],
+    )
+    .select_related("ancestor__kind")
+    .order_by("depth"),
+    to_attr=_SAMPLED_IN_ATTR,
+)
+
+
+def _nearest_in(entity: models.Entity, category: str) -> models.Entity | None:
+    """The nearest thing ``entity`` is part of whose kind is of ``category``."""
+    links = getattr(entity, _SAMPLED_IN_ATTR, None)
+    if links is None:
+        links = (
+            models.EntityAncestry.objects.filter(
+                descendant=entity, depth__gte=1, ancestor__kind__category=category
+            )
+            .select_related("ancestor__kind")
+            .order_by("depth")[:1]
+        )
+    return next(
+        (link.ancestor for link in links if link.ancestor.kind.category == category),
+        None,
+    )
+
 
 @kante.django_type(
     models.Entity,
@@ -493,6 +526,30 @@ class Entity(OrgScoped):
         if found is not None:
             return cast("Placement | None", found[0] if found else None)
         return cast("Placement | None", storage.current_placement(entity))
+
+    @kante.django_field(
+        prefetch_related=[_SAMPLED_IN_PREFETCH],
+        description="The nearest thing it is part of that is a SPECIMEN: the slice a cell lies in; null when none",
+    )
+    def sample(self, info: Info) -> "Entity | None":
+        return cast(
+            "Entity | None",
+            _nearest_in(
+                cast(models.Entity, self), enums.KindCategoryChoices.SPECIMEN.value
+            ),
+        )
+
+    @kante.django_field(
+        prefetch_related=[_SAMPLED_IN_PREFETCH],
+        description="The nearest thing it is part of that is a SUBJECT: the animal a slice was cut from; null when none",
+    )
+    def subject(self, info: Info) -> "Entity | None":
+        return cast(
+            "Entity | None",
+            _nearest_in(
+                cast(models.Entity, self), enums.KindCategoryChoices.SUBJECT.value
+            ),
+        )
 
     @kante.django_field(
         description="Where it has been: its placements, newest first, the current one included"

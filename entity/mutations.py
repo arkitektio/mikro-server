@@ -14,7 +14,17 @@ from core.input_unions import prose_errors
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.mutations._generic import assert_app_may_delete
 from core.scoping import get_for_org
-from entity import enums, features, logic, measuring, models, readouts, relations, types
+from entity import (
+    enums,
+    features,
+    logic,
+    marking,
+    measuring,
+    models,
+    readouts,
+    relations,
+    types,
+)
 from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
 from kanne_server import scalars as kanne_scalars
@@ -339,7 +349,7 @@ def create_entity(info: Info, input: CreateEntityInput) -> types.Entity:
 
 
 @strawberry.input(
-    description="Rename or redescribe an entity, set its frame or attributes (its expiry, what it bears of its own: the columns its kind marks). What it is part of is fixed"
+    description="Rename or redescribe an entity, set its frame or attributes (its expiry, what it bears of its own: the columns its kind marks). What it is part of is said once, with `setPartOf`"
 )
 class UpdateEntityInput:
     id: strawberry.ID
@@ -372,6 +382,24 @@ def update_entity(info: Info, input: UpdateEntityInput) -> types.Entity:
     if input.frame is not None:
         entity.frame = get_for_org(core_models.CoordinateSystem, info, pk=input.frame)
     entity.save()
+    return cast(types.Entity, entity)
+
+
+@strawberry.input(
+    description="Say what a thing that is part of nothing is in: a structure marked before anyone said which sample it lies in"
+)
+class SetPartOfInput:
+    entity: strawberry.ID
+    part_of: strawberry.ID = strawberry.field(
+        description="The one thing it is part of from now on"
+    )
+
+
+def set_part_of(info: Info, input: SetPartOfInput) -> types.Entity:
+    with transaction.atomic():
+        entity = logic.set_part_of(
+            info, entity=str(input.entity), part_of=str(input.part_of)
+        )
     return cast(types.Entity, entity)
 
 
@@ -628,12 +656,38 @@ class MentionSourceInput:
 
 
 @strawberry.input(
-    description="Acquired data of a SUBJECT or SPECIMEN (MEASURES: an anchor or a scalar), or where a thing is (MARKS: a shape or an instance-mask label)"
+    description="A thing made with its first mention, in the same transaction: a mention refused takes it back"
+)
+class NewEntityInput:
+    kind: strawberry.ID | None = strawberry.field(
+        default=None, description="Its kind, by id"
+    )
+    kind_key: str | None = strawberry.field(
+        default=None,
+        description="Its kind, by key, made on first ask; for a MARKS a STRUCTURE (a kind still OTHER becomes one)",
+    )
+    name: str | None = strawberry.field(
+        default=None,
+        description="Its name; left out, its kind's next (`Neuron 8`), picked with the kind locked so two at once never share one",
+    )
+    part_of: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="What it is in; left out, for a MARKS of a kind that is not measured, the sample the data under the source measures (the most specific, nearest one; several are refused, none leaves it in nothing)",
+    )
+
+
+@strawberry.input(
+    description="Acquired data of a SUBJECT or SPECIMEN (MEASURES: an anchor or a scalar), or where a thing is (MARKS: a shape or an instance-mask label). The thing is `entity`, or one made with it from `newEntity`"
 )
 class CreateInstanceMentionInput:
     verb: enums.InstanceVerb
-    entity: strawberry.ID
     source: MentionSourceInput
+    entity: strawberry.ID | None = strawberry.field(
+        default=None, description="The thing; or `newEntity`"
+    )
+    new_entity: NewEntityInput | None = strawberry.field(
+        default=None, description="A new thing, made with this mention; or `entity`"
+    )
     measurement: strawberry.ID | None = strawberry.field(
         default=None,
         description="(MEASURES) The measurement that acquired the data (default: its other data's, else a new one over its acquisition window)",
@@ -654,20 +708,37 @@ class CreateInstanceMentionInput:
 def create_instance_mention(
     info: Info, input: CreateInstanceMentionInput
 ) -> types.InstanceMention:
+    if (input.entity is None) == (input.new_entity is None):
+        raise ValueError(
+            "Name the thing by `entity`, or make it with `newEntity`: exactly one"
+        )
     event = (
         get_for_org(models.MeasurementEvent, info, pk=input.measurement)
         if input.measurement
         else None
     )
-    mention = logic.create_instance_mention(
-        info,
-        verb=input.verb.value,
-        entity=input.entity,
-        source=input.source.spec(),
-        event=event,
-        region=logic.resolve_region(info, id=input.region, key=input.region_key),
-        feature=input.feature,
-    )
+    with transaction.atomic():
+        entity = input.entity
+        if input.new_entity is not None:
+            made = marking.new_entity(
+                info,
+                verb=input.verb.value,
+                source=input.source.spec(),
+                kind=input.new_entity.kind,
+                kind_key=input.new_entity.kind_key,
+                name=input.new_entity.name,
+                part_of=input.new_entity.part_of,
+            )
+            entity = str(made.pk)
+        mention = logic.create_instance_mention(
+            info,
+            verb=input.verb.value,
+            entity=cast(str, entity),
+            source=input.source.spec(),
+            event=event,
+            region=logic.resolve_region(info, id=input.region, key=input.region_key),
+            feature=input.feature,
+        )
     return cast(types.InstanceMention, mention)
 
 

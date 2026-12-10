@@ -227,11 +227,16 @@ def add_feature(kind: models.EntityKind, feature: dict) -> dict:
 
 @dataclass(frozen=True)
 class Place:
-    """What a link points from, as a feature's linkables judge it: an identifier and, for mikro's own, its row."""
+    """What a link points from, as a feature's linkables judge it: an identifier and, for mikro's own, its row.
+
+    A place not made yet (the shape about to be drawn) has no row; ``descriptors`` then say what
+    it will be, and a linkable's ``requires`` is judged on them.
+    """
 
     identifier: str
     row: Model | None
     name: str
+    descriptors: dict[str, Json] | None = None
 
 
 def place_of(name: str, fields: dict) -> Place:
@@ -271,13 +276,51 @@ def _fits_linkable(place: Place, linkable: dict) -> bool:
     if not requirements:
         return True
     if place.row is None:
-        return False
+        if place.descriptors is None:
+            return False
+        stated = place.descriptors
+        return all(_holds(stated, requirement) for requirement in requirements)
     model = type(place.row)
     return (
         model._default_manager.filter(pk=place.row.pk)  # type: ignore[attr-defined]
         .filter(_service().requires(model, requirements))
         .exists()
     )
+
+
+def _contains(have: Json, want: Json) -> bool:
+    """JSONB containment (``@>``) of one stored value, as ``requires_q`` asks it in SQL."""
+    if isinstance(have, dict) and isinstance(want, dict):
+        return all(k in have and _contains(have[k], v) for k, v in want.items())
+    if isinstance(have, list) and isinstance(want, list):
+        return all(any(_contains(h, w) for h in have) for w in want)
+    if isinstance(have, bool) or isinstance(want, bool):
+        return type(have) is type(want) and have == want
+    return have == want
+
+
+def _holds(descriptors: dict[str, Json], requirement: Requirement) -> bool:
+    """One requirement against descriptors held in hand: what ``requires_q`` asks of a stored row."""
+    key, value, operator = requirement.key, requirement.value, requirement.operator
+    present = key in descriptors
+    have = descriptors.get(key)
+    if operator in ("EQUALS", "MATCHES"):
+        return present and _contains(have, value)
+    if operator == "NOT_EQUALS":
+        return present and not _contains(have, value)
+    if operator in ("IN", "NOT_IN"):
+        members = value if isinstance(value, list) else []
+        hit = present and any(_contains(have, member) for member in members)
+        return hit if operator == "IN" else present and not hit
+    if operator == "CONTAINS":
+        return present and _contains(have, [value])
+    if operator == "EXISTS":
+        return present if value is not False else not present
+    if not present or isinstance(have, bool) or not isinstance(have, (int, float)):
+        return False
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return have >= value if operator == "GTE" else have <= value
 
 
 def _spelled(linkable: dict) -> str:

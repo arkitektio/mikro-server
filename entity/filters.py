@@ -362,6 +362,20 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         )
         return Q(**{f"{prefix}id__in": parts})
 
+    @kante.filter_field(
+        description="True: only entities part of a SPECIMEN or SUBJECT, at any depth; false: only those part of none (with `category: [STRUCTURE]`, the structures nobody said a sample of)"
+    )
+    def in_sample(self, info: Info, value: bool, prefix: str) -> Q:
+        sampled = models.EntityAncestry.objects.filter(
+            depth__gte=1,
+            ancestor__kind__category__in=[
+                enums.KindCategoryChoices.SPECIMEN.value,
+                enums.KindCategoryChoices.SUBJECT.value,
+            ],
+        ).values("descendant_id")
+        inside = Q(**{f"{prefix}id__in": sampled})
+        return inside if value else ~inside
+
     @kante.filter_field(description="Only the entities of a project")
     def project(self, info: Info, value: InProjectInput, prefix: str) -> Q:
         project = get_for_org(models.Project, info, pk=value.project)

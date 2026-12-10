@@ -32,6 +32,7 @@ UPDATE_KIND = "mutation U($input: UpdateEntityKindInput!) { updateEntityKind(inp
 UPDATE_ENTITY = (
     "mutation U($input: UpdateEntityInput!) { updateEntity(input: $input) { id } }"
 )
+SET_PART_OF = "mutation S($input: SetPartOfInput!) { setPartOf(input: $input) { id } }"
 DELETE_INSTANCE = "mutation D($id: ID!) { deleteInstanceMention(input: {id: $id}) }"
 MEASURE = "mutation M($input: RecordMeasurementInput!) { recordMeasurement(input: $input) { id } }"
 ATTACH = "mutation A($input: CreateCoordinateAnchorInput!) { createCoordinateAnchor(input: $input) { id } }"
@@ -240,6 +241,24 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     await spectrum.asave()
     await oracle.holds("the spectrum back")
 
+    # A slice measured before anyone said what it was cut from: put under the mouse, it shows YFP.
+    loose = {"kindKey": "Slice", "name": "Slice 10"}
+    late_slice = (await run(ctx, ENTITY, {"input": loose}))["createEntity"]["id"]
+    late = await seed.create_array_dataset(ctx, "late reporter", shapes=[[1, 8, 8]])
+    l_c0 = await core_models.CoordinateAnchor.objects.acreate(
+        dataset=late, organization=org, coordinates={"c": 0}
+    )
+    await core_models.OptikitState.objects.acreate(
+        anchor=l_c0, state={"channel": {"excitation": 514_000, "emission": 527_000}}
+    )
+    measures = {"entity": late_slice, "source": {"anchor": str(l_c0.pk)}}
+    await run(ctx, INSTANCE, {"input": {"verb": "MEASURES", **measures}})
+    await oracle.holds("a slice of nothing measured")
+    assert (0, "FLUOROPHORE", "YFP") not in await shown(late)
+    await run(ctx, SET_PART_OF, {"input": {"entity": late_slice, "partOf": mouse}})
+    await oracle.holds("the slice put under the mouse")
+    assert (0, "FLUOROPHORE", "YFP") in await shown(late)
+
     # Who sees what: blind to the mouse's column, the reporter channel is not found for you.
     design = {
         "name": "Reporter study",
@@ -249,9 +268,8 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     }
     await run(ctx, DESIGN, {"input": design})
     asked = {"channel": {"fluorophore": yfp}}
-    assert (await run(ctx, FIND, {"filters": asked}))["measuredArrayDatasets"] == [
-        {"name": "reporter"}
-    ]
+    found = (await run(ctx, FIND, {"filters": asked}))["measuredArrayDatasets"]
+    assert sorted(d["name"] for d in found) == ["late reporter", "reporter"]
 
     # The measurement gone, nothing labels the reporter.
     await run(ctx, DELETE_INSTANCE, {"id": mention})
