@@ -831,47 +831,57 @@ class MeasuredArrayDatasetFilter(core_filters.ArrayDatasetFilter):
         description="Only datasets measuring (a MEASURES mention on any of their anchors) an entity matching this: what it was the image of"
     )
     def about(self, info: Info, value: EntityFilter, prefix: str) -> Q:
-        measured = models.InstanceMention.objects.filter(
-            verb=enums.InstanceVerbChoices.MEASURES,
-            anchor__isnull=False,
-            entity_id__in=matching(info, value),
-        ).values("anchor__dataset_id")
-        return Q(**{f"{prefix}pk__in": measured})
+        return Q(**{f"{prefix}pk__in": measuring(info, value)})
 
     @kante.filter_field(
         description="Only datasets with a channel known to show `shows` and/or to detect `fluorophore` (both on one channel), with one of `evidence` if given. Read from the stored labelling; a fact resting on a column you are blind to is not shown"
     )
     def channel(self, info: Info, value: ChannelInput, prefix: str) -> Q:
-        from entity import blinding
+        return Q(**{f"{prefix}pk__in": showing(info, value)})
 
-        hidden = carrying.blinded_bearers(
-            blinding.view_of(info).attributes,
-            info.context.request.organization,
-            ("BEARS", "BINDS", "FLUORESCES"),
-        )
-        facts = models.ChannelFact.objects.exclude(relied_on__overlap=hidden)
-        if value.evidence:
-            facts = facts.filter(evidence__in=[e.value for e in value.evidence])
-        role = enums.ChannelFactRoleChoices
-        wanted = [
-            (role.SHOWS, value.shows),
-            (role.FLUOROPHORE, value.fluorophore),
-        ]
-        wanted = [(r, k) for r, k in wanted if k is not None]
-        if not wanted:
-            raise ValueError("Say what the channel shows or detects")
-        (first_role, first_kind), *rest = wanted
-        found = facts.filter(role=first_role, kind_id=first_kind)
-        for other_role, other_kind in rest:
-            # The same channel: an index, or the one channel of a dataset without `c`.
-            found = found.filter(
-                Exists(
-                    facts.filter(
-                        Q(channel=OuterRef("channel")) | Q(channel__isnull=True),
-                        dataset_id=OuterRef("dataset_id"),
-                        role=other_role,
-                        kind_id=other_kind,
-                    )
+
+def measuring(info: Info, value: EntityFilter) -> QuerySet:
+    """The ids of the datasets measuring (a MEASURES mention on an anchor) an entity ``value`` admits: a subquery."""
+    return models.InstanceMention.objects.filter(
+        verb=enums.InstanceVerbChoices.MEASURES,
+        anchor__isnull=False,
+        entity_id__in=matching(info, value),
+    ).values("anchor__dataset_id")
+
+
+def showing(info: Info, value: ChannelInput) -> QuerySet:
+    """The ids of the datasets with a channel ``value`` describes, from the stored labelling,
+    hiding a fact that rests on a column the viewer is blind to: a subquery."""
+    from entity import blinding
+
+    hidden = carrying.blinded_bearers(
+        blinding.view_of(info).attributes,
+        info.context.request.organization,
+        ("BEARS", "BINDS", "FLUORESCES"),
+    )
+    facts = models.ChannelFact.objects.exclude(relied_on__overlap=hidden)
+    if value.evidence:
+        facts = facts.filter(evidence__in=[e.value for e in value.evidence])
+    role = enums.ChannelFactRoleChoices
+    wanted = [
+        (role.SHOWS, value.shows),
+        (role.FLUOROPHORE, value.fluorophore),
+    ]
+    wanted = [(r, k) for r, k in wanted if k is not None]
+    if not wanted:
+        raise ValueError("Say what the channel shows or detects")
+    (first_role, first_kind), *rest = wanted
+    found = facts.filter(role=first_role, kind_id=first_kind)
+    for other_role, other_kind in rest:
+        # The same channel: an index, or the one channel of a dataset without `c`.
+        found = found.filter(
+            Exists(
+                facts.filter(
+                    Q(channel=OuterRef("channel")) | Q(channel__isnull=True),
+                    dataset_id=OuterRef("dataset_id"),
+                    role=other_role,
+                    kind_id=other_kind,
                 )
             )
-        return Q(**{f"{prefix}pk__in": found.values("dataset_id")})
+        )
+    return found.values("dataset_id")

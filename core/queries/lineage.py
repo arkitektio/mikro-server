@@ -1,14 +1,27 @@
-__all__ = ["lineage", "descendants", "measured", "roots", "created_with_apps"]
+__all__ = [
+    "lineage",
+    "descendants",
+    "measured",
+    "roots",
+    "root_nodes",
+    "created_with_apps",
+]
+
+from typing import TYPE_CHECKING
 
 import strawberry
 from kante.types import Info
 from strawberry_django.pagination import OffsetPaginationInput
 
-from core import enums
+from core import enums, models
 from core.logic import lineage as lineage_logic
 from core.logic import measured as measured_logic
 from core.logic.organization import organization_row
 from core.scoping import get_for_org
+
+if TYPE_CHECKING:
+    from django.db.models import QuerySet
+
 from core.types.lineage import (
     CreatingApp,
     DescendantNode,
@@ -210,6 +223,18 @@ def roots(
     filters: RootFilter | None = None,
 ) -> list[RootNode]:
     """The newest parentless data; see :func:`core.logic.lineage.roots`."""
+    return root_nodes(info, kinds, pagination, filters)
+
+
+def root_nodes(
+    info: Info,
+    kinds: list[LineageNodeKind] | None,
+    pagination: OffsetPaginationInput | None,
+    filters: RootFilter | None,
+    datasets: "QuerySet[models.ArrayDataset] | None" = None,
+) -> list[RootNode]:
+    """:func:`roots`, kept to ``datasets`` when given: the array datasets another app decided
+    on, as a lazy queryset (a file by one of its series), see ``RootFilter.datasets``."""
     offset = (
         pagination.offset if pagination and isinstance(pagination.offset, int) else 0
     )
@@ -235,9 +260,10 @@ def roots(
             spec=tuple(spec.value for spec in filters.spec) if filters.spec else None,
             search=filters.search.strip() or None if filters.search else None,
             app=filters.app or None,
+            datasets=datasets,
         )
         if filters
-        else None,
+        else lineage_logic.RootFilter(datasets=datasets),
     )
     return [
         RootNode(

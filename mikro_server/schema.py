@@ -51,6 +51,7 @@ from entity import design_mutations as entity_design
 from entity import feature_options as entity_feature_options
 from entity import filters as entity_filters
 from entity import mutations as entity_mutations
+from entity import roots as entity_roots
 from entity import storage_mutations as entity_storage
 from entity import tags as entity_tags
 from entity import types as entity_types
@@ -492,6 +493,11 @@ class Query:
     roots = field(
         resolver=queries.roots,
         description="The newest parentless data, whatever its kind, newest first: what a home page lists. A root has no up-hop in `lineage` -- no derivation edge into another container and no file it was converted from; a file is one unless it was exported from a container. A file's converted series and a dataset's mask are not roots: they are reached from their parent, with `descendants`. Annotation collections are drawn rather than brought in and are never listed. `kinds` narrows it; the default is every other kind. `filters` narrows it further, by creator, collaboration, creation time and acquisition time; its `search` ranks by match instead of newest first",
+    )
+
+    measured_roots = field(
+        resolver=entity_roots.measured_roots,
+        description="`roots`, narrowed also by what the data is about: `filters.about` takes an entity filter (what the sample underwent, what was applied to it, where it is stored), `filters.channel` what a channel shows or detects. Only array data answers either -- a file by the series converted out of it -- so other kinds drop out while one is set",
     )
 
     created_with_apps = field(

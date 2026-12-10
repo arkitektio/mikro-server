@@ -188,7 +188,11 @@ closure over BEARS, kind-level and each entity's own column). The `part_of` tree
 `EntityAncestry` table (a row per entity and each thing it is part of, itself at depth 0,
 written when the entity is made); `Participant.direction` stores its role's direction so
 APPLIED is SQL. `tests/test_entity_search.py` holds the sentence to one data statement whose
-parameters do not grow with what it finds -- a hop that builds a list breaks it.
+parameters do not grow with what it finds -- a hop that builds a list breaks it. The home page
+asks the same through `measuredRoots(filters: MeasuredRootFilter)` -- `roots`' filter plus
+`about` and `channel`, in `entity/roots.py`: the entity app hands core's `roots` the matching
+datasets as a lazy queryset (`RootFilter.datasets`), spliced into its cached SQL after the
+cache, and a file answers by one of its series, like `spec` (`tests/test_measured_roots.py`).
 **Channel facts are stored** (`ChannelFact`, `DatasetLabelling`, internal: no structure): what
 `entity.labelling.compute` says each channel detects and shows, for nobody in particular, so
 `measuredArrayDatasets(filters: {channel: {shows, fluorophore}})` reads SQL. Their inputs

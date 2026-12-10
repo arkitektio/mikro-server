@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -46,6 +47,7 @@ from embeddings.search import query_vector
 if TYPE_CHECKING:
     from authentikate.models import Organization
     from django.db.backends.utils import CursorWrapper
+    from django.db.models import QuerySet
 
 #: The file's node key. A file has no coordinate system and keys to no container, so it is
 #: named here rather than in ``CONTAINERS``.
@@ -1301,6 +1303,9 @@ class RootFilter:
     ``search`` matches a name, ignoring case, anywhere in it; a file also matches by the name
     of a series converted out of it. A kind that carries an embedding also matches by meaning,
     and the result is ranked as ``embeddings.search.hybrid_search`` ranks, then newest first.
+    ``datasets`` is a set of array datasets the caller decided on (the entity app: what they
+    are about, what a channel shows), kept lazy: it joins the statement as a subquery and is
+    judged like ``spec`` -- a file by one of its series meeting it with the rest.
     """
 
     owner: str | None = None
@@ -1312,6 +1317,7 @@ class RootFilter:
     spec: tuple[str, ...] | None = None
     search: str | None = None
     app: str | None = None
+    datasets: QuerySet[models.ArrayDataset] | None = None
 
     @property
     def acquired(self) -> bool:
@@ -1393,6 +1399,33 @@ def _created_with_app_sql(model: type, pk_sql: str) -> str | None:
         f" WHERE h.{_q(_column(history, 'id'))} = {pk_sql} AND h.history_type = '+'"
         f" AND a.{_q(_column(App, 'identifier'))} = %(app)s)"
     )
+
+
+#: Where :attr:`RootFilter.datasets` goes in the cached statement: its SQL is the caller's, so
+#: it is put in after the cache (:func:`_with_datasets`), never part of the cache key.
+_DATASETS = "/*root-datasets*/"
+
+
+def _with_datasets(
+    sql: str, datasets: QuerySet[models.ArrayDataset]
+) -> tuple[str, dict[str, object]]:
+    """``sql`` with the datasets' subquery in place, and its parameters, named as ``sql``'s are."""
+    inner, values = datasets.values("pk").query.sql_with_params()
+    named: dict[str, object] = {}
+
+    def name(found: re.Match[str]) -> str:
+        if found.group(0) == "%%":
+            return "%%"
+        key = f"datasets_{len(named)}"
+        named[key] = values[len(named)]
+        return f"%({key})s"
+
+    inner = re.sub(r"%%|%s", name, inner)
+    if len(named) != len(values):
+        raise ValueError(
+            "The datasets' subquery does not bind each of its parameters once"
+        )
+    return sql.replace(_DATASETS, inner), named
 
 
 def _spec_sql(alias: str) -> str:
@@ -1485,7 +1518,7 @@ def _root_arm_filters(
         clauses.append(f"x.{created} <= %(created_before)s")
     # What only an array dataset carries: a file is judged by one of its series meeting all of it.
     acquired = "acquired_after" in shape or "acquired_before" in shape
-    if acquired or "spec" in shape:
+    if acquired or "spec" in shape or "datasets" in shape:
         if key == "dataset":
             on = "x"
         elif key == FILE:
@@ -1495,6 +1528,11 @@ def _root_arm_filters(
         series = [
             *([_acquired_sql(on, shape)] if acquired else []),
             *([_spec_sql(on)] if "spec" in shape else []),
+            *(
+                [f"{on}.{_q(models.ArrayDataset._meta.pk.column)} IN ({_DATASETS})"]
+                if "datasets" in shape
+                else []
+            ),
         ]
         clauses.append(
             " AND ".join(series)
@@ -1587,10 +1625,10 @@ def roots(
     limit, offset = max(1, min(limit, MAX_LIMIT)), max(0, offset)
     filters = filters or RootFilter()
     shape = _shape(filters)
-    params = {name: getattr(filters, name) for name in shape}
+    params = {name: getattr(filters, name) for name in shape if name != "datasets"}
     semantic = False
-    if "search" in params:
-        needle = params["search"].strip()
+    if filters.search is not None:
+        needle = filters.search.strip()
         # A literal substring: the LIKE wildcards in what was typed match only themselves.
         escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         params.update(
@@ -1608,10 +1646,14 @@ def roots(
     sql = _roots_sql(wanted, shape, semantic) if wanted else None
     if sql is None:
         return []
-    if "spec" in params:
-        params["spec"] = json.dumps(list(params["spec"]))
-    if "collaboration" in params:
-        params.update(_held_ids(wanted, params.pop("collaboration"), organization))
+    if filters.datasets is not None:
+        sql, inner = _with_datasets(sql, filters.datasets)
+        params.update(inner)
+    if filters.spec is not None:
+        params["spec"] = json.dumps(list(filters.spec))
+    if filters.collaboration is not None:
+        params.pop("collaboration")
+        params.update(_held_ids(wanted, filters.collaboration, organization))
     with connection.cursor() as cursor:
         cursor.execute(
             sql,
