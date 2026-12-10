@@ -276,6 +276,36 @@ async def test_the_volumes_of_what_was_stained_before_friday_and_is_in_the_basem
     assert "V2 late" in await find(ctx, either)
 
 
+async def test_what_kind_of_sample_counts_what_it_is_part_of(
+    authenticated_context: HttpContext,
+) -> None:
+    """A cell of a slice is the slice's; a slice of a mouse is the mouse's. `kinds` is the own kind only."""
+    ctx = authenticated_context
+    at = await seeded(ctx)
+
+    def within(kind: str) -> dict:
+        return {"about": {"withinKinds": [kind]}}
+
+    assert await find(ctx, within(at.cell_kind)) == ["V1 cell"]
+    assert await find(ctx, within(at.mouse_kind)) == [
+        "V6 slice moved out",
+        "V7 with its mouse",
+    ]
+    slices = await find(ctx, within(at.slice_kind))
+    assert "V1 cell" in slices and len(slices) == 8
+    assert await find(ctx, {"about": {"kinds": [at.mouse_kind]}}) == []
+    # Beside the rest of the sentence: the stained mouse slices in the basement.
+    assert await find(
+        ctx,
+        {
+            "about": {
+                **sentence(at, {"carries": at.af488})["about"],
+                "withinKinds": [at.mouse_kind],
+            }
+        },
+    ) == ["V7 with its mouse"]
+
+
 async def test_a_participant_written_without_its_direction_gets_it_from_the_repair_job(
     authenticated_context: HttpContext,
 ) -> None:
