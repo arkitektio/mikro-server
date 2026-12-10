@@ -1,6 +1,6 @@
 import datetime
 import math
-from typing import TYPE_CHECKING, Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Optional, cast
 
 import kante
 import strawberry
@@ -23,6 +23,7 @@ from core.logic import coords as coords_logic
 from core.logic import file_link as file_link_logic
 from core.logic import graph as graph_logic
 from core.logic import instrument as instrument_logic
+from core.logic import lineage as lineage_logic
 from core.logic import phasor as phasor_logic
 from core.logic import scene as scene_logic
 from core.logic.sizes import array_dataset_size_bytes
@@ -349,6 +350,13 @@ class ArrayDataset(OrgScoped):
     data_arrays: list["DataArray"] = kante.django_field(
         description="The multiscale data arrays belonging to this dataset"
     )
+
+    @kante.django_field(
+        description="Whether nothing is above it in its lineage -- no derivation edge into another container, no file it was converted from -- so it is what `roots` lists, and where `derivedLineage` asks from"
+    )
+    def is_lineage_root(self, info: Info) -> bool:
+        dataset = cast("models.ArrayDataset", self)
+        return lineage_logic.is_root("dataset", dataset.pk, dataset.organization_id)
 
     @kante.django_field(
         description="The dataset's INTRINSIC coordinate system: its level-0 pixel grid, the space every pyramid level and lens maps into and the space ROIs resolve against. Structural and unit-independent"

@@ -1097,6 +1097,21 @@ def _assemble(
 MAX_ROOTS = 100
 
 
+def is_root(kind: str, pk: int, organization_id: int) -> bool:
+    """Whether a node has nothing above it: no up-hop of the walk, the test :func:`roots` lists by.
+
+    What a page asks before it offers :func:`derived` from here. One statement.
+    """
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT NOT EXISTS (SELECT 1 FROM ({_step('n', down=False)}) up LIMIT 1)"
+            " FROM (SELECT %(kind)s::text AS kind, %(pk)s::text AS pk) n",
+            {"kind": kind, "pk": str(pk), "org": organization_id},
+        )
+        row = cursor.fetchone()
+    return bool(row and row[0])
+
+
 #: Steps one path takes.
 MAX_STEPS = 6
 #: Rows one path walk may visit: a state is a node at a step, reached from a parent state.

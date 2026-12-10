@@ -240,3 +240,36 @@ async def test_the_path_is_one_walk_whatever_it_finds(
     few = await sync_to_async(walks)([lineage_logic.PathStep(action="sha-a")])
     many = await sync_to_async(walks)([lineage_logic.PathStep()])
     assert len(few) == len(many) == 1
+
+
+ROOTS = """
+query R($file: ID!, $acquired: ID!, $derived: ID!) {
+  file(id: $file) { isLineageRoot }
+  acquired: arrayDataset(id: $acquired) { isLineageRoot }
+  derived: arrayDataset(id: $derived) { isLineageRoot }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_page_knows_whether_it_is_a_root(
+    authenticated_context: HttpContext,
+) -> None:
+    """The file is; the series converted out of it and what was made from that are not."""
+    ids = await _graph(authenticated_context)
+    result = await schema.execute(
+        ROOTS,
+        context_value=authenticated_context,
+        variable_values={
+            "file": ids["raw"],
+            "acquired": ids["acquired"],
+            "derived": ids["A1"],
+        },
+    )
+    assert not result.errors, result.errors
+    assert result.data == {
+        "file": {"isLineageRoot": True},
+        "acquired": {"isLineageRoot": False},
+        "derived": {"isLineageRoot": False},
+    }
