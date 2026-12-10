@@ -886,6 +886,28 @@ def lineage(
             nodes = {(node.kind, node.pk): node for node in kept}
             down_cut = True
 
+    ordered_nodes, ordered_edges = _assemble(
+        nodes, organization=organization, fanout=fanout
+    )
+    return Lineage(
+        nodes=ordered_nodes, edges=ordered_edges, truncated=down_cut or up_cut
+    )
+
+
+def _assemble(
+    nodes: dict[tuple[str, int], LineageNode],
+    *,
+    organization: Organization,
+    fanout: int,
+) -> tuple[list[LineageNode], list[LineageEdge]]:
+    """The graph among ``nodes``: every edge between two of them, each node's and edge's detail.
+
+    What :func:`lineage` and :func:`derived` draw once they know which nodes: the neighbour
+    pass (the edges, and whether a node has neighbours left out), the edge detail, then one
+    query per node kind present. Nodes come back nearest first, edges by hop.
+    """
+    org = organization.pk
+    with connection.cursor() as cursor:
         cursor.execute(
             _neighbours_sql(),
             {
@@ -1065,9 +1087,7 @@ def lineage(
         nodes.values(), key=lambda node: (node.depth, node.kind, node.pk)
     )
     ordered_edges = sorted(edges.values(), key=lambda edge: (edge.via, edge.via_id))
-    return Lineage(
-        nodes=ordered_nodes, edges=ordered_edges, truncated=down_cut or up_cut
-    )
+    return ordered_nodes, ordered_edges
 
 
 #: Roots one ``descendants`` call takes: a page of tiles, not an organization.
