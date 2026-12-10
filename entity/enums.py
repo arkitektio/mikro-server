@@ -7,7 +7,10 @@ from django.db import models
 
 
 class InstanceVerbChoices(models.TextChoices):
-    MEASURES = "MEASURES", "This data is about the thing (an anchor or a scalar)"
+    MEASURES = (
+        "MEASURES",
+        "This acquired data was taken of the subject or specimen, in a measurement (an anchor or a scalar)",
+    )
     MARKS = "MARKS", "The thing is here (a shape, an instance-mask label)"
 
 
@@ -135,7 +138,9 @@ class KindSource(str, Enum):
     ANTIBODY_REGISTRY = "ANTIBODY_REGISTRY"
 
 
-@strawberry.enum(description="What an instance mention says about its entity")
+@strawberry.enum(
+    description="What an instance mention says about its entity: MEASURES (acquired data of a SUBJECT or SPECIMEN, in a measurement), MARKS (where a thing is)"
+)
 class InstanceVerb(str, Enum):
     MEASURES = "MEASURES"
     MARKS = "MARKS"

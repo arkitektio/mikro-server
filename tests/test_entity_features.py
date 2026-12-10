@@ -70,6 +70,20 @@ NEURON_FEATURES = [
 ]
 
 
+SLICE_FEATURES = [
+    {"key": "cortex", "cardinality": "ONE", "linkables": [OUTLINE, IMAGE]},
+    {"key": "injection", "cardinality": "ONE", "linkables": [POINT_ONLY]},
+]
+KIND = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id } }"
+
+
+async def specimen(ctx: HttpContext, name: str = "Slice 7") -> tuple[str, str]:
+    """A slice: a SPECIMEN, so data may measure it."""
+    await run(ctx, KIND, {"input": {"key": "Slice", "category": "SPECIMEN"}})
+    data = await run(ctx, ENTITY, {"input": {"kindKey": "Slice", "name": name}})
+    return data["createEntity"]["id"], data["createEntity"]["kind"]["id"]
+
+
 async def neuron(ctx: HttpContext, name: str = "Neuron 7") -> tuple[str, str]:
     data = await run(ctx, ENTITY, {"input": {"kindKey": "Neuron", "name": name}})
     return data["createEntity"]["id"], data["createEntity"]["kind"]["id"]
@@ -264,13 +278,13 @@ async def test_a_place_is_one_feature_of_one_thing_if_it_fits_and_only_once_when
 async def test_data_about_a_feature_comes_from_what_it_takes_but_is_not_counted(
     authenticated_context: HttpContext,
 ) -> None:
-    """Two calcium traces both measure the soma, which only one outline may be; no image measures the AIS start, which only a point may link to."""
+    """Two images both measure the cortex, which only one outline may be; no image measures the injection site, which only a point may link to."""
     ctx = authenticated_context
-    cell, kind = await neuron(ctx)
-    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
+    slice_, kind = await specimen(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": SLICE_FEATURES}})
     traces = [
         await seed.create_array_dataset(ctx, name, axes=seed.YX_AXES, shapes=[[8, 8]])
-        for name in ("Trace 1", "Trace 2")
+        for name in ("Image 1", "Image 2")
     ]
     anchors: list[core_models.CoordinateAnchor] = []
     for trace in traces:
@@ -284,32 +298,32 @@ async def test_data_about_a_feature_comes_from_what_it_takes_but_is_not_counted(
             {
                 "input": {
                     "verb": "MEASURES",
-                    "entity": cell,
+                    "entity": slice_,
                     "source": {"anchor": str(anchor.pk)},
-                    "feature": "soma",
+                    "feature": "cortex",
                 }
             },
         )
-        assert measured["createInstanceMention"]["feature"] == "soma"
+        assert measured["createInstanceMention"]["feature"] == "cortex"
     assert "takes @mikro/annotation" in await refused(
         ctx,
         MENTION,
         {
             "input": {
                 "verb": "MEASURES",
-                "entity": cell,
+                "entity": slice_,
                 "source": {"anchor": str(anchors[-1].pk)},
-                "feature": "ais.start",
+                "feature": "injection",
             }
         },
     )
 
-    soma = next(
+    cortex = next(
         f
-        for f in (await run(ctx, ENTITY_FEATURES, {"id": cell}))["entity"]["features"]
-        if f["feature"]["key"] == "soma"
+        for f in (await run(ctx, ENTITY_FEATURES, {"id": slice_}))["entity"]["features"]
+        if f["feature"]["key"] == "cortex"
     )
-    assert (len(soma["marks"]), len(soma["measures"])) == (0, 2)
+    assert (len(cortex["marks"]), len(cortex["measures"])) == (0, 2)
 
 
 async def test_a_feature_links_hold_cannot_be_dropped_or_narrowed_past_them(
@@ -358,13 +372,13 @@ async def test_a_new_measurement_says_which_feature_its_data_is_about(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    cell, kind = await neuron(ctx)
-    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
-    trace = await seed.create_array_dataset(
-        ctx, "Calcium", axes=seed.YX_AXES, shapes=[[8, 8]]
+    slice_, kind = await specimen(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": SLICE_FEATURES}})
+    image = await seed.create_array_dataset(
+        ctx, "Overview", axes=seed.YX_AXES, shapes=[[8, 8]]
     )
     anchor = await core_models.CoordinateAnchor.objects.acreate(
-        dataset=trace, organization=ctx.request.organization, coordinates={}
+        dataset=image, organization=ctx.request.organization, coordinates={}
     )
     recorded = await run(
         ctx,
@@ -375,14 +389,14 @@ async def test_a_new_measurement_says_which_feature_its_data_is_about(
                 "measured": [
                     {
                         "source": {"anchor": str(anchor.pk)},
-                        "entity": cell,
-                        "feature": "soma",
+                        "entity": slice_,
+                        "feature": "cortex",
                     }
                 ],
             }
         },
     )
-    assert recorded["recordMeasurement"]["measured"] == [{"feature": "soma"}]
+    assert recorded["recordMeasurement"]["measured"] == [{"feature": "cortex"}]
 
 
 OPTIONS = """
@@ -415,10 +429,14 @@ async def test_a_place_is_offered_the_features_of_things_it_may_link_to(
         "ais of Neuron 7",
         "ais › start of Neuron 7",
     ]
-    assert await offered("@mikro/arraydataset", str(image.pk), "soma") == [
-        "soma of Neuron 7"
+    # The soma takes an image, but a neuron is marked in its specimen's data, never measured.
+    assert await offered("@mikro/arraydataset", str(image.pk), "soma") == []
+    slice_, kind = await specimen(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": SLICE_FEATURES}})
+    assert await offered("@mikro/arraydataset", str(image.pk), "slice 7") == [
+        "Slice 7",
+        "cortex of Slice 7",
     ]
-    assert await offered("@mikro/arraydataset", str(image.pk), "start") == []
     back = await run(
         ctx,
         OPTIONS,
@@ -441,12 +459,12 @@ async def test_what_a_place_links_to_and_what_was_linked_lately_come_first(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    cell, kind = await neuron(ctx)
-    await neuron(ctx, "Neuron 8")
-    await run(ctx, FEATURES, {"input": {"kind": kind, "features": NEURON_FEATURES}})
+    slice_, kind = await specimen(ctx)
+    await specimen(ctx, "Slice 8")
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": SLICE_FEATURES}})
     first, second = [
         await seed.create_array_dataset(ctx, name, axes=seed.YX_AXES, shapes=[[8, 8]])
-        for name in ("Calcium 1", "Calcium 2")
+        for name in ("Overview 1", "Overview 2")
     ]
     anchor = await core_models.CoordinateAnchor.objects.acreate(
         dataset=first, organization=ctx.request.organization, coordinates={}
@@ -457,9 +475,9 @@ async def test_what_a_place_links_to_and_what_was_linked_lately_come_first(
         {
             "input": {
                 "verb": "MEASURES",
-                "entity": cell,
+                "entity": slice_,
                 "source": {"anchor": str(anchor.pk)},
-                "feature": "soma",
+                "feature": "cortex",
             }
         },
     )
@@ -473,12 +491,12 @@ async def test_what_a_place_links_to_and_what_was_linked_lately_come_first(
         return data["featureOptions"][0]
 
     assert await top(first) == {
-        "label": "soma of Neuron 7",
-        "description": "Neuron · linked here",
+        "label": "cortex of Slice 7",
+        "description": "Slice · linked here",
     }
     assert await top(second) == {
-        "label": "soma of Neuron 7",
-        "description": "Neuron · linked lately",
+        "label": "cortex of Slice 7",
+        "description": "Slice · linked lately",
     }
 
 
@@ -495,12 +513,13 @@ async def test_a_place_drills_from_kinds_to_things_best_first(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    cell, kind = await neuron(ctx)
-    await neuron(ctx, "Neuron 8")
-    await run(ctx, ENTITY, {"input": {"kindKey": "Sample", "name": "Sample 1"}})
+    slice_, kind = await specimen(ctx)
+    await specimen(ctx, "Slice 8")
+    await run(ctx, KIND, {"input": {"key": "Mouse", "category": "SUBJECT"}})
+    await neuron(ctx)
     first, second = [
         await seed.create_array_dataset(ctx, name, axes=seed.YX_AXES, shapes=[[8, 8]])
-        for name in ("Calcium 1", "Calcium 2")
+        for name in ("Overview 1", "Overview 2")
     ]
     anchor = await core_models.CoordinateAnchor.objects.acreate(
         dataset=first, organization=ctx.request.organization, coordinates={}
@@ -511,7 +530,7 @@ async def test_a_place_drills_from_kinds_to_things_best_first(
         {
             "input": {
                 "verb": "MEASURES",
-                "entity": cell,
+                "entity": slice_,
                 "source": {"anchor": str(anchor.pk)},
             }
         },
@@ -524,12 +543,15 @@ async def test_a_place_drills_from_kinds_to_things_best_first(
     )
     assert data["kindOptions"][0] == {
         "value": kind,
-        "label": "Neuron",
+        "label": "Slice",
         "description": "linked lately",
     }
-    assert "Sample" in [k["label"] for k in data["kindOptions"]]
+    offered = [k["label"] for k in data["kindOptions"]]
+    assert "Mouse" in offered and "Neuron" not in offered, (
+        "data measures, never a neuron"
+    )
     assert data["thingOptions"][:2] == [
-        {"label": "Neuron 7", "description": "linked lately"},
-        {"label": "Neuron 8", "description": None},
+        {"label": "Slice 7", "description": "linked lately"},
+        {"label": "Slice 8", "description": None},
     ]
-    assert data["nextThingName"] == "Neuron 9"
+    assert data["nextThingName"] == "Slice 9"

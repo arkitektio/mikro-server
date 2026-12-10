@@ -25,6 +25,7 @@ from entity import (
     labelling,
     logic,
     lookups,
+    measuring,
     models,
     order,
     readouts,
@@ -227,6 +228,14 @@ class EntityKind(OrgScoped):
     label: str
     description: str | None
     category: enums.KindCategory
+
+    @kante.django_field(
+        description="Whether data may MEASURE its entities: a SUBJECT or a SPECIMEN. Others are MARKED in their specimen's data",
+        only=["category"],
+    )
+    def measurable(self, info: Info) -> bool:
+        return measuring.measurable(cast(models.EntityKind, self))
+
     tags: list[str] = kante.django_field(
         description="The words it is filed under (`antibody`, `virus`): a protocol role can admit every kind carrying one"
     )
@@ -670,7 +679,7 @@ class InstanceMention(OrgScoped):
         event = cast(models.InstanceMention, self).event
         if event is None:
             return None
-        head = logic.measurement_head(event)
+        head = measuring.head(event)
         return None if head.retracts else cast("MeasurementEvent", head)
 
     @kante.django_field(
@@ -1588,7 +1597,9 @@ class MeasurementEvent(OrgScoped):
         event = cast(models.MeasurementEvent, self)
         return _pinned(event.protocol_version, event.protocol)
 
-    start: datetime.datetime
+    start: datetime.datetime | None = kante.django_field(
+        description="When it began; null when no one knows"
+    )
     end: datetime.datetime | None
     note: str | None
     retracts: bool
@@ -1613,7 +1624,7 @@ class MeasurementEvent(OrgScoped):
         description="The data it acquired, of what and where: the MEASURES mentions of every record of this measurement"
     )
     def measured(self, info: Info) -> list[InstanceMention]:
-        chain = logic.measurement_chain(cast(models.MeasurementEvent, self))
+        chain = measuring.chain(cast(models.MeasurementEvent, self))
         mentions = models.InstanceMention.objects.filter(event_id__in=chain)
         return cast(list[InstanceMention], list(mentions))
 

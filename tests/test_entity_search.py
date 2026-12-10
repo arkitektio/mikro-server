@@ -47,7 +47,7 @@ class Lab:
     lot_488: str
     lot_594: str
     slice_kind: str
-    cell_kind: str
+    punch_kind: str
     mouse_kind: str
     fridge: str
 
@@ -80,7 +80,7 @@ async def lab(ctx: HttpContext) -> Lab:
     secondary_594 = await _kind(
         ctx, "GoatAntiMouse594", category="REAGENT", behaviours=[{"bears": af594}]
     )
-    slice_kind = await _kind(ctx, "Slice")
+    slice_kind = await _kind(ctx, "Slice", category="SPECIMEN")
     staining = (
         await run(
             ctx,
@@ -115,8 +115,8 @@ async def lab(ctx: HttpContext) -> Lab:
         lot_488=await _entity(ctx, secondary_488, "Lot 488"),
         lot_594=await _entity(ctx, secondary_594, "Lot 594"),
         slice_kind=slice_kind,
-        cell_kind=await _kind(ctx, "Cell"),
-        mouse_kind=await _kind(ctx, "Mouse"),
+        punch_kind=await _kind(ctx, "Punch", category="SPECIMEN"),
+        mouse_kind=await _kind(ctx, "Mouse", category="SUBJECT"),
         fridge=fridge,
     )
 
@@ -171,7 +171,7 @@ async def find(ctx: HttpContext, filters: dict) -> list[str]:
 
 
 async def seeded(ctx: HttpContext) -> Lab:
-    """Eight images; only `V1 cell` is a volume of something stained with 488 before Friday and in the basement now."""
+    """Eight images; only `V1 punch` is a volume of something stained with 488 before Friday and in the basement now."""
     at = await lab(ctx)
     freezer = (
         await run(
@@ -190,7 +190,7 @@ async def seeded(ctx: HttpContext) -> Lab:
         return made
 
     s1 = await slice_("S1", at.lot_488, early, freezer)
-    await image(ctx, "V1 cell", await _entity(ctx, at.cell_kind, "C1", s1))
+    await image(ctx, "V1 punch", await _entity(ctx, at.punch_kind, "P1", s1))
     await image(ctx, "V2 late", await slice_("S2", at.lot_488, late, freezer))
     await image(ctx, "V3 other dye", await slice_("S3", at.lot_594, early, freezer))
     await image(
@@ -237,11 +237,11 @@ async def test_the_volumes_of_what_was_stained_before_friday_and_is_in_the_basem
     at = await seeded(ctx)
 
     found = await find(ctx, sentence(at, {"kinds": [at.secondary_488]}))
-    assert found == ["V1 cell", "V7 with its mouse"]
+    assert found == ["V1 punch", "V7 with its mouse"]
 
     # Each clause on its own.
     assert await find(ctx, {"spec": ["VOLUME"]}) == [
-        "V1 cell",
+        "V1 punch",
         "V2 late",
         "V3 other dye",
         "V4 in the fridge",
@@ -252,7 +252,7 @@ async def test_the_volumes_of_what_was_stained_before_friday_and_is_in_the_basem
     stored = {"about": {"storedIn": {"storage": at.basement, "deep": True}}}
     assert await find(ctx, stored) == [
         "I5 flat",
-        "V1 cell",
+        "V1 punch",
         "V2 late",
         "V3 other dye",
         "V7 with its mouse",
@@ -263,7 +263,7 @@ async def test_the_volumes_of_what_was_stained_before_friday_and_is_in_the_basem
             "storedIn": {"storage": at.basement, "deep": True, "inherited": False}
         }
     }
-    assert "V1 cell" not in await find(ctx, own_only), "a cell is not placed itself"
+    assert "V1 punch" not in await find(ctx, own_only), "a punch is not placed itself"
     anything_before = {"about": {"underwent": {"before": FRIDAY}}}
     assert "V2 late" not in await find(ctx, anything_before)
     assert "V8 on friday" not in await find(ctx, anything_before)
@@ -279,20 +279,20 @@ async def test_the_volumes_of_what_was_stained_before_friday_and_is_in_the_basem
 async def test_what_sample_it_is_counts_what_it_is_part_of(
     authenticated_context: HttpContext,
 ) -> None:
-    """A cell of a slice is the slice's; a slice of a mouse is the mouse's, by kind or by the one mouse. `kinds` is the own kind only."""
+    """A punch of a slice is the slice's; a slice of a mouse is the mouse's, by kind or by the one mouse. `kinds` is the own kind only."""
     ctx = authenticated_context
     at = await seeded(ctx)
 
     def within(kind: str) -> dict:
         return {"about": {"withinKinds": [kind]}}
 
-    assert await find(ctx, within(at.cell_kind)) == ["V1 cell"]
+    assert await find(ctx, within(at.punch_kind)) == ["V1 punch"]
     assert await find(ctx, within(at.mouse_kind)) == [
         "V6 slice moved out",
         "V7 with its mouse",
     ]
     slices = await find(ctx, within(at.slice_kind))
-    assert "V1 cell" in slices and len(slices) == 8
+    assert "V1 punch" in slices and len(slices) == 8
     assert await find(ctx, {"about": {"kinds": [at.mouse_kind]}}) == []
     # One sample of the kind, and what is part of it.
     mouse = (
@@ -334,7 +334,7 @@ async def test_a_participant_written_without_its_direction_gets_it_from_the_repa
 
     await sync_to_async(call_command)("repair_entity_tables")
     assert await find(ctx, sentence(at, {"kinds": [at.secondary_488]})) == [
-        "V1 cell",
+        "V1 punch",
         "V7 with its mouse",
     ]
     assert not await models.Participant.objects.filter(direction__isnull=True).aexists()
@@ -385,7 +385,7 @@ async def test_what_carries_a_dye_through_any_chain_of_bears(
 
     # "Stained with Alexa 488", said by the dye instead of by the secondary's kind.
     assert await find(ctx, sentence(at, {"carries": at.af488})) == [
-        "V1 cell",
+        "V1 punch",
         "V7 with its mouse",
     ]
 
@@ -437,7 +437,7 @@ async def test_the_sentence_costs_the_same_statements_whatever_it_finds(
         sentence(at, {"carries": at.af488}),
     ]
     before = [await _measured(ctx, filters) for filters in asked]
-    assert [names for names, _ in before] == [["V1 cell", "V7 with its mouse"]] * 2
+    assert [names for names, _ in before] == [["V1 punch", "V7 with its mouse"]] * 2
 
     freezer = (
         await run(
@@ -449,7 +449,7 @@ async def test_the_sentence_costs_the_same_statements_whatever_it_finds(
         await stain(ctx, at, made, at.lot_488, "2026-10-01T09:00:00Z")
         await put(ctx, made, freezer)
         await image(
-            ctx, f"V extra {n}", await _entity(ctx, at.cell_kind, f"Cell {n}", made)
+            ctx, f"V extra {n}", await _entity(ctx, at.punch_kind, f"Punch {n}", made)
         )
 
     after = [await _measured(ctx, filters) for filters in asked]

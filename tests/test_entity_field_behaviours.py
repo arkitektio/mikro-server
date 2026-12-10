@@ -234,6 +234,7 @@ async def test_a_reporter_each_mouse_bears_of_its_own_shows_in_its_slices_channe
             }
         },
     )
+    await kind(ctx, "Slice", category="SPECIMEN")
     slice_ = {"kindKey": "Slice", "name": "Slice 3", "partOf": made["id"]}
     slice_id = (await run(ctx, ENTITY, {"input": slice_}))["createEntity"]["id"]
 

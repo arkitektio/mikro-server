@@ -7,12 +7,14 @@ from core import models as core_models
 from tests import seed
 from tests.test_entity_features import (
     FEATURES,
+    KIND,
     MENTION,
     NEURON_FEATURES,
     draw,
     neuron,
     refused,
     run,
+    specimen,
 )
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
@@ -52,36 +54,35 @@ async def study(ctx: HttpContext) -> tuple[str, str, str]:
     return cell, kind, project
 
 
+#: A slice's parts its readouts read: a SPECIMEN, so data measures them.
+SLICE_PARTS = [{"key": "lesion"}, {"key": "border"}]
+
+
+async def slice_study(ctx: HttpContext) -> tuple[str, str, str]:
+    slice_, kind = await specimen(ctx)
+    await run(ctx, FEATURES, {"input": {"kind": kind, "features": SLICE_PARTS}})
+    project = (
+        await run(ctx, PROJECT, {"input": {"name": "Lesions", "entities": [slice_]}})
+    )["createProject"]["id"]
+    return slice_, kind, project
+
+
 async def scalar(
     ctx: HttpContext, magnitude: float, unit: str, **source: object
 ) -> str:
-    if not source:
-        raw = await seed.create_array_dataset(
-            ctx, "Raw", axes=seed.YX_AXES, shapes=[[4, 4]]
-        )
-        source = {"kind": "DATASET", "dataset": str(raw.pk)}
-    return (
-        await run(
-            ctx,
-            SCALAR,
-            {
-                "input": {
-                    "key": LENGTH,
-                    "magnitude": magnitude,
-                    "unit": unit,
-                    "derivedFrom": [source],
-                }
-            },
-        )
-    )["createScalarDataset"]["id"]
+    """A length: computed from ``source``, or with none, acquired (read off an instrument)."""
+    given = {"key": LENGTH, "magnitude": magnitude, "unit": unit}
+    if source:
+        given["derivedFrom"] = [source]
+    return (await run(ctx, SCALAR, {"input": given}))["createScalarDataset"]["id"]
 
 
 async def measured_data(
-    ctx: HttpContext, cell: str, protocol: str | None = None
+    ctx: HttpContext, slice_: str, protocol: str | None = None
 ) -> tuple[core_models.ArrayDataset, str]:
-    """A recording that measured the AIS, and the measurement that took it."""
+    """An image that measured the lesion, and the measurement that took it."""
     trace = await seed.create_array_dataset(
-        ctx, "Trace", axes=seed.YX_AXES, shapes=[[4, 4]]
+        ctx, "Image", axes=seed.YX_AXES, shapes=[[4, 4]]
     )
     anchor = await core_models.CoordinateAnchor.objects.acreate(
         dataset=trace, organization=ctx.request.organization, coordinates={}
@@ -89,7 +90,11 @@ async def measured_data(
     event = {
         "start": "2026-12-09T09:00:00Z",
         "measured": [
-            {"source": {"anchor": str(anchor.pk)}, "entity": cell, "feature": "ais"}
+            {
+                "source": {"anchor": str(anchor.pk)},
+                "entity": slice_,
+                "feature": "lesion",
+            }
         ],
     }
     if protocol:
@@ -122,8 +127,8 @@ async def test_a_feature_is_read_from_its_data_its_shapes_and_the_data_measured_
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    cell, _, project = await study(ctx)
-    # Said of the AIS directly …
+    slice_, _, project = await slice_study(ctx)
+    # Read off an instrument of the lesion …
     direct = await scalar(ctx, 30, "µm")
     await run(
         ctx,
@@ -131,13 +136,13 @@ async def test_a_feature_is_read_from_its_data_its_shapes_and_the_data_measured_
         {
             "input": {
                 "verb": "MEASURES",
-                "entity": cell,
+                "entity": slice_,
                 "source": {"scalar": direct},
-                "feature": "ais",
+                "feature": "lesion",
             }
         },
     )
-    # … measured on the path that is the AIS (a pipeline's, by lineage) …
+    # … measured on the path that is the lesion (a pipeline's, by lineage) …
     scene = str((await seed.create_scene(ctx)).pk)
     path = await draw(ctx, scene, "PATH", [[0.0, 0.0, 0.0], [5.0, 5.0, 0.0]])
     await run(
@@ -146,17 +151,17 @@ async def test_a_feature_is_read_from_its_data_its_shapes_and_the_data_measured_
         {
             "input": {
                 "verb": "MARKS",
-                "entity": cell,
+                "entity": slice_,
                 "source": {"annotation": path},
-                "feature": "ais",
+                "feature": "lesion",
             }
         },
     )
     await scalar(ctx, 0.032, "mm", kind="ANNOTATION", annotation=path)
-    # … and from a recording taken of it.
-    trace, _ = await measured_data(ctx, cell)
+    # … and from an image taken of it.
+    trace, _ = await measured_data(ctx, slice_)
     await scalar(ctx, 34, "µm", kind="DATASET", dataset=str(trace.pk))
-    # A length of the soma is not the AIS's.
+    # A length of the border is not the lesion's.
     other = await scalar(ctx, 99, "µm")
     await run(
         ctx,
@@ -164,9 +169,9 @@ async def test_a_feature_is_read_from_its_data_its_shapes_and_the_data_measured_
         {
             "input": {
                 "verb": "MEASURES",
-                "entity": cell,
+                "entity": slice_,
                 "source": {"scalar": other},
-                "feature": "soma",
+                "feature": "border",
             }
         },
     )
@@ -179,10 +184,14 @@ async def test_a_feature_is_read_from_its_data_its_shapes_and_the_data_measured_
                 "project": project,
                 "measures": [
                     measure(
-                        "ais_length", aggregate="MEAN", unit="µm", range={"max": 31}
+                        "length",
+                        feature="lesion",
+                        aggregate="MEAN",
+                        unit="µm",
+                        range={"max": 31},
                     ),
-                    measure("ais_only"),
-                    {"key": "ais_marks", "feature": "ais", "source": "MARKS"},
+                    measure("only", feature="lesion"),
+                    {"key": "marks", "feature": "lesion", "source": "MARKS"},
                 ],
             }
         },
@@ -191,22 +200,22 @@ async def test_a_feature_is_read_from_its_data_its_shapes_and_the_data_measured_
     table = await read(ctx, project)
     assert (table["total"], table["withheld"]) == (1, False)
     got = cells(table)
-    mean = got["ais_length"]
+    mean = got["length"]
     assert (round(mean["value"], 6), mean["unit"], mean["count"]) == (32.0, "µm", 3)
     assert direct in mean["scalars"] and other not in mean["scalars"]
     assert any("plausible" in w for w in mean["warnings"])
-    only = got["ais_only"]
+    only = got["only"]
     assert (
         only["value"] is None and "3 values where it takes one" in only["warnings"][0]
     )
-    assert (got["ais_marks"]["value"], got["ais_marks"]["unit"]) == (1.0, None)
+    assert (got["marks"]["value"], got["marks"]["unit"]) == (1.0, None)
 
 
 async def test_only_current_records_are_read_and_a_protocol_narrows_them(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    cell, _, project = await study(ctx)
+    slice_, _, project = await slice_study(ctx)
     # A corrected scalar reads as its correction.
     first = await scalar(ctx, 10, "µm")
     await run(
@@ -215,9 +224,9 @@ async def test_only_current_records_are_read_and_a_protocol_narrows_them(
         {
             "input": {
                 "verb": "MEASURES",
-                "entity": cell,
+                "entity": slice_,
                 "source": {"scalar": first},
-                "feature": "ais",
+                "feature": "lesion",
             }
         },
     )
@@ -240,7 +249,7 @@ async def test_only_current_records_are_read_and_a_protocol_narrows_them(
         )
     )["createScalarDataset"]["id"]
     # A retracted measurement's data is read no more.
-    trace, recorded = await measured_data(ctx, cell)
+    trace, recorded = await measured_data(ctx, slice_)
     await scalar(ctx, 50, "µm", kind="DATASET", dataset=str(trace.pk))
     await run(
         ctx,
@@ -257,7 +266,7 @@ async def test_only_current_records_are_read_and_a_protocol_narrows_them(
     imaging = (await run(ctx, PROTOCOL, {"input": {"name": "AnkG imaging"}}))[
         "createProtocol"
     ]["id"]
-    stained, _ = await measured_data(ctx, cell, protocol=imaging)
+    stained, _ = await measured_data(ctx, slice_, protocol=imaging)
     imaged = await scalar(ctx, 40, "µm", kind="DATASET", dataset=str(stained.pk))
 
     await run(
@@ -267,8 +276,10 @@ async def test_only_current_records_are_read_and_a_protocol_narrows_them(
             "input": {
                 "project": project,
                 "measures": [
-                    measure("every", aggregate="MEAN"),
-                    measure("imaged", aggregate="ONLY", protocol=imaging),
+                    measure("every", feature="lesion", aggregate="MEAN"),
+                    measure(
+                        "imaged", feature="lesion", aggregate="ONLY", protocol=imaging
+                    ),
                 ],
             }
         },
@@ -534,6 +545,7 @@ async def test_a_sample_reads_what_is_marked_inside_its_images(
     entity = (
         "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id } }"
     )
+    await run(ctx, KIND, {"input": {"key": "Sample", "category": "SPECIMEN"}})
     sample, other = [
         (await run(ctx, entity, {"input": {"kindKey": "Sample", "name": name}}))[
             "createEntity"

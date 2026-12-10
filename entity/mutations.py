@@ -14,7 +14,7 @@ from core.input_unions import prose_errors
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.mutations._generic import assert_app_may_delete
 from core.scoping import get_for_org
-from entity import enums, features, logic, models, readouts, relations, types
+from entity import enums, features, logic, measuring, models, readouts, relations, types
 from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
 from kanne_server import scalars as kanne_scalars
@@ -285,6 +285,7 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
             raise ValueError(
                 f"Measurements name {kind.key} as their region; it stays a REGION"
             )
+        measuring.check_recategorized(kind, input.category.value)
         models.EntityKind.objects.filter(pk=kind.pk).update(
             category=input.category.value
         )
@@ -627,7 +628,7 @@ class MentionSourceInput:
 
 
 @strawberry.input(
-    description="Data about one thing (MEASURES: an anchor or a scalar), or where it is (MARKS: a shape or an instance-mask label)"
+    description="Acquired data of a SUBJECT or SPECIMEN (MEASURES: an anchor or a scalar), or where a thing is (MARKS: a shape or an instance-mask label)"
 )
 class CreateInstanceMentionInput:
     verb: enums.InstanceVerb
@@ -635,7 +636,7 @@ class CreateInstanceMentionInput:
     source: MentionSourceInput
     measurement: strawberry.ID | None = strawberry.field(
         default=None,
-        description="(MEASURES from an anchor) The measurement that acquired the data",
+        description="(MEASURES) The measurement that acquired the data (default: its other data's, else a new one over its acquisition window)",
     )
     region: strawberry.ID | None = strawberry.field(
         default=None,
@@ -1100,16 +1101,25 @@ class ParticipantInput:
     reference: str | None = None
 
 
+def _kept[T](value: T, empty: T | None = None) -> T:
+    """A field left out of a correction keeps the corrected record's; null is ``empty``."""
+    if value is strawberry.UNSET:
+        return logic.KEEP
+    return cast(T, empty) if value is None else value
+
+
 @strawberry.input(
-    description="One time a protocol was done. `supersedes` corrects an event; with `retracts` it withdraws it"
+    description="One time a protocol was done. `supersedes` corrects an event, keeping what it leaves out (change only `start`/`end` to move it); with `retracts` it withdraws it"
 )
 class RecordProtocolEventInput:
-    protocol: strawberry.ID
-    start: datetime.datetime
-    end: datetime.datetime | None = None
-    parameters: strawberry.scalars.JSON | None = None
-    participants: list[ParticipantInput] | None = None
-    note: str | None = None
+    protocol: strawberry.ID | None = strawberry.field(
+        default=None, description="Its protocol (a correction: the corrected event's)"
+    )
+    start: datetime.datetime | None = strawberry.UNSET
+    end: datetime.datetime | None = strawberry.UNSET
+    parameters: strawberry.scalars.JSON | None = strawberry.UNSET
+    participants: list[ParticipantInput] | None = strawberry.UNSET
+    note: str | None = strawberry.UNSET
     supersedes: strawberry.ID | None = None
     retracts: bool = False
 
@@ -1120,10 +1130,12 @@ def record_protocol_event(
     event = logic.record_event(
         info,
         protocol=input.protocol,
-        start=input.start,
-        end=input.end,
-        parameters=cast(dict[str, object], input.parameters or {}),
-        participants=[
+        start=input.start or logic.KEEP,
+        end=_kept(input.end),
+        parameters=cast(dict, _kept(input.parameters, {})),
+        participants=logic.KEEP
+        if input.participants is strawberry.UNSET
+        else [
             logic.ParticipantSpec(
                 role=p.role,
                 entity=p.entity,
@@ -1136,7 +1148,7 @@ def record_protocol_event(
             )
             for p in input.participants or []
         ],
-        note=input.note,
+        note=_kept(input.note),
         supersedes=input.supersedes,
         retracts=input.retracts,
     )
@@ -1313,9 +1325,11 @@ def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
 @strawberry.input(description="One piece of acquired data, of what, and where in it")
 class MeasuredInput:
     source: MentionSourceInput = strawberry.field(
-        description="The data: an anchor (a dataset, or a channel of it)"
+        description="The data: an anchor (a dataset, or a channel of it) or a scalar; acquired, never computed"
     )
-    entity: strawberry.ID = strawberry.field(description="What it was taken of")
+    entity: strawberry.ID = strawberry.field(
+        description="What it was taken of: a SUBJECT or a SPECIMEN"
+    )
     region: strawberry.ID | None = strawberry.field(
         default=None, description="Where in it: a REGION kind's id"
     )
@@ -1329,11 +1343,14 @@ class MeasuredInput:
 
 
 @strawberry.input(
-    description="One time data was acquired; `supersedes` corrects a record, with `retracts` withdraws it"
+    description="One time data was acquired; `supersedes` corrects a record, keeping what it leaves out (change only `start`/`end` to move it); with `retracts` it withdraws it"
 )
 class RecordMeasurementInput:
-    start: datetime.datetime
-    end: datetime.datetime | None = None
+    start: datetime.datetime | None = strawberry.field(
+        default=None,
+        description="When it began (default: its data's acquisition window, else the corrected record's; else unknown)",
+    )
+    end: datetime.datetime | None = strawberry.UNSET
     name: str | None = strawberry.field(
         default=None,
         description="What it was: Head CT, Confocal (default: its protocol's name)",
@@ -1342,8 +1359,8 @@ class RecordMeasurementInput:
         default=None,
         description="The recipe it followed; `parameters` are checked against it",
     )
-    parameters: strawberry.scalars.JSON | None = None
-    note: str | None = None
+    parameters: strawberry.scalars.JSON | None = strawberry.UNSET
+    note: str | None = strawberry.UNSET
     measured: list[MeasuredInput] | None = None
     supersedes: strawberry.ID | None = None
     retracts: bool = False
@@ -1355,11 +1372,11 @@ def record_measurement(
     event = logic.record_measurement(
         info,
         start=input.start,
-        end=input.end,
+        end=_kept(input.end),
         name=input.name,
         protocol=input.protocol,
-        parameters=cast(dict[str, object], input.parameters or {}),
-        note=input.note,
+        parameters=cast(dict, _kept(input.parameters, {})),
+        note=_kept(input.note),
         measured=[
             logic.MeasuredSpec(
                 source=item.source.spec(),

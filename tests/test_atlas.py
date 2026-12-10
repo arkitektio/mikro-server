@@ -99,6 +99,9 @@ async def test_a_region_claim_keys_the_structure_space_and_is_no_derivation(
 SPECIES = """
 mutation K($key: String!) { ensureEntityKind(input: {key: $key, category: SUBJECT}) { id } }
 """
+SPECIMEN = """
+mutation K($key: String!) { ensureEntityKind(input: {key: $key, category: SPECIMEN}) { id } }
+"""
 ENTITY = "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id } }"
 SUGGESTED = "query S($e: ID!) { suggestedAtlases(entity: $e) { name } }"
 
@@ -157,6 +160,7 @@ async def test_an_entity_finds_its_atlas_up_part_of_the_used_one_first(
         return data["createEntity"]["id"]
 
     animal = await entity("Mouse", "Mouse 7")
+    await _run(ctx, SPECIMEN, key="Slice")
     first, second = (
         await entity("Slice", "Slice 1", animal),
         await entity("Slice", "Slice 2", animal),
@@ -254,6 +258,7 @@ async def test_an_entity_in_its_atlas_lights_its_claims_and_everything_below(
     animal = (await _run(ctx, ENTITY, input={"kindKey": "Mouse", "name": "Mouse 7"}))[
         "createEntity"
     ]["id"]
+    await _run(ctx, SPECIMEN, key="Slice")
     slice_ = (
         await _run(
             ctx, ENTITY, input={"kindKey": "Slice", "name": "Slice 1", "partOf": animal}

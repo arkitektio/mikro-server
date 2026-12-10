@@ -3,7 +3,7 @@
 A kind declares its features (``EntityKind.features``); ``general``, the whole thing, is always
 there. Every mention names one, and is held to the feature's linkables: what may link to it,
 whether it *is* the feature (MARKS, CLASSIFIES: a shape, a mask label) or data *about* it
-(MEASURES, LABELS: an image of the soma). Only an *is* link counts against its cardinality.
+(MEASURES, LABELS: an image of the slice). Only an *is* link counts against its cardinality.
 Curators add a feature (``add_feature``) or declare the whole list.
 
 A linkable is a structure identifier and, for one of mikro's own, a port-style ``requires`` on

@@ -1,4 +1,6 @@
-"""Entities and protocols (RFC-13): what is inherited down `part_of`, which verb takes which source, what data reads of its measurement, and which protocol version an event followed."""
+"""Entities and protocols (RFC-13): what is inherited down `part_of`, what may be measured and from what, what data reads of its measurement, and which protocol version an event followed."""
+
+import datetime
 
 import pytest
 from kante.context import HttpContext
@@ -17,10 +19,11 @@ async def run(ctx: HttpContext, query: str, variables: dict) -> dict:
     return result.data
 
 
-async def kind_id(ctx: HttpContext, key: str) -> str:
+async def kind_id(ctx: HttpContext, key: str, category: str | None = None) -> str:
     """A kind's id: a protocol or a design names kinds by id."""
     query = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id } }"
-    return (await run(ctx, query, {"input": {"key": key}}))["ensureEntityKind"]["id"]
+    given = {"key": key, **({"category": category} if category else {})}
+    return (await run(ctx, query, {"input": given}))["ensureEntityKind"]["id"]
 
 
 ENTITY = "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id } }"
@@ -96,6 +99,13 @@ async def test_a_protocol_is_inherited_down_part_of_until_it_is_retracted(
         "Mouse 7"
     ]
 
+    # Moved in time: the correction keeps its protocol and participants.
+    moved = {"supersedes": event, "start": "2026-10-02T09:00:00Z"}
+    event = (await run(ctx, EVENT, {"input": moved}))["recordProtocolEvent"]["id"]
+    assert names(await run(ctx, UNDERWENT, {"p": inject, "inherited": False})) == [
+        "Mouse 7"
+    ]
+
     await run(
         ctx,
         EVENT,
@@ -111,71 +121,82 @@ async def test_a_protocol_is_inherited_down_part_of_until_it_is_retracted(
     assert names(await run(ctx, UNDERWENT, {"p": inject, "inherited": True})) == []
 
 
-async def test_a_verb_takes_only_its_sources(
+MEASURED = """
+mutation M($input: CreateInstanceMentionInput!) {
+  createInstanceMention(input: $input) { verb measurement { start } }
+}
+"""
+SCALAR = (
+    "mutation S($input: ScalarInput!) { createScalarDataset(input: $input) { id } }"
+)
+
+
+async def refusal(ctx: HttpContext, query: str, variables: dict) -> str:
+    result = await schema.execute(query, context_value=ctx, variable_values=variables)
+    assert result.errors
+    return result.errors[0].message
+
+
+async def test_only_acquired_data_measures_and_only_a_subject_or_specimen(
     authenticated_context: HttpContext,
 ) -> None:
+    """Measured data is filed under a measurement over its acquisition window; a structure is only marked, and analysis output measures nothing."""
     ctx = authenticated_context
+    org = ctx.request.organization
     raw = await seed.create_array_dataset(
         ctx, "Raw", axes=seed.YX_AXES, shapes=[[8, 8]]
     )
     anchor = await core_models.CoordinateAnchor.objects.acreate(
-        dataset=raw, organization=ctx.request.organization, coordinates={}
+        dataset=raw, organization=org, coordinates={}
     )
+    taken = datetime.datetime(2026, 11, 4, 10, tzinfo=datetime.UTC)
+    await core_models.AcquisitionWindow.objects.acreate(
+        anchor=anchor, start=taken, end=taken
+    )
+    await kind_id(ctx, "Animal", "SUBJECT")
     mouse = (
         await run(ctx, ENTITY, {"input": {"kindKey": "Animal", "name": "Mouse 7"}})
     )["createEntity"]["id"]
 
     source = {"anchor": str(anchor.pk)}
     measured = await run(
-        ctx, MENTION, {"input": {"verb": "MEASURES", "entity": mouse, "source": source}}
+        ctx,
+        MEASURED,
+        {"input": {"verb": "MEASURES", "entity": mouse, "source": source}},
     )
-    assert measured["createInstanceMention"]["verb"] == "MEASURES"
-
-    result = await schema.execute(
-        MENTION,
-        context_value=ctx,
-        variable_values={"input": {"verb": "MARKS", "entity": mouse, "source": source}},
+    assert measured["createInstanceMention"]["measurement"]["start"].startswith(
+        "2026-11-04T10"
     )
-    assert result.errors and "MARKS is said from" in result.errors[0].message
+    marks = {"verb": "MARKS", "entity": mouse, "source": source}
+    assert "MARKS is said from" in await refusal(ctx, MENTION, {"input": marks})
 
-
-PROJECT = """
-mutation C($input: CreateProjectInput!) { createProject(input: $input) { id } }
-"""
-IN_PROJECT = """
-query Q($p: ID!, $inherited: Boolean!, $e: ID!) {
-  entities(filters: {project: {project: $p, inherited: $inherited}}) { name }
-  projects(filters: {entity: $e}) { id }
-}
-"""
-
-
-async def test_a_project_holds_its_members_parts(
-    authenticated_context: HttpContext,
-) -> None:
-    ctx = authenticated_context
-
-    async def entity(kind: str, name: str, part_of: str | None = None) -> str:
-        data = await run(
-            ctx, ENTITY, {"input": {"kindKey": kind, "name": name, "partOf": part_of}}
+    await kind_id(ctx, "Cell", "STRUCTURE")
+    cell = (
+        await run(
+            ctx,
+            ENTITY,
+            {"input": {"kindKey": "Cell", "name": "Cell 1", "partOf": mouse}},
         )
-        return data["createEntity"]["id"]
-
-    mouse = await entity("Animal", "Mouse 7")
-    slice_ = await entity("Slice", "Slice 3", mouse)
-    await entity("Animal", "Mouse 8")
-    project = (
-        await run(ctx, PROJECT, {"input": {"name": "AIS", "entities": [mouse]}})
-    )["createProject"]["id"]
-
-    names = lambda data: sorted(e["name"] for e in data["entities"])  # noqa: E731
-    inherited = await run(
-        ctx, IN_PROJECT, {"p": project, "inherited": True, "e": slice_}
+    )["createEntity"]["id"]
+    other = await core_models.CoordinateAnchor.objects.acreate(
+        dataset=raw, organization=org, coordinates={"c": 0}
     )
-    assert names(inherited) == ["Mouse 7", "Slice 3"]
-    assert inherited["projects"] == [{"id": project}]
-    direct = await run(ctx, IN_PROJECT, {"p": project, "inherited": False, "e": slice_})
-    assert names(direct) == ["Mouse 7"]
+    of_cell = {"verb": "MEASURES", "entity": cell, "source": {"anchor": str(other.pk)}}
+    assert "only a SUBJECT or a SPECIMEN" in await refusal(
+        ctx, MENTION, {"input": of_cell}
+    )
+
+    length = {
+        "key": "suite/length",
+        "magnitude": 3,
+        "unit": "µm",
+        "derivedFrom": [{"kind": "DATASET", "dataset": str(raw.pk)}],
+    }
+    scalar = (await run(ctx, SCALAR, {"input": length}))["createScalarDataset"]["id"]
+    of_scalar = {"verb": "MEASURES", "entity": mouse, "source": {"scalar": scalar}}
+    assert "computed from other data" in await refusal(
+        ctx, MENTION, {"input": of_scalar}
+    )
 
 
 MEASURE = """
@@ -204,6 +225,7 @@ async def test_data_reads_its_measurement_as_last_corrected(
     mouse = (
         await run(ctx, ENTITY, {"input": {"kindKey": "Animal", "name": "Mouse 7"}})
     )["createEntity"]["id"]
+    await kind_id(ctx, "Slice", "SPECIMEN")
     slice_ = (
         await run(
             ctx,

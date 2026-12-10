@@ -275,7 +275,7 @@ async def test_a_column_you_are_blind_to_hides_what_rests_on_it(
     ctx = authenticated_context
     yfp = await kind(ctx, "YFP", glows=("514 nm", "527 nm"))
     mouse_kind = await kind(ctx, "Mouse", behaviours=[{"each": {"type": "BEARS"}}])
-    await kind(ctx, "Slice")
+    await kind(ctx, "Slice", category="SPECIMEN")
     made = {"kindKey": "Mouse", "name": "Mouse 7", "attributes": {"bears": [yfp]}}
     mouse = (await run(ctx, ENTITY, {"input": made}))["createEntity"]["id"]
     part = {"kindKey": "Slice", "name": "Slice 9", "partOf": mouse}

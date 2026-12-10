@@ -984,7 +984,9 @@ class MeasurementEvent(Described, Made):
         related_name="+",
         help_text="The version of the protocol it followed, pinned when recorded",
     )
-    start = models.DateTimeField()
+    start = models.DateTimeField(
+        null=True, blank=True, help_text="When it began; null when no one knows"
+    )
     end = models.DateTimeField(null=True, blank=True)
     parameters = models.JSONField(default=dict)
     note = models.TextField(null=True, blank=True)
@@ -1037,7 +1039,7 @@ class InstanceMention(Mention):
         null=True,
         blank=True,
         related_name="measured",
-        help_text="(MEASURES from an anchor) The measurement that acquired the data",
+        help_text="(MEASURES, always) The measurement that acquired the data",
     )
     region = models.ForeignKey(
         EntityKind,
@@ -1058,9 +1060,14 @@ class InstanceMention(Mention):
         constraints = [
             Mention.one_source("instance_mention_has_one_source"),
             models.CheckConstraint(
-                condition=Q(event__isnull=True, region__isnull=True)
+                condition=Q(verb="MEASURES", event__isnull=False)
+                | (~Q(verb="MEASURES") & Q(event__isnull=True)),
+                name="a_measurement_files_its_data",
+            ),
+            models.CheckConstraint(
+                condition=Q(region__isnull=True)
                 | Q(verb="MEASURES", anchor__isnull=False),
-                name="only_measured_data_has_event_or_region",
+                name="only_measured_anchors_have_a_region",
             ),
             models.UniqueConstraint(
                 fields=["anchor", "entity", "feature"],

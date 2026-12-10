@@ -16,7 +16,7 @@ from kante.types import Info
 
 from core import models as core_models
 from core.scoping import for_org, get_for_org
-from entity import features, models
+from entity import features, measuring, models
 
 #: The places a link comes from, by the identifier a feature's linkables name.
 PLACES = {
@@ -179,9 +179,12 @@ def feature_options(
             )[:CANDIDATES]
         )
 
+    admitted = measuring.admits(place)
     fitting: dict[tuple[int, str], bool] = {}
     ranked: list[tuple[tuple, FeatureOption]] = []
     for entity in candidates:
+        if not admitted(entity.kind):
+            continue
         apart = (
             abs((entity.created_at - acquired).total_seconds()) if acquired else None
         )
@@ -247,8 +250,11 @@ def kind_options(
     kinds = for_org(models.EntityKind, info)
     if search:
         kinds = kinds.filter(Q(label__icontains=search) | Q(key__icontains=search))
+    admitted = measuring.admits(place)
     ranked = []
     for kind in kinds.order_by("label")[:CANDIDATES]:
+        if not admitted(kind):
+            continue
         if not any(
             features.fits(feature, place) for feature in features.declared(kind)
         ):

@@ -24,6 +24,7 @@ from entity import ancestry, enums, logic, models, storage
 from entity import carries as carrying
 from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
+from entity.measuring import chain as measurement_chain
 
 
 @strawberry.input(description="Entities that underwent a protocol (any version of it)")
@@ -434,7 +435,7 @@ class InstanceMentionFilter(IdsFilterMixin):
     )
     def measurement(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         event = get_for_org(models.MeasurementEvent, info, pk=value)
-        return Q(**{f"{prefix}event_id__in": logic.measurement_chain(event)})
+        return Q(**{f"{prefix}event_id__in": measurement_chain(event)})
 
     @kante.filter_field(description="Only mentions of entities of this kind (its key)")
     def kind_key(self, info: Info, value: str, prefix: str) -> Q:

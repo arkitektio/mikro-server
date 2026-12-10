@@ -19,7 +19,7 @@ from core import models as core_models
 from core.creation import CreationContext
 from core.logic import coordinate_system as coordinate_system_logic
 from core.scoping import for_org, get_for_org
-from entity import ancestry, enums, features, models, relations
+from entity import ancestry, enums, features, measuring, models, relations
 from entity import tags as kind_tags
 
 #: A kind key: one word.
@@ -74,6 +74,7 @@ def _categorized(kind: models.EntityKind, category: str | None) -> models.Entity
         raise ValueError(
             f"The kind {kind.key} is a {kind.category}, not a {category}; change it with `updateEntityKind`"
         )
+    measuring.check_recategorized(kind, category)
     models.EntityKind.objects.filter(pk=kind.pk).update(category=category)
     kind.refresh_from_db(fields=["category"])
     return kind
@@ -1052,6 +1053,29 @@ def create_protocol(
     return protocol
 
 
+class _Keep:
+    def __repr__(self) -> str:
+        return "KEEP"
+
+
+#: A correction's field left out: it keeps the corrected record's.
+KEEP: Any = _Keep()
+
+
+def _kept[T](value: T, corrected: object | None, field: str, fresh: T) -> T:
+    """``value``; left out, the corrected record's ``field`` (``fresh`` with none)."""
+    if value is not KEEP:
+        return value
+    return fresh if corrected is None else getattr(corrected, field)
+
+
+def _check_span(start: datetime.datetime | None, end: datetime.datetime | None) -> None:
+    if start is not None and end is not None and end < start:
+        raise ValueError(
+            f"It ends ({end:%Y-%m-%d %H:%M}) before it starts ({start:%Y-%m-%d %H:%M})"
+        )
+
+
 @dataclasses.dataclass(frozen=True)
 class ParticipantSpec:
     role: str
@@ -1068,17 +1092,18 @@ class ParticipantSpec:
 def record_event(
     info: Info,
     *,
-    protocol: str,
-    start: datetime.datetime,
-    end: datetime.datetime | None,
-    parameters: dict,
-    participants: Sequence[ParticipantSpec],
-    note: str | None = None,
+    protocol: str | None = None,
+    start: datetime.datetime = KEEP,
+    end: datetime.datetime | None = KEEP,
+    parameters: dict = KEEP,
+    participants: Sequence[ParticipantSpec] = KEEP,
+    note: str | None = KEEP,
     supersedes: str | None = None,
     retracts: bool = False,
 ) -> models.ProtocolEvent:
     """One event and its participants; OUT entities named by kind are created with it.
 
+    A correction keeps what it leaves out (``KEEP``): its protocol, time, values, participants, note.
     The channel facts of what it reaches are refreshed once, after the last participant.
     """
     from entity import channel_facts
@@ -1100,22 +1125,43 @@ def record_event(
 def _record_event(
     info: Info,
     *,
-    protocol: str,
+    protocol: str | None,
     start: datetime.datetime,
     end: datetime.datetime | None,
     parameters: dict,
     participants: Sequence[ParticipantSpec],
-    note: str | None = None,
+    note: str | None,
     supersedes: str | None = None,
     retracts: bool = False,
 ) -> models.ProtocolEvent:
     ctx = CreationContext.from_info(info)
-    proto = get_for_org(models.Protocol, info, pk=protocol)
     old = get_for_org(models.ProtocolEvent, info, pk=supersedes) if supersedes else None
     if old is not None and models.ProtocolEvent.objects.filter(supersedes=old).exists():
         raise ValueError(
             f"Event {old.pk} is already corrected; supersede the newest correction"
         )
+    if protocol is not None:
+        proto = get_for_org(models.Protocol, info, pk=protocol)
+    elif old is not None:
+        proto = old.protocol
+    else:
+        raise ValueError("A new event names its `protocol`")
+    start = _kept(start, old, "start", start)
+    if start is KEEP:
+        raise ValueError("A new event says when it started: `start`")
+    # A correction keeps what it does not restate; a retraction records nothing itself.
+    was = None if retracts else old
+    end = _kept(end, was, "end", None)
+    _check_span(start, end)
+    note = _kept(note, was, "note", None)
+    parameters = _kept(parameters, was, "parameters", {})
+    if participants is KEEP:
+        participants = [
+            ParticipantSpec(
+                role=p.role, entity=str(p.entity_id), parameters=p.parameters
+            )
+            for p in (was.participants.all() if was is not None else [])  # pyright: ignore[reportAttributeAccessIssue]
+        ]
     if old is not None and old.protocol_id != proto.pk:  # pyright: ignore[reportAttributeAccessIssue]
         raise ValueError(
             f"Event {old.pk} is of another protocol; a correction keeps its protocol"
@@ -1484,11 +1530,11 @@ def create_instance_mention(
     feature: str = features.GENERAL,
 ) -> models.InstanceMention:
     name, fields = _source_fields(info, source)
-    if (event is not None or region is not None) and (
-        verb != "MEASURES" or name != "anchor"
-    ):
+    if event is not None and verb != "MEASURES":
+        raise ValueError("A measurement goes with data acquired of the thing: MEASURES")
+    if region is not None and (verb != "MEASURES" or name != "anchor"):
         raise ValueError(
-            "A measurement or a region goes with data acquired of the thing: MEASURES from an anchor"
+            "A region goes with data acquired of the thing: MEASURES from an anchor"
         )
     if name not in enums.INSTANCE_SOURCES[verb]:
         raise ValueError(
@@ -1503,6 +1549,8 @@ def create_instance_mention(
             "Only an INSTANCE mask's label marks one thing; a SEMANTIC mask's label CLASSIFIES a kind"
         )
     thing = get_for_org(models.Entity, info, pk=entity)
+    if verb == "MEASURES":
+        measuring.check(thing.kind, name, fields)
     features.check_link(
         kind=thing.kind,
         feature=feature,
@@ -1541,16 +1589,19 @@ def create_instance_mention(
             f"This {name} is already {said_feature}'{other.entity.name}' (mention {other.pk}); a place is one thing, so unlink that first"
         )
     ctx = CreationContext.from_info(info)
-    made = models.InstanceMention.objects.create(
-        organization=ctx.organization,
-        verb=verb,
-        entity=thing,
-        event=event,
-        region=region,
-        feature=feature,
-        creator=ctx.user,
-        **fields,
-    )
+    with transaction.atomic():
+        if verb == "MEASURES" and event is None:
+            event = measuring.event_for(info, name, fields)
+        made = models.InstanceMention.objects.create(
+            organization=ctx.organization,
+            verb=verb,
+            entity=thing,
+            event=event,
+            region=region,
+            feature=feature,
+            creator=ctx.user,
+            **fields,
+        )
     if verb == "MARKS":
         # Saying which one replaces saying only what kind ("a Neuron's AIS" → "Neuron 7's AIS").
         models.ClassMention.objects.filter(
@@ -1573,7 +1624,7 @@ def _adopt(
 ) -> models.InstanceMention:
     """Data already said to measure this thing takes the measurement and region it lacks."""
     if event is not None and said.event is not None:
-        if said.event.pk not in measurement_chain(event):
+        if said.event.pk not in measuring.chain(event):
             raise ValueError(
                 f"This data of '{said.entity.name}' is already from measurement {said.event.pk}; delete that mention to file it under another"
             )
@@ -1687,8 +1738,8 @@ def mention_labels(
 def acquired_at(mention: models.InstanceMention) -> datetime.datetime | None:
     """When the measured data was taken: its measurement, else the anchor's window, else its dataset's start."""
     if mention.event is not None:
-        head = measurement_head(mention.event)
-        if not head.retracts:
+        head = measuring.head(mention.event)
+        if not head.retracts and head.start is not None:
             return head.start
     anchor = mention.anchor
     if anchor is None:
@@ -1801,53 +1852,34 @@ class MeasuredSpec:
     feature: str = features.GENERAL
 
 
-def measurement_head(event: models.MeasurementEvent) -> models.MeasurementEvent:
-    """The newest record of a measurement: what its data reads."""
-    while True:
-        newer = models.MeasurementEvent.objects.filter(supersedes=event).first()
-        if newer is None:
-            return event
-        event = newer
-
-
-def measurement_chain(event: models.MeasurementEvent) -> set[int]:
-    """Every record of one measurement: what it corrects and what corrects it."""
-    chain, frontier = {event.pk}, {event.pk}
-    while frontier:
-        rows = models.MeasurementEvent.objects.filter(
-            Q(pk__in=frontier) | Q(supersedes_id__in=frontier)
-        ).values_list("pk", "supersedes_id")
-        found = {pk for row in rows for pk in row if pk is not None}
-        frontier = found - chain
-        chain |= found
-    return chain
-
-
 def measurement_ids_of(entity_ids: Iterable[int]) -> set[int]:
     """The current measurements of these entities: heads of their chains, retractions dropped."""
     originals = models.MeasurementEvent.objects.filter(
         measured__entity_id__in=entity_ids
     ).distinct()
-    heads = {measurement_head(event) for event in originals}
+    heads = {measuring.head(event) for event in originals}
     return {head.pk for head in heads if not head.retracts}
 
 
 def record_measurement(
     info: Info,
     *,
-    start: datetime.datetime,
-    end: datetime.datetime | None = None,
+    start: datetime.datetime | None = None,
+    end: datetime.datetime | None = KEEP,
     name: str | None = None,
     protocol: str | None = None,
-    parameters: dict | None = None,
-    note: str | None = None,
+    parameters: dict = KEEP,
+    note: str | None = KEEP,
     measured: Sequence[MeasuredSpec] = (),
     supersedes: str | None = None,
     retracts: bool = False,
 ) -> models.MeasurementEvent:
-    """One measurement and the data it acquired. A correction's data keeps pointing at the original and reads the correction."""
+    """One measurement and the data it acquired. A correction's data keeps pointing at the original and reads the correction.
+
+    Without a `start` it spans its data's acquisition windows, else the corrected record's; else its time is unknown.
+    A correction keeps what it leaves out (``KEEP``): its end, values, note, name and protocol.
+    """
     ctx = CreationContext.from_info(info)
-    parameters = parameters or {}
     old = (
         get_for_org(models.MeasurementEvent, info, pk=supersedes)
         if supersedes
@@ -1860,6 +1892,9 @@ def record_measurement(
         raise ValueError(
             f"Measurement {old.pk} is already corrected; supersede the newest correction"
         )
+    was = None if retracts else old
+    parameters = _kept(parameters, was, "parameters", {})
+    note = _kept(note, was, "note", None)
     if retracts:
         if old is None:
             raise ValueError(
@@ -1890,6 +1925,15 @@ def record_measurement(
         )
     elif parameters:
         raise ValueError("Parameters are checked against a `protocol`; name one")
+    if start is None:
+        start, spanned = measuring.envelope(
+            [measuring.window(*_source_fields(info, spec.source)) for spec in measured]
+        )
+        if start is None and old is not None:
+            start, spanned = old.start, old.end
+        end = spanned if end is KEEP else end
+    end = _kept(end, old, "end", None)
+    _check_span(start, end)
 
     with transaction.atomic():
         event = models.MeasurementEvent.objects.create(
