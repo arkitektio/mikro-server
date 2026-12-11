@@ -363,9 +363,7 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         )
         return Q(**{f"{prefix}id__in": within})
 
-    @kante.filter_field(
-        description="Only entities whose kind is of these categories"
-    )
+    @kante.filter_field(description="Only entities whose kind is of these categories")
     def category(self, info: Info, value: list[enums.KindCategory], prefix: str) -> Q:
         return Q(**{f"{prefix}kind__category__in": [c.value for c in value]})
 
@@ -451,9 +449,7 @@ class InstanceMentionFilter(IdsFilterMixin):
     def within(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}entity_id__in": ancestry.descendants([int(value)])})
 
-    @kante.filter_field(
-        description="Only data acquired by this measurement"
-    )
+    @kante.filter_field(description="Only data acquired by this measurement")
     def measurement(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         event = get_for_org(models.MeasurementEvent, info, pk=value)
         return Q(**{f"{prefix}event_id": event.pk})

@@ -158,5 +158,3 @@ def event_for(info: Info, name: str, fields: dict) -> models.MeasurementEvent:
     return models.MeasurementEvent.objects.create(
         organization=ctx.organization, start=start, end=end, creator=ctx.user
     )
-
-

@@ -626,7 +626,9 @@ def resolve_kind(
     if id is not None:
         return get_for_org(models.EntityKind, info, pk=id)
     ctx = CreationContext.from_info(info)
-    found = models.EntityKind.objects.filter(organization=ctx.organization, key=key).first()
+    found = models.EntityKind.objects.filter(
+        organization=ctx.organization, key=key
+    ).first()
     return found or ensure_kind(info, key, category=made_as)  # type: ignore[arg-type]
 
 
@@ -1341,7 +1343,9 @@ def _kept[T](value: T, current: object, field: str) -> T:
     return getattr(current, field) if value is KEEP else value
 
 
-def _check_revision(record: Any, revision: int | None) -> None:
+def _check_revision(
+    record: models.ProtocolEvent | models.MeasurementEvent, revision: int | None
+) -> None:
     if revision is not None and revision != record.revision:
         raise ValueError(
             f"{type(record).__name__} {record.pk} changed since you read it (revision {record.revision}, you read {revision}); read it again"
@@ -1490,14 +1494,16 @@ def delete_event(info: Info, event: str) -> None:
         found.delete()
 
 
-def _pinned_version(event: models.ProtocolEvent | models.MeasurementEvent) -> Any:
+def _pinned_version(event: models.ProtocolEvent | models.MeasurementEvent) -> Any:  # noqa: ANN401 -- a history row: simple_history builds its model at runtime
     """The protocol version an event follows: pinned, else its protocol's current one."""
     assert event.protocol is not None
     return event.protocol_version or current_version(event.protocol)
 
 
 def _checked_participants(
-    proto: models.Protocol, version: Any, participants: Sequence[ParticipantSpec]
+    proto: models.Protocol,
+    version: Any,  # noqa: ANN401 -- a history row: simple_history builds its model at runtime
+    participants: Sequence[ParticipantSpec],
 ) -> tuple[dict[str, dict], list[dict]]:
     """The version's roles, and each participant's checked parameters; refuses a wrong role or count."""
     roles = roles_of(version.roles)
@@ -2251,7 +2257,9 @@ def delete_measurement(info: Info, measurement: str) -> None:
 
 
 def _measurement_parameters(
-    recipe: models.Protocol | None, version: Any, parameters: dict
+    recipe: models.Protocol | None,
+    version: Any,  # noqa: ANN401 -- a history row: simple_history builds its model at runtime
+    parameters: dict,
 ) -> dict:
     if recipe is None:
         if parameters:

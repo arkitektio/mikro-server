@@ -1100,7 +1100,7 @@ class EventVersion:
     parameters: JSON
 
     @classmethod
-    def of(cls, row: Any, parameters: object) -> "EventVersion":
+    def of(cls, row: Any, parameters: object) -> "EventVersion":  # noqa: ANN401 -- a history row: simple_history builds its model at runtime
         return cls(
             date=row.history_date,
             change=enums.HISTORY_TYPES[row.history_type],
@@ -1131,7 +1131,11 @@ class ParticipantChange:
     parameters: JSON
 
 
-def _versions(record: Any, info: Info, withheld: bool = False) -> list[EventVersion]:
+def _versions(
+    record: models.ProtocolEvent | models.MeasurementEvent,
+    info: Info,
+    withheld: bool = False,
+) -> list[EventVersion]:
     rows = record.provenance_entries.select_related(  # pyright: ignore[reportAttributeAccessIssue]
         "history_user", "client", "task"
     ).order_by("history_date", "history_id")
@@ -1896,7 +1900,7 @@ class MeasurementEvent(OrgScoped):
 
     @kante.django_field(description="Every version, oldest first: who saved what, when")
     def versions(self, info: Info) -> list[EventVersion]:
-        return _versions(self, info)
+        return _versions(cast(models.MeasurementEvent, self), info)
 
 
 # --- channel labelling (computed, never stored) ---------------------------------------------
