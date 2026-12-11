@@ -71,7 +71,14 @@ class Client:
 
     id: strawberry.ID
     client_id: str
-    name: str
+
+    @strawberry_django.field(
+        description="Its name; its client id when it was given none",
+        only=["name", "client_id"],
+    )
+    def name(self) -> str:
+        """The name, else the client id (authentikate allows a nameless client)."""
+        return self.name or self.client_id  # type: ignore[attr-defined]
 
     @strawberry_django.field(
         description="The identifier of the app this client is a login of; null for a token naming none",
