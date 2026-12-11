@@ -257,16 +257,19 @@ def test_every_query_field_is_scoped_to_the_organization() -> None:
     """
     from types import SimpleNamespace
 
-    from authentikate.models import Organization
+    from authentikate.models import Organization, User
+    from kante.context import UniversalRequest
 
     from core.scoping import organization_path
 
     sentinel = 987654321
-    info = SimpleNamespace(
-        context=SimpleNamespace(
-            request=SimpleNamespace(organization=Organization(pk=sentinel))
-        )
+    # A real request (its extensions cache per-request views); a user without a sub is blind to nothing.
+    request = UniversalRequest(
+        _extensions={},
+        _organization=Organization(pk=sentinel),  # type: ignore[arg-type]
+        _user=User(),  # type: ignore[arg-type]
     )
+    info = SimpleNamespace(context=SimpleNamespace(request=request))
 
     unscoped = []
     for name, django_type, model in _query_fields_reading_rows():
