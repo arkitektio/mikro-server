@@ -38,6 +38,7 @@ dependencies = [
     "model2vec>=0.9",
     "arkitekt-service[telemetry]>=10.1",
     "arkitekt-datalayer>=3.2.0",
+    "arkitekt-spec>=14.6",
 ]
 
 [dependency-groups]

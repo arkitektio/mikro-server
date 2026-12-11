@@ -23,6 +23,7 @@ from entity import (
     models,
     readouts,
     relations,
+    symbols,
     types,
 )
 from entity import tags as kind_tags
@@ -314,6 +315,10 @@ class UpdateEntityKindInput:
         default=None,
         description="Words it is filed under (`antibody`, `virus`); replaces the list",
     )
+    symbol: str | None = strawberry.field(
+        default=strawberry.UNSET,
+        description='What it is drawn as: a LOGO blok in BSX (`<Blok kind="agent" context="logo">`); null clears',
+    )
 
 
 @transaction.atomic
@@ -349,6 +354,8 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
             category=input.category.value
         )
         kind.refresh_from_db(fields=["category"])
+    if input.symbol is not strawberry.UNSET:
+        symbols.set_symbol(kind, input.symbol)
     logic.set_reagent_facts(info, kind, _given(input), fill_only=False)
     logic.check_marks(kind)
     return cast(types.EntityKind, kind)

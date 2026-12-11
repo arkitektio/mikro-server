@@ -77,6 +77,20 @@ class EntityKind(Described, Made):
         db_default=models.Value([], output_field=models.JSONField()),
         help_text="Its features, the parts a link names: `[{key, label, description, cardinality, linkables: [{identifier, requires}]}]`. `general` (the whole thing) is implicit; declaring it narrows it",
     )
+    symbol = models.TextField(
+        null=True,
+        blank=True,
+        help_text="What it is drawn as: a LOGO blok in BSX",
+    )
+    symbol_tree = models.JSONField(
+        null=True, blank=True, help_text="Its symbol parsed: a list of roots"
+    )
+    symbol_hash = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        help_text="`sha256:` of what its symbol draws",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta(Described.Meta, Made.Meta):

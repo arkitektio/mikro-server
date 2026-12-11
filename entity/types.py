@@ -250,6 +250,17 @@ class KindBehaviour:
     )
 
 
+@strawberry.type(description="What a kind is drawn as: a LOGO blok")
+class KindSymbol:
+    source: str = strawberry.field(description="The blok in BSX")
+    hash: str = strawberry.field(
+        description="`sha256:` of what it draws: keep a drawing under it"
+    )
+    component_tree: JSON = strawberry.field(
+        description="The blok parsed: a list of roots, as `Blok.componentTree`"
+    )
+
+
 @kante.django_type(
     models.EntityKind,
     filters=filters.EntityKindFilter,
@@ -284,6 +295,19 @@ class EntityKind(OrgScoped):
     @kante.django_field(description="Whether you pinned it to your home")
     def pinned(self, root: models.EntityKind, info: Info) -> bool:
         return root.pinned_by.filter(id=info.context.request.user.id).exists()
+
+    @kante.django_field(
+        description="What it is drawn as; null: drawn by its name or category",
+        only=["symbol", "symbol_tree", "symbol_hash"],
+    )
+    def symbol(self, root: models.EntityKind, info: Info) -> KindSymbol | None:
+        if not root.symbol:
+            return None
+        return KindSymbol(
+            source=root.symbol,
+            hash=cast(str, root.symbol_hash),
+            component_tree=root.symbol_tree,
+        )
 
     @kante.django_field(
         description="What it does: fluoresces, stains, binds a kind, bears a kind (channel labelling walks these); expires, carries (fields of its entities)"
