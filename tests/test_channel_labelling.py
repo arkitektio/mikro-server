@@ -205,7 +205,117 @@ async def test_a_stored_label_the_stain_contradicts_is_reported(
             "input": {"verb": "DETECTS", "kind": secondary_kind, "source": source}
         },
     )
-    assert refused.errors and "does not fluoresce" in refused.errors[0].message
+    assert (
+        refused.errors and "neither fluoresces nor stains" in refused.errors[0].message
+    )
+
+
+async def test_a_brightfield_picture_shows_what_its_stains_bind(
+    authenticated_context: HttpContext,
+) -> None:
+    """An H&E slide in red, green and blue: every channel detects both stains, and shows what each binds."""
+    ctx = authenticated_context
+    chromatin = await kind(ctx, "Chromatin")
+    cytoplasm = await kind(ctx, "Cytoplasm")
+    hematoxylin_stains = {"stains": {"vector": [0.65, 0.70, 0.29]}}
+    hematoxylin = await kind(
+        ctx,
+        "Hematoxylin",
+        category="REAGENT",
+        behaviours=[{"binds": chromatin}, hematoxylin_stains],
+    )
+    # Ensured again: the stored, normalized vector is the same behaviour, not a second one.
+    await kind(ctx, "Hematoxylin", behaviours=[hematoxylin_stains])
+    await kind(
+        ctx,
+        "Eosin",
+        category="REAGENT",
+        behaviours=[{"binds": cytoplasm}, {"stains": {"absorbance": "525 nm"}}],
+    )
+    slide_kind = await kind(ctx, "Slide", category="SPECIMEN")
+
+    async def entity(kind_key: str, name: str) -> str:
+        data = await run(ctx, ENTITY, {"input": {"kindKey": kind_key, "name": name}})
+        return data["createEntity"]["id"]
+
+    slide = await entity("Slide", "Slide 1")
+    protocol = (
+        await run(
+            ctx,
+            PROTOCOL,
+            {
+                "input": {
+                    "name": "H&E",
+                    "roles": [
+                        {"key": "subject", "kinds": [slide_kind], "min": 1, "max": 1},
+                        {
+                            "key": "reagent",
+                            "categories": ["REAGENT"],
+                            "min": 1,
+                            "max": 2,
+                        },
+                    ],
+                }
+            },
+        )
+    )["createProtocol"]["id"]
+    await run(
+        ctx,
+        EVENT,
+        {
+            "input": {
+                "protocol": protocol,
+                "start": "2026-11-01T09:00:00Z",
+                "participants": [
+                    {"role": "subject", "entity": slide},
+                    {"role": "reagent", "entity": await entity("Hematoxylin", "lot 1")},
+                    {"role": "reagent", "entity": await entity("Eosin", "lot 2")},
+                ],
+            }
+        },
+    )
+    picture = await seed.create_array_dataset(ctx, "he", shapes=[[3, 8, 8]])
+    org = ctx.request.organization
+    whole = await core_models.CoordinateAnchor.objects.acreate(
+        dataset=picture, organization=org, coordinates={}
+    )
+    for index, name in enumerate(("Red", "Green", "Blue")):
+        anchor = await core_models.CoordinateAnchor.objects.acreate(
+            dataset=picture, organization=org, coordinates={"c": index}
+        )
+        await core_models.ChannelLabel.objects.acreate(anchor=anchor, label=name)
+    await run(
+        ctx,
+        INSTANCE,
+        {
+            "input": {
+                "verb": "MEASURES",
+                "entity": slide,
+                "source": {"anchor": str(whole.pk)},
+            }
+        },
+    )
+
+    channels = (await run(ctx, READ, {"d": str(picture.pk)}))["channelLabelling"][
+        "channels"
+    ]
+
+    for channel in channels:
+        assert sorted(d["kind"]["key"] for d in channel["fluorophores"]) == [
+            "Eosin",
+            "Hematoxylin",
+        ]
+        assert {d["source"] for d in channel["fluorophores"]} == {"TRANSMITTED"}
+        assert sorted(s["kind"]["key"] for s in channel["shows"]) == [
+            "Chromatin",
+            "Cytoplasm",
+        ]
+    read = "query K($id: ID!) { entityKind(id: $id) { stains behaviours { type stainVector } } }"
+    stained = (await run(ctx, read, {"id": hematoxylin}))["entityKind"]
+    assert stained["stains"]
+    assert [
+        b["stainVector"] for b in stained["behaviours"] if b["type"] == "STAINS"
+    ] == [[0.6511, 0.7012, 0.2905]]
 
 
 async def test_a_shared_bond_does_not_leak_between_stains() -> None:

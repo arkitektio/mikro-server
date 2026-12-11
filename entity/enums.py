@@ -31,6 +31,10 @@ class BehaviourTypeChoices(models.TextChoices):
         "FLUORESCES",
         "Fluoresces: excited at one wavelength, emits at another (a dye, a fluorescent protein)",
     )
+    STAINS = (
+        "STAINS",
+        "Stains: absorbs light, seen in transmitted light (hematoxylin, eosin, DAB)",
+    )
     BINDS = (
         "BINDS",
         "Binds it by affinity: an antibody its antigen, DAPI DNA, streptavidin biotin",
@@ -51,11 +55,16 @@ class BehaviourTypeChoices(models.TextChoices):
         "STORABLE",
         "Stored: how every one is kept (its temperature, a note); where each one is, is its placement",
     )
+    ORDERABLE = (
+        "ORDERABLE",
+        "Orderable: from a vendor, under a catalogue number, in a pack size; one per vendor",
+    )
 
 
 #: What a behaviour different for each entity marks: the type of the column holding each one's own value.
 COLUMN_TYPES = {
     "FLUORESCES": "PEAKS",
+    "STAINS": "STAIN",
     "BINDS": "KINDS",
     "BEARS": "KINDS",
     "EXPIRES": "DATE",
@@ -63,6 +72,7 @@ COLUMN_TYPES = {
 #: The column it declares when none is named.
 DEFAULT_COLUMNS = {
     "FLUORESCES": "peaks",
+    "STAINS": "stain",
     "BINDS": "binds",
     "BEARS": "bears",
     "EXPIRES": "expires_on",
@@ -117,15 +127,17 @@ class KindCategory(str, Enum):
 
 
 @strawberry.enum(
-    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP), EXPIRES (a day)"
+    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP), EXPIRES (a day), RELATES, STORABLE (how kept), ORDERABLE (a vendor's offer)"
 )
 class BehaviourType(str, Enum):
     FLUORESCES = "FLUORESCES"
+    STAINS = "STAINS"
     BINDS = "BINDS"
     BEARS = "BEARS"
     EXPIRES = "EXPIRES"
     RELATES = "RELATES"
     STORABLE = "STORABLE"
+    ORDERABLE = "ORDERABLE"
 
 
 @strawberry.enum(
@@ -154,12 +166,13 @@ class ClassVerb(str, Enum):
 
 
 @strawberry.enum(
-    description="Where a channel fact comes from: ASSERTED (a stored mention), NAME (its label), SPECTRUM (its wavelengths against the sample's fluorophores), DERIVED (the reagents that carried its fluorophore)"
+    description="Where a channel fact comes from: ASSERTED (a stored mention), NAME (its label), SPECTRUM (its wavelengths against the sample's fluorophores), TRANSMITTED (a transmitted-light channel: the stains on the sample), DERIVED (the reagents that carried its fluorophore)"
 )
 class ChannelEvidence(str, Enum):
     ASSERTED = "ASSERTED"
     NAME = "NAME"
     SPECTRUM = "SPECTRUM"
+    TRANSMITTED = "TRANSMITTED"
     DERIVED = "DERIVED"
 
 
@@ -178,7 +191,7 @@ class RoleDirection(str, Enum):
 
 
 @strawberry.enum(
-    description="The type of a parameter's or attribute's value: CHOICE is one of its `choices`, DATE an ISO date"
+    description="The type of a parameter's or attribute's value: CHOICE is one of its `choices`, DATE an ISO date, PEAKS `{excitation?, emission}` and STAIN `{absorbance?, vector?}` in nm"
 )
 class ParameterType(str, Enum):
     FLOAT = "FLOAT"
@@ -189,6 +202,7 @@ class ParameterType(str, Enum):
     DATE = "DATE"
     KINDS = "KINDS"
     PEAKS = "PEAKS"
+    STAIN = "STAIN"
 
 
 #: Which source each verb takes.

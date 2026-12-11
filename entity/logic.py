@@ -37,6 +37,7 @@ _PARAMETER_TYPES = {
     "DATE": (str,),
     "KINDS": (list,),
     "PEAKS": (dict,),
+    "STAIN": (dict,),
 }
 
 
@@ -58,6 +59,44 @@ def _peaks(value: dict, what: str) -> dict:
         **({"excitation": excitation} if excitation is not None else {}),
         "emission": value["emission"],
     }
+
+
+def _stain(value: dict, what: str) -> dict:
+    """A stain as stored: `{"absorbance"?: nm, "vector"?: [r, g, b]}`, at least one."""
+    absorbance, vector = value.get("absorbance"), value.get("vector")
+    if (
+        set(value) - {"absorbance", "vector"}
+        or (absorbance is None and vector is None)
+        or (absorbance is not None and not isinstance(absorbance, (int, float)))
+    ):
+        raise ValueError(
+            f"{what} is a stain, {{absorbance? in nm, vector? [r, g, b]}}, not {value!r}"
+        )
+    if absorbance is not None:
+        _check_absorbance(absorbance * 1000)
+    return {
+        **({"absorbance": absorbance} if absorbance is not None else {}),
+        **({"vector": list(stain_vector(vector))} if vector is not None else {}),
+    }
+
+
+def stain_vector(vector: object) -> tuple[float, float, float]:
+    """An RGB optical density, made unit length and rounded (an ensured one compares equal)."""
+    if (
+        not isinstance(vector, (list, tuple))
+        or len(vector) != 3
+        or not all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+            for v in vector
+        )
+    ):
+        raise ValueError(
+            f"A stain vector is three optical densities, red, green, blue, none negative: not {vector!r}"
+        )
+    norm = sum(v * v for v in vector) ** 0.5
+    if norm == 0:
+        raise ValueError("A stain vector absorbs something: not all zero")
+    return tuple(round(v / norm, 4) for v in vector)  # type: ignore[return-value]
 
 
 # --- kinds and entities ------------------------------------------------------------------
@@ -83,7 +122,13 @@ def _categorized(kind: models.EntityKind, category: str | None) -> models.Entity
 #: Peaks outside this window (pm) are a typo or the wrong unit, not a fluorophore.
 PEAK_WINDOW = (200_000, 1_500_000)
 FLUORESCES = enums.BehaviourTypeChoices.FLUORESCES.value
+STAINS = enums.BehaviourTypeChoices.STAINS.value
+#: What a channel can detect.
+DETECTABLE = (FLUORESCES, STAINS)
 STORABLE = enums.BehaviourTypeChoices.STORABLE.value
+ORDERABLE = enums.BehaviourTypeChoices.ORDERABLE.value
+#: What one tuple says, after (type, target, excitation, emission, expires on, column, relation, storage temperature, storage note, absorbance, stain vector).
+_OFFER = (None, None, None, None)
 
 
 def set_reagent_facts(
@@ -138,8 +183,16 @@ def fluoresces(kind: models.EntityKind) -> bool:
     return kind.behaviours.filter(type=FLUORESCES).exists()  # pyright: ignore[reportAttributeAccessIssue]
 
 
+def stains(kind: models.EntityKind) -> bool:
+    return kind.behaviours.filter(type=STAINS).exists()  # pyright: ignore[reportAttributeAccessIssue]
+
+
+def detectable(kind: models.EntityKind) -> bool:
+    return kind.behaviours.filter(type__in=DETECTABLE).exists()  # pyright: ignore[reportAttributeAccessIssue]
+
+
 def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
-    """A behaviour as `(type, target id, excitation, emission, expires on, column, relation type id, storage temperature, storage note)`, checked.
+    """A behaviour as `(type, target id, excitation, emission, expires on, column, relation type id, storage temperature, storage note, absorbance, stain vector, vendor, catalogue number, pack size, order url)`, checked.
 
     With ``each`` it is different for each entity and marks a column (RELATES: each one's
     relations, no column); otherwise its value is the kind's.
@@ -163,7 +216,16 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
             None,
             spec.get("storage_temperature"),
             note,
+            None,
+            None,
+            *_OFFER,
         )
+    if type_ == ORDERABLE:
+        if spec.get("each"):
+            raise ValueError(
+                f"Every {kind.key} is ordered alike; say each vendor's offer once"
+            )
+        return (type_, *(None,) * 10, *_offer(kind, spec))
     if spec.get("each"):
         return (
             type_,
@@ -175,6 +237,9 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
             None,
             None,
             None,
+            None,
+            None,
+            *_OFFER,
         )
     if type_ == FLUORESCES:
         _check_peaks(spec.get("excitation"), spec.get("emission"))
@@ -190,17 +255,46 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
             None,
             None,
             None,
+            None,
+            None,
+            *_OFFER,
+        )
+    if type_ == STAINS:
+        absorbance, vector = spec.get("absorbance"), spec.get("stain_vector")
+        if absorbance is None and vector is None:
+            raise ValueError(
+                f"{kind.key} stains: give its absorbance peak, its stain vector or both"
+            )
+        _check_absorbance(absorbance)
+        return (
+            type_,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            absorbance,
+            None if vector is None else stain_vector(vector),
+            *_OFFER,
         )
     if type_ == "EXPIRES":
         if spec.get("expires_on") is None:
             raise ValueError(
                 f"Say the day every {kind.key} expires, or make it each one's own"
             )
-        return (type_, None, None, None, spec["expires_on"], None, None, None, None)
+        return (
+            type_,
+            *(None, None, None, spec["expires_on"]),
+            *(None,) * 6,
+            *_OFFER,
+        )
     target = get_for_org(models.EntityKind, info, pk=spec["target"])
     if target.pk == kind.pk:
         raise ValueError(f"{kind.key} cannot {type_.lower().rstrip('s')} itself")
-    return (type_, target.pk, None, None, None, None, None, None, None)
+    return (type_, target.pk, *(None,) * 9, *_OFFER)
 
 
 def _relates_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
@@ -208,7 +302,7 @@ def _relates_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
         raise ValueError(f"Say how {kind.key} relates: pick a relation type")
     type_ = get_for_org(models.RelationType, info, pk=spec["relation"])
     if spec.get("each"):
-        return ("RELATES", None, None, None, None, None, type_.pk, None, None)
+        return ("RELATES", *(None,) * 5, type_.pk, *(None,) * 4, *_OFFER)
     if not spec.get("target"):
         raise ValueError(
             f"Say which kind every {kind.key} {type_.label.lower()}, or make it each one's own"
@@ -217,7 +311,25 @@ def _relates_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
     if target.pk == kind.pk:
         raise ValueError(f"{kind.key} cannot relate to itself")
     relations.check_target_kind(type_, target)
-    return ("RELATES", target.pk, None, None, None, None, type_.pk, None, None)
+    return ("RELATES", target.pk, *(None,) * 4, type_.pk, *(None,) * 4, *_OFFER)
+
+
+def _offer(kind: models.EntityKind, spec: dict) -> tuple:
+    """(vendor, catalogue number, pack size, url), trimmed; a vendor is required."""
+    vendor, number, pack, url = (
+        (spec.get(name) or "").strip() or None
+        for name in ("vendor", "catalog_number", "pack_size", "order_url")
+    )
+    if vendor is None:
+        raise ValueError(f"Say who sells {kind.key}: its vendor")
+    if url is not None and not url.startswith(("https://", "http://")):
+        raise ValueError(f"{url} is not a web address: start it with https://")
+    return vendor, number, pack, url
+
+
+def _check_absorbance(absorbance: object) -> None:
+    if absorbance is not None and not PEAK_WINDOW[0] <= absorbance <= PEAK_WINDOW[1]:  # type: ignore[operator]
+        raise ValueError("An absorbance peak lies between 200 and 1500 nm")
 
 
 def _check_peaks(excitation: object, emission: object) -> None:
@@ -294,6 +406,12 @@ def _write_behaviours(
             r.relation_id,
             r.storage_temperature,
             r.storage_note,
+            r.absorbance,
+            None if r.stain_vector is None else tuple(r.stain_vector),
+            r.vendor,
+            r.catalog_number,
+            r.pack_size,
+            r.order_url,
         ): r
         for r in rows
     }
@@ -306,6 +424,15 @@ def _write_behaviours(
         # Two sources disagreeing on its peaks: one is wrong, not a second fluorescence.
         raise ValueError(
             f"{kind.key} already fluoresces at other peaks; change them with `updateEntityKind`"
+        )
+    absorbs = {key for key in have if key[0] == STAINS and key[5] is None}
+    if (
+        add
+        and absorbs
+        and any(k[0] == STAINS and k[5] is None and k not in absorbs for k in wanted)
+    ):
+        raise ValueError(
+            f"{kind.key} already stains another way; change it with `updateEntityKind`"
         )
     kept = {key for key in have if key[0] == STORABLE}
     if add and kept and any(k[0] == STORABLE and k not in kept for k in wanted):
@@ -322,12 +449,12 @@ def _write_behaviours(
         )
     if not add:
         stale = [r.pk for key, r in have.items() if key not in wanted]
-        if stale and not any(key[0] == FLUORESCES for key in wanted):
+        if stale and not any(key[0] in DETECTABLE for key in wanted):
             relied = models.ClassMention.objects.filter(kind=kind, verb="DETECTS")
             borne = models.KindBehaviour.objects.filter(target=kind, type="BEARS")
-            if fluoresces(kind) and (relied.exists() or borne.exists()):
+            if detectable(kind) and (relied.exists() or borne.exists()):
                 raise ValueError(
-                    f"Channels or reagents rely on {kind.key} as a fluorophore; it keeps fluorescing"
+                    f"Channels or reagents rely on {kind.key} as what a channel detects; it keeps fluorescing or staining"
                 )
         models.KindBehaviour.objects.filter(pk__in=stale).delete()
     models.KindBehaviour.objects.bulk_create(
@@ -343,9 +470,30 @@ def _write_behaviours(
                 relation_id=relation,
                 storage_temperature=temperature,
                 storage_note=note,
+                absorbance=absorbance,
+                stain_vector=None if vector is None else list(vector),
+                vendor=vendor,
+                catalog_number=number,
+                pack_size=pack,
+                order_url=url,
             )
-            for t, target, ex, em, day, column, relation, temperature, note in wanted
-            - set(have)
+            for (
+                t,
+                target,
+                ex,
+                em,
+                day,
+                column,
+                relation,
+                temperature,
+                note,
+                absorbance,
+                vector,
+                vendor,
+                number,
+                pack,
+                url,
+            ) in wanted - set(have)
         ]
     )
     return [key[1] for key in wanted - set(have) if key[1] is not None]
@@ -828,7 +976,7 @@ def check_fields(declared: list[dict], what: str) -> None:
             raise ValueError(
                 f"Only a CHOICE takes `choices`; the {what} `{spec['key']}` is a {spec['type']}"
             )
-        if spec["type"] in ("KINDS", "PEAKS") and what != "attribute":
+        if spec["type"] in ("KINDS", "PEAKS", "STAIN") and what != "attribute":
             raise ValueError(
                 f"Only an attribute is a {spec['type']}; the {what} `{spec['key']}` is not"
             )
@@ -861,6 +1009,8 @@ def checked_values(
             )
         if type_ == "PEAKS" and isinstance(value, dict):
             value = _peaks(value, f"{what}: `{key}`")
+        if type_ == "STAIN" and isinstance(value, dict):
+            value = _stain(value, f"{what}: `{key}`")
         if (
             type_ == "KINDS"
             and isinstance(value, list)
@@ -1755,9 +1905,9 @@ def create_class_mention(
         raise ValueError(
             "That anchor records no segmentation: give it a Segmentation spoke first"
         )
-    if verb == "DETECTS" and not fluoresces(kind):
+    if verb == "DETECTS" and not detectable(kind):
         raise ValueError(
-            f"{kind.key} does not fluoresce: a channel detects a fluorophore (AF488, DAPI), not the reagent carrying it"
+            f"{kind.key} neither fluoresces nor stains: a channel detects a fluorophore (AF488, DAPI) or a stain (hematoxylin), not the reagent carrying it"
         )
     features.check_link(kind=kind, feature=feature, verb=verb, name=name, fields=fields)
     if verb == "CLASSIFIES":

@@ -172,6 +172,31 @@ class StorageConditions:
     )
 
 
+@strawberry.type(
+    description="A vendor's offer: who sells it, under which number, in which pack"
+)
+class Offer:
+    vendor: str
+    catalog_number: str | None = strawberry.field(
+        description="The vendor's catalogue number"
+    )
+    pack_size: str | None = strawberry.field(
+        description="What one order brings: `100 µl`, `5 x 1 mg`"
+    )
+    url: str | None = strawberry.field(description="Its shop page")
+
+
+def _offer(r: models.KindBehaviour) -> Offer | None:
+    if r.vendor is None:
+        return None
+    return Offer(
+        vendor=r.vendor,
+        catalog_number=r.catalog_number,
+        pack_size=r.pack_size,
+        url=r.order_url,
+    )
+
+
 def _conditions(
     temperature: float | None, note: str | None
 ) -> StorageConditions | None:
@@ -181,13 +206,13 @@ def _conditions(
 
 
 @strawberry.type(
-    description="One thing a kind does: FLUORESCES (its peaks), BINDS or BEARS a `target` kind, EXPIRES (on a day); the same for every one of its entities, or different for each, when `attribute` names the column holding each one's own"
+    description="One thing a kind does: FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS or BEARS a `target` kind, EXPIRES (on a day), STORABLE (how kept), ORDERABLE (an `offer`); the same for every one of its entities, or different for each, when `attribute` names the column holding each one's own"
 )
 class KindBehaviour:
     id: strawberry.ID
     type: enums.BehaviourType
     attribute: str | None = strawberry.field(
-        description="Different for each entity: the column holding each one's own (its peaks, the kinds it binds or bears, its expiry day)"
+        description="Different for each entity: the column holding each one's own (its peaks, its stain, the kinds it binds or bears, its expiry day)"
     )
     expires_on: datetime.date | None = strawberry.field(
         description="EXPIRES, the same for every one: the day they expire"
@@ -209,9 +234,19 @@ class KindBehaviour:
     emission: kanne_scalars.Length | None = strawberry.field(
         description="FLUORESCES: its emission peak"
     )
+    absorbance: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="STAINS: its absorbance peak"
+    )
+    stain_vector: list[float] | None = strawberry.field(
+        default=None,
+        description="STAINS: its reference RGB optical density, unit length",
+    )
     storage_conditions: StorageConditions | None = strawberry.field(
         default=None,
         description="STORABLE: how every one is kept; where each one is, is its `placement`",
+    )
+    offer: Offer | None = strawberry.field(
+        default=None, description="ORDERABLE: the vendor's offer"
     )
 
 
@@ -251,7 +286,7 @@ class EntityKind(OrgScoped):
         return root.pinned_by.filter(id=info.context.request.user.id).exists()
 
     @kante.django_field(
-        description="What it does: fluoresces, binds a kind, bears a kind (channel labelling walks these); expires, carries (fields of its entities)"
+        description="What it does: fluoresces, stains, binds a kind, bears a kind (channel labelling walks these); expires, carries (fields of its entities)"
     )
     def behaviours(self, info: Info) -> list[KindBehaviour]:
         rows = models.KindBehaviour.objects.filter(kind=self).select_related(
@@ -264,13 +299,16 @@ class EntityKind(OrgScoped):
                 target=cast("EntityKind | None", r.target),
                 excitation=r.excitation,
                 emission=r.emission,
+                absorbance=r.absorbance,
+                stain_vector=r.stain_vector,
                 expires_on=r.expires_on,
                 attribute=r.attribute,
                 relation=cast("RelationType | None", r.relation),
                 per_entity=r.each,
                 storage_conditions=_conditions(r.storage_temperature, r.storage_note),
+                offer=_offer(r),
             )
-            for r in rows.order_by("type", "target__key", "emission")
+            for r in rows.order_by("type", "target__key", "emission", "vendor")
         ]
 
     @kante.django_field(
@@ -302,6 +340,12 @@ class EntityKind(OrgScoped):
     @kante.django_field(description="Whether it fluoresces: a channel can detect it")
     def fluoresces(self, info: Info) -> bool:
         return logic.fluoresces(cast(models.EntityKind, self))
+
+    @kante.django_field(
+        description="Whether it stains: a transmitted-light channel shows it"
+    )
+    def stains(self, info: Info) -> bool:
+        return logic.stains(cast(models.EntityKind, self))
 
     @kante.django_field(
         only=["attributes"], description="What its entities record: genotype, sex"
@@ -1777,7 +1821,9 @@ class MeasurementEvent(OrgScoped):
 # --- channel labelling (computed, never stored) ---------------------------------------------
 
 
-@strawberry.type(description="A fluorophore a channel detects, and how that is known")
+@strawberry.type(
+    description="A fluorophore or stain a channel detects, and how that is known"
+)
 class DetectedFluorophore:
     kind: EntityKind
     source: enums.ChannelEvidence
@@ -1788,10 +1834,10 @@ class ShownKind:
     kind: EntityKind
     source: enums.ChannelEvidence
     via: EntityKind | None = strawberry.field(
-        description="The fluorophore it shows through"
+        description="The fluorophore or stain it shows through"
     )
     path: list[EntityKind] = strawberry.field(
-        description="From the fluorophore to the kind: the fluorophore, then each reagent in the chain"
+        description="From the fluorophore or stain to the kind: it, then each reagent in the chain"
     )
     events: list[ProtocolEvent] = strawberry.field(
         description="The events that put it there, oldest first"
@@ -1813,7 +1859,12 @@ class ChannelReading:
     spectrum: ChannelSpectrum | None = strawberry.field(
         description="What it excited and detected, as recorded"
     )
-    fluorophores: list[DetectedFluorophore]
+    transmitted: bool = strawberry.field(
+        description="Transmitted light (named brightfield, DIC, ..., or a component of the dataset's RGB picture): it detects stains, not fluorophores"
+    )
+    fluorophores: list[DetectedFluorophore] = strawberry.field(
+        description="What it detects: fluorophores; on a transmitted-light channel, stains"
+    )
     candidates: list[EntityKind] = strawberry.field(
         description="Undecided: the fluorophores that could be it. Settle with a DETECTS mention"
     )

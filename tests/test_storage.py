@@ -1,5 +1,5 @@
 """Storage: where things are kept. A tree of storages, slots labelled in each one's labelling,
-placements with their history, the server keeping a slot to one thing, and STORABLE kinds."""
+placements with their history, the server keeping a slot to one thing, and STORABLE and ORDERABLE kinds."""
 
 from io import StringIO
 
@@ -503,6 +503,31 @@ async def test_a_storable_kind_says_how_its_entities_are_kept(
     plain = await entity(ctx, await kind(ctx, "Sample"), "S1")
     shelf = await storage(ctx, name="Shelf")
     assert (await place(ctx, entity=plain, storage=shelf["id"]))["slot"] is None
+
+
+OFFERED = """
+mutation K($input: EnsureEntityKindInput!) {
+  ensureEntityKind(input: $input) { behaviours { type offer { vendor catalogNumber packSize } } }
+}
+"""
+
+
+async def test_an_offer_ensured_twice_is_one_offer_and_another_vendor_a_second(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+
+    async def ensure(*offers: dict) -> list:
+        given = {"key": "AF488", "behaviours": [{"orderable": o} for o in offers]}
+        found = await run(ctx, OFFERED, {"input": given})
+        return [b["offer"] for b in found["ensureEntityKind"]["behaviours"]]
+
+    abcam = {"vendor": "Abcam", "catalogNumber": "ab150169", "packSize": "500 µg"}
+    await ensure(abcam)
+    # Typed again with stray spaces: the same offer, not a second row.
+    assert await ensure({**abcam, "vendor": " Abcam "}) == [abcam]
+    thermo = {"vendor": "Thermo Fisher", "catalogNumber": "A-11039", "packSize": None}
+    assert await ensure(thermo) == [abcam, thermo]
 
 
 async def test_another_organization_sees_none_of_it_and_cannot_place_into_it(

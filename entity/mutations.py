@@ -69,13 +69,26 @@ class FluorescesInput:
 
 
 @strawberry.input(
+    description="How it absorbs, at least one of: a transmitted-light channel shows it"
+)
+class StainsInput:
+    absorbance: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="Its absorbance peak, e.g. '540 nm'"
+    )
+    vector: list[float] | None = strawberry.field(
+        default=None,
+        description="Its reference RGB optical density for colour deconvolution, e.g. hematoxylin [0.65, 0.70, 0.29]; stored unit length",
+    )
+
+
+@strawberry.input(
     description="Something each of a kind's entities does differently: the column holding each one's own value; RELATES: each one's relations of a type",
 )
 class EachOwnInput:
     type: enums.BehaviourType
     attribute: str | None = strawberry.field(
         default=None,
-        description="The column it marks: PEAKS for FLUORESCES, KINDS for BINDS and BEARS, DATE for EXPIRES. Omitted: `peaks`, `binds`, `bears` or `expires_on`, declared if the kind has none. Not for RELATES",
+        description="The column it marks: PEAKS for FLUORESCES, STAIN for STAINS, KINDS for BINDS and BEARS, DATE for EXPIRES. Omitted: `peaks`, `stain`, `binds`, `bears` or `expires_on`, declared if the kind has none. Not for RELATES",
     )
     relation: strawberry.ID | None = strawberry.field(
         default=None,
@@ -102,11 +115,29 @@ class StorableInput:
 
 
 @strawberry.input(
+    description="A vendor's offer: who sells it, under which number, in which pack"
+)
+class OrderableInput:
+    vendor: str = strawberry.field(description="Who sells it: Abcam, Thermo Fisher")
+    catalog_number: str | None = strawberry.field(
+        default=None, description="The vendor's catalogue number"
+    )
+    pack_size: str | None = strawberry.field(
+        default=None, description="What one order brings: `100 µl`, `5 x 1 mg`"
+    )
+    url: str | None = strawberry.field(default=None, description="Its shop page")
+
+
+@strawberry.input(
     one_of=True,
-    description="One thing a kind does: exactly one of fluoresces, binds, bears, expires (the same for every one of its entities), or each (different for each)",
+    description="One thing a kind does: exactly one of fluoresces, stains, binds, bears, expires, relates, storable, orderable (the same for every one of its entities), or each (different for each)",
 )
 class BehaviourInput:
     fluoresces: FluorescesInput | None = strawberry.UNSET
+    stains: StainsInput | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="It absorbs light: hematoxylin, eosin, DAB",
+    )
     binds: strawberry.ID | None = strawberry.field(
         default=strawberry.UNSET,
         description="A kind it binds by affinity: MAP2 for a primary, MouseIgG for an anti-mouse secondary, DNA for DAPI",
@@ -127,6 +158,10 @@ class BehaviourInput:
         default=strawberry.UNSET,
         description="Every one is stored, kept like this (-20 °C, protected from light); where each one is, is its placement",
     )
+    orderable: OrderableInput | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="It can be ordered: one vendor's offer (a kind may have several)",
+    )
     each: EachOwnInput | None = strawberry.field(
         default=strawberry.UNSET,
         description="Different for each of its entities: a reporter mouse bears its own YFP, each lot expires on its own day, each cell synapses onto cells of its own",
@@ -139,6 +174,12 @@ def _behaviour(b: BehaviourInput) -> dict:
             "type": "FLUORESCES",
             "excitation": b.fluoresces.excitation,
             "emission": b.fluoresces.emission,
+        }
+    if b.stains:
+        return {
+            "type": "STAINS",
+            "absorbance": b.stains.absorbance,
+            "stain_vector": b.stains.vector,
         }
     if b.binds:
         return {"type": "BINDS", "target": b.binds}
@@ -158,9 +199,17 @@ def _behaviour(b: BehaviourInput) -> dict:
             "storage_temperature": b.storable.temperature,
             "storage_note": b.storable.note,
         }
+    if b.orderable:
+        return {
+            "type": "ORDERABLE",
+            "vendor": b.orderable.vendor,
+            "catalog_number": b.orderable.catalog_number,
+            "pack_size": b.orderable.pack_size,
+            "order_url": b.orderable.url,
+        }
     if not b.each:
         raise ValueError(
-            "Say one thing it does: fluoresces, binds, bears, expires, relates, storable or each"
+            "Say one thing it does: fluoresces, stains, binds, bears, expires, relates, storable, orderable or each"
         )
     return {
         "type": b.each.type.value,
@@ -204,7 +253,7 @@ class EnsureEntityKindInput:
     )
     behaviours: list[BehaviourInput] | None = strawberry.field(
         default=strawberry.UNSET,
-        description="What it does (fluoresces, binds, bears, expires, carries); added to what it does",
+        description="What it does (fluoresces, stains, binds, bears, expires, carries); added to what it does",
     )
     smiles: str | None = strawberry.field(default=strawberry.UNSET, description=_SMILES)
     identifiers: list[KindIdentifierInput] | None = strawberry.field(

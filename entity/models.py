@@ -104,11 +104,23 @@ _BARE = dict(
     excitation__isnull=True,
     emission__isnull=True,
     expires_on__isnull=True,
+    absorbance__isnull=True,
+    stain_vector__isnull=True,
+    vendor__isnull=True,
+)
+#: Only STAINS says how it absorbs.
+_NO_STAIN = Q(absorbance__isnull=True, stain_vector__isnull=True)
+#: Only ORDERABLE names an offer.
+_NO_OFFER = Q(
+    vendor__isnull=True,
+    catalog_number__isnull=True,
+    pack_size__isnull=True,
+    order_url__isnull=True,
 )
 
 
 class KindBehaviour(models.Model):
-    """What a kind does: fluoresces (its peaks), binds a kind, bears a kind; or a field each of its entities gets (expires, carries). The types are fixed in code."""
+    """What a kind does: fluoresces (its peaks), stains (its absorbance, stain vector), binds a kind, bears a kind; or a field each of its entities gets (expires, carries). The types are fixed in code."""
 
     kind = models.ForeignKey(
         EntityKind, on_delete=models.CASCADE, related_name="behaviours"
@@ -134,6 +146,19 @@ class KindBehaviour(models.Model):
         null=True,
         blank=True,
         help_text="FLUORESCES: its emission peak",
+    )
+    absorbance = QuantityField(
+        base_unit="picometer",
+        null=True,
+        blank=True,
+        help_text="STAINS: its absorbance peak",
+    )
+    stain_vector = ArrayField(
+        models.FloatField(),
+        size=3,
+        null=True,
+        blank=True,
+        help_text="STAINS: its reference RGB optical density, unit length (Ruifrok and Johnston); a scan's own is the data's",
     )
     expires_on = models.DateField(
         null=True,
@@ -165,6 +190,24 @@ class KindBehaviour(models.Model):
         blank=True,
         help_text="STORABLE: how every one is kept: `protected from light`, `upright`",
     )
+    vendor = models.CharField(
+        max_length=200, null=True, blank=True, help_text="ORDERABLE: who sells it"
+    )
+    catalog_number = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="ORDERABLE: the vendor's catalogue number",
+    )
+    pack_size = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="ORDERABLE: what one order brings: `100 µl`, `5 x 1 mg`",
+    )
+    order_url = models.URLField(
+        max_length=2000, null=True, blank=True, help_text="ORDERABLE: its shop page"
+    )
 
     @property
     def each(self) -> bool:
@@ -179,6 +222,35 @@ class KindBehaviour(models.Model):
                 condition=Q(type="STORABLE")
                 | Q(storage_temperature__isnull=True, storage_note__isnull=True),
                 name="only_storable_says_how_kept",
+            ),
+            models.CheckConstraint(
+                condition=Q(type="STAINS") | _NO_STAIN, name="only_stains_absorbs"
+            ),
+            models.CheckConstraint(
+                condition=Q(type="ORDERABLE") | _NO_OFFER,
+                name="only_orderable_names_an_offer",
+            ),
+            models.CheckConstraint(
+                condition=~Q(type="ORDERABLE")
+                | Q(
+                    vendor__isnull=False,
+                    target__isnull=True,
+                    excitation__isnull=True,
+                    emission__isnull=True,
+                    expires_on__isnull=True,
+                    attribute__isnull=True,
+                    relation__isnull=True,
+                ),
+                name="orderable_names_a_vendor",
+            ),
+            models.CheckConstraint(
+                condition=~(Q(type="STAINS") & _FOR_KIND)
+                | (
+                    Q(target__isnull=True, emission__isnull=True)
+                    & Q(excitation__isnull=True, expires_on__isnull=True)
+                    & ~Q(absorbance__isnull=True, stain_vector__isnull=True)
+                ),
+                name="stains_has_absorbance_or_vector",
             ),
             models.CheckConstraint(
                 condition=~Q(type="STORABLE")
@@ -251,6 +323,11 @@ class KindBehaviour(models.Model):
                     "emission",
                     "expires_on",
                     "relation",
+                    "absorbance",
+                    "stain_vector",
+                    "vendor",
+                    "catalog_number",
+                    "pack_size",
                 ],
                 condition=_FOR_KIND,
                 nulls_distinct=False,

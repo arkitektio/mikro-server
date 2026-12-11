@@ -62,7 +62,8 @@ class ChannelInput:
         default=None, description="A kind it shows: MAP2, the nuclei"
     )
     fluorophore: strawberry.ID | None = strawberry.field(
-        default=None, description="A fluorophore it detects: AF488"
+        default=None,
+        description="A fluorophore or stain it detects: AF488, hematoxylin",
     )
     evidence: list[enums.ChannelEvidence] | None = strawberry.field(
         default=None,
@@ -162,6 +163,22 @@ class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin, PinnedFilterMixin):
     def fluorophore(self, info: Info, value: bool, prefix: str) -> Q:
         glowing = models.KindBehaviour.objects.filter(type="FLUORESCES")
         q = Q(**{f"{prefix}pk__in": glowing.values("kind_id")})
+        return q if value else ~q
+
+    @kante.filter_field(
+        description="Only kinds that stain (or, false, that do not): what transmitted light shows"
+    )
+    def stain(self, info: Info, value: bool, prefix: str) -> Q:
+        absorbing = models.KindBehaviour.objects.filter(type="STAINS")
+        q = Q(**{f"{prefix}pk__in": absorbing.values("kind_id")})
+        return q if value else ~q
+
+    @kante.filter_field(
+        description="Only kinds that can be ordered (or, false, that cannot): what has a vendor's offer"
+    )
+    def orderable(self, info: Info, value: bool, prefix: str) -> Q:
+        offered = models.KindBehaviour.objects.filter(type="ORDERABLE")
+        q = Q(**{f"{prefix}pk__in": offered.values("kind_id")})
         return q if value else ~q
 
     @kante.filter_field(
@@ -879,7 +896,7 @@ def showing(info: Info, value: ChannelInput) -> QuerySet:
     hidden = carrying.blinded_bearers(
         blinding.view_of(info).attributes,
         info.context.request.organization,
-        ("BEARS", "BINDS", "FLUORESCES"),
+        ("BEARS", "BINDS", "FLUORESCES", "STAINS"),
     )
     facts = models.ChannelFact.objects.exclude(relied_on__overlap=hidden)
     if value.evidence:

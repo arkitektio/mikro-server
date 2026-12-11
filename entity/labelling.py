@@ -1,7 +1,8 @@
 """What each channel of a dataset shows, computed from the records (RFC-13 labelling).
 
 Nothing here is stored. A channel's fluorophore comes from an asserted DETECTS, else its
-name, else its spectrum against the fluorophores the sample's events put there. What it shows
+name, else its spectrum against the fluorophores the sample's events put there. A
+transmitted-light channel detects stains instead: the one it is named after, else every one on the sample. What it shows
 is where the kinds' behaviours lead: from the fluorophore to the reagents bearing it, along what each
 binds, on to the next applied reagent bearing that, until a kind no applied reagent bears.
 A stored LABELS answers only where nothing derives one, and a disagreement is reported,
@@ -18,7 +19,8 @@ from kante.types import Info
 from pydantic import ValidationError
 
 from core import models as core_models
-from core.logic.channels import normalize
+from core.logic.channels import is_transmitted, normalize, rgb_components
+from core.logic.scene import declared_rgb
 from core.scoping import get_for_org
 from entity import blinding, enums, logic, models
 from optikit.models import ChannelSpectrumModel, OptikitStateModel
@@ -26,10 +28,11 @@ from optikit.models import ChannelSpectrumModel, OptikitStateModel
 #: How far a recorded wavelength may sit from a peak (pm): the Imaris converter's 25 nm.
 TOLERANCE = 25_000
 
-ASSERTED, NAME, SPECTRUM, DERIVED = (
+ASSERTED, NAME, SPECTRUM, TRANSMITTED, DERIVED = (
     enums.ChannelEvidence.ASSERTED,
     enums.ChannelEvidence.NAME,
     enums.ChannelEvidence.SPECTRUM,
+    enums.ChannelEvidence.TRANSMITTED,
     enums.ChannelEvidence.DERIVED,
 )
 
@@ -56,6 +59,7 @@ class Channel:
     anchor: core_models.CoordinateAnchor | None
     name: str | None
     spectrum: ChannelSpectrumModel | None
+    transmitted: bool = False
     fluorophores: list[Detected] = dataclasses.field(default_factory=list)
     candidates: list[models.EntityKind] = dataclasses.field(default_factory=list)
     shows: list[Shown] = dataclasses.field(default_factory=list)
@@ -107,7 +111,7 @@ class _Reach:
 
 @dataclasses.dataclass
 class Behaviours:
-    """An organization's kind behaviours: bonds both ways, and each fluorophore's peaks."""
+    """An organization's kind behaviours: bonds both ways, each fluorophore's peaks and each stain's absorbance."""
 
     binds: dict[int, set[int]] = dataclasses.field(
         default_factory=lambda: defaultdict(set)
@@ -122,6 +126,10 @@ class Behaviours:
     peaks: dict[int, list[tuple[int | None, int]]] = dataclasses.field(
         default_factory=lambda: defaultdict(list)
     )
+    #: kind → its (absorbance, stain vector), one per STAINS.
+    stains: dict[int, list[tuple[int | None, list[float] | None]]] = dataclasses.field(
+        default_factory=lambda: defaultdict(list)
+    )
 
     def add(
         self,
@@ -130,12 +138,16 @@ class Behaviours:
         target: int | None = None,
         excitation: int | None = None,
         emission: int | None = None,
+        absorbance: int | None = None,
+        vector: list[float] | None = None,
     ) -> None:
         if type_ == "FLUORESCES":
             self.peaks[kind].append((excitation, emission))  # type: ignore[arg-type]
+        elif type_ == "STAINS":
+            self.stains[kind].append((absorbance, vector))
         elif type_ == "BINDS":
             self.binds[kind].add(target)  # type: ignore[arg-type]
-        else:
+        elif type_ == "BEARS":
             self.bears[kind].add(target)  # type: ignore[arg-type]
             self.borne_by[target].add(kind)  # type: ignore[index]
 
@@ -147,8 +159,16 @@ class Behaviours:
             models.KindBehaviour.objects.filter(
                 kind__organization_id=organization_id, attribute__isnull=True
             )
-            .exclude(type__in=["RELATES", "STORABLE"])
-            .values_list("kind_id", "type", "target_id", "excitation", "emission")
+            .filter(type__in=["FLUORESCES", "STAINS", "BINDS", "BEARS"])
+            .values_list(
+                "kind_id",
+                "type",
+                "target_id",
+                "excitation",
+                "emission",
+                "absorbance",
+                "stain_vector",
+            )
         ):
             found.add(*row)
         return found
@@ -242,9 +262,18 @@ def _channels(dataset: core_models.ArrayDataset) -> list[Channel]:
     for key, index in keys:
         anchor = by_coordinates.get(key)
         label = getattr(anchor, "channel_label", None) if anchor is not None else None
+        name = label.label if label else None
         channels.append(
-            Channel(index, anchor, label.label if label else None, _spectrum(anchor))
+            Channel(index, anchor, name, _spectrum(anchor), is_transmitted(name))
         )
+    # The components of a colour picture (a brightfield slide) are transmitted light too:
+    # its declared RGB display, else channels named red, green and blue.
+    declared = declared_rgb(dataset) if count is not None else None
+    names = {c.index: c.name for c in channels if c.index is not None and c.name}
+    named = rgb_components(names, count) if count is not None else None
+    picture = set(declared["rgb"] if declared else (named or {}).values())
+    for channel in channels:
+        channel.transmitted = channel.transmitted or channel.index in picture
     return channels
 
 
@@ -254,7 +283,10 @@ def _assign(
     known: list[models.EntityKind],
     peaks: dict[int, list[tuple[int | None, int]]],
 ) -> None:
-    """Name first (the sample's fluorophores, else any ``known`` one), then spectrum; a spectral match counts only one-to-one."""
+    """Name first (the sample's fluorophores, else any ``known`` one), then spectrum; a spectral match counts only one-to-one.
+
+    ``candidates`` and ``known`` hold stains too: a deconvolved channel named Hematoxylin detects it by name.
+    """
     for channel in [c for c in channels if not c.fluorophores]:
         named = [k for k in candidates.values() if _named(k, channel.name)]
         if not named:
@@ -263,7 +295,8 @@ def _assign(
             channel.fluorophores.append(Detected(named[0], NAME))
     taken = {d.kind.pk for c in channels for d in c.fluorophores}
     undecided = [c for c in channels if not c.fluorophores]
-    free = [k for pk, k in candidates.items() if pk not in taken]
+    glowing = [k for pk, k in candidates.items() if pk in peaks]
+    free = [k for k in glowing if k.pk not in taken]
     fits = {
         id(c): [k for k in free if _fits(peaks[k.pk], c.spectrum)] for c in undecided
     }
@@ -272,7 +305,7 @@ def _assign(
         if len(mine) == 1 and sum(mine[0] in fits[id(c)] for c in undecided) == 1:
             channel.fluorophores.append(Detected(mine[0], SPECTRUM))
         else:
-            channel.candidates = mine or list(candidates.values())
+            channel.candidates = mine or glowing
 
 
 def channel_labelling(info: Info, dataset_id: str) -> Labelling:
@@ -335,6 +368,14 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
                 excitation=None if excitation is None else round(excitation * 1000),
                 emission=round(value["emission"] * 1000),  # type: ignore[index]
             )
+        elif type_ == "STAINS":
+            absorbance = value.get("absorbance")  # type: ignore[union-attr]
+            bonds.add(
+                kind_id,
+                type_,
+                absorbance=None if absorbance is None else round(absorbance * 1000),
+                vector=value.get("vector"),  # type: ignore[union-attr]
+            )
         elif type_ in ("BINDS", "BEARS"):
             for target in value:  # type: ignore[union-attr]
                 bonds.add(kind_id, type_, int(target))
@@ -354,13 +395,22 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
                 channel.fluorophores.append(Detected(mention.kind, ASSERTED))
     known = list(
         models.EntityKind.objects.filter(
-            organization_id=dataset.organization_id, pk__in=list(bonds.peaks)
+            organization_id=dataset.organization_id,
+            pk__in=[*bonds.peaks, *bonds.stains],
         )
     )
-    # The sample's fluorophores: the glowing kinds applied or in it, and what those bear.
+    # The sample's fluorophores and stains: the kinds applied or in it, and what those bear.
     present = set(applied) | sample
     present |= {b for k in present for b in bonds.bears[k]}
-    _assign(channels, {k.pk: k for k in known if k.pk in present}, known, bonds.peaks)
+    on_sample = {k.pk: k for k in known if k.pk in present}
+    lit = [c for c in channels if not c.transmitted]
+    _assign(lit, on_sample, known, bonds.peaks)
+    stained = [k for pk, k in on_sample.items() if pk in bonds.stains]
+    for channel in [c for c in channels if c.transmitted and not c.fluorophores]:
+        named = [k for k in stained if _named(k, channel.name)]
+        channel.fluorophores = [Detected(k, NAME) for k in named] or [
+            Detected(k, TRANSMITTED) for k in stained
+        ]
 
     walks = {
         d.kind.pk: reaches(d.kind.pk, applied, sample, bonds)
