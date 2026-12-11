@@ -252,7 +252,9 @@ async def test_only_current_records_are_read_and_a_protocol_narrows_them(
     trace, recorded = await measured_data(ctx, slice_)
     await scalar(ctx, 50, "µm", kind="DATASET", dataset=str(trace.pk))
     await run(
-        ctx, "mutation D($id: ID!) { deleteMeasurement(input: {id: $id}) }", {"id": recorded}
+        ctx,
+        "mutation D($id: ID!) { deleteMeasurement(input: {id: $id}) }",
+        {"id": recorded},
     )
     # A protocol keeps only what measurements following it took.
     imaging = (await run(ctx, PROTOCOL, {"input": {"name": "AnkG imaging"}}))[
@@ -510,9 +512,8 @@ async def test_an_agent_reads_as_blind_as_whoever_asked(
     )
     assert (await read(owner, project))["withheld"] is False
 
-    # A fresh request, as the agent's next call would be.
-    if hasattr(owner.request, "_mikro_blinding_view"):
-        delattr(owner.request, "_mikro_blinding_view")
+    # The agent's next call: a fresh request, so a fresh view.
+    owner._loaders.clear()
     token = current_provenance.set(SimpleNamespace(sub="1", rcb="2"))  # type: ignore[arg-type]
     try:
         assert (await read(owner, project))["withheld"] is True

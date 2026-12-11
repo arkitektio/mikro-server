@@ -2,6 +2,7 @@ from collections.abc import Callable
 from typing import TypeVar
 
 from django.db.models import Model, QuerySet
+from graphql import OperationType
 from kante.types import Info
 
 M = TypeVar("M", bound=Model)
@@ -63,16 +64,13 @@ def paginate_list(items: list[T], offset: int = 0, limit: int | None = None) -> 
 
 
 def per_request(info: Info, key: str, make: Callable[[], T]) -> T:
-    """``make()`` once per HTTP request, kept in its extensions (the request is slotted: attributes set on it fail).
+    """``make()`` once per query, kept in kante's ``_loaders`` store (fresh per websocket message too).
 
-    Not on a websocket: its one request lives as long as the connection, so it would go stale.
+    A mutation always makes it afresh: a later mutation of the same document may have changed it.
     """
-    if info.context.type != "http":
+    loaders = getattr(info.context, "_loaders", None)
+    if loaders is None or info.operation.operation != OperationType.QUERY:
         return make()
-    request = info.context.request
-    try:
-        return request.get_extension(key)
-    except ValueError:
-        found = make()
-        request.set_extension(key, found)
-        return found
+    if key not in loaders:
+        loaders[key] = make()
+    return loaders[key]
