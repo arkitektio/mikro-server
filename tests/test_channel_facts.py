@@ -355,7 +355,7 @@ def test_two_refreshers_of_one_dataset_take_turns(
     from tests.test_storage_races import _race
 
     ctx = authenticated_context
-    async_to_sync(kind)(ctx, "DAPI", glows=("358 nm", "461 nm"))
+    async_to_sync(kind)(ctx, "DAPI", "REAGENT", glows=("358 nm", "461 nm"))
     dataset = async_to_sync(_channel_dataset)(ctx, "racy", ["DAPI"])
     models.DatasetLabelling.objects.filter(dataset=dataset).delete()
 
