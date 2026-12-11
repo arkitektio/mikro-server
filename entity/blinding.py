@@ -173,16 +173,17 @@ def _compute(info: Info) -> View:
 
 
 def view_of(info: Info) -> View:
-    """What the requesting user is blind to, worked out once per request."""
+    """What the requesting user is blind to, worked out once per request.
+
+    Kept in the request's extensions: the request is a slotted dataclass, so an attribute set on it fails.
+    """
     request = info.context.request
-    view = getattr(request, _CACHE, None)
-    if view is None:
+    try:
+        return request.get_extension(_CACHE)
+    except ValueError:
         view = _compute(info)
-        try:
-            setattr(request, _CACHE, view)
-        except AttributeError:
-            pass
-    return view
+        request.set_extension(_CACHE, view)
+        return view
 
 
 def is_owner(info: Info, project: models.Project) -> bool:
