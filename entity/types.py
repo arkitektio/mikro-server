@@ -1,6 +1,6 @@
 import dataclasses
 import datetime
-from typing import Annotated, cast
+from typing import Annotated, Any, cast
 
 import kante
 import strawberry
@@ -730,14 +730,10 @@ class InstanceMention(OrgScoped):
     created_at: datetime.datetime
 
     @kante.django_field(
-        description="(MEASURES) The measurement that acquired the data, as last corrected; null when retracted or never recorded"
+        description="(MEASURES) The measurement that acquired the data; null when never recorded"
     )
     def measurement(self, info: Info) -> "MeasurementEvent | None":
-        event = cast(models.InstanceMention, self).event
-        if event is None:
-            return None
-        head = measuring.head(event)
-        return None if head.retracts else cast("MeasurementEvent", head)
+        return cast("MeasurementEvent | None", cast(models.InstanceMention, self).event)
 
     @kante.django_field(
         description="When the measured data was taken: its measurement, else the anchor's acquisition window, else its dataset's start"
@@ -967,12 +963,62 @@ class Protocol(OrgScoped):
         return ProtocolVersion.of(row, logic.version_number(row))
 
 
+@strawberry.type(
+    description="An event or a measurement as it read after one save: who saved what, when"
+)
+class EventVersion:
+    date: datetime.datetime
+    change: enums.ChangeKind
+    user: User | None
+    client: Client | None
+    task: Task | None
+    revision: int
+    start: datetime.datetime | None
+    end: datetime.datetime | None
+    note: str | None
+    parameters: JSON
+
+    @classmethod
+    def of(cls, row: Any, parameters: object) -> "EventVersion":
+        return cls(
+            date=row.history_date,
+            change=enums.HISTORY_TYPES[row.history_type],
+            user=row.history_user,
+            client=row.client,
+            task=row.task,
+            revision=row.revision,
+            start=row.start,
+            end=row.end,
+            note=row.note,
+            parameters=cast(JSON, parameters),
+        )
+
+
+@strawberry.type(description="One participant added to an event, changed, or taken off it")
+class ParticipantChange:
+    date: datetime.datetime
+    change: enums.ChangeKind
+    user: User | None
+    client: Client | None
+    task: Task | None
+    role: str
+    entity: "Entity | None" = strawberry.field(description="Null once the entity is deleted")
+    parameters: JSON
+
+
+def _versions(record: Any, info: Info, withheld: bool = False) -> list[EventVersion]:
+    rows = record.provenance_entries.select_related(  # pyright: ignore[reportAttributeAccessIssue]
+        "history_user", "client", "task"
+    ).order_by("history_date", "history_id")
+    return [EventVersion.of(row, {} if withheld else row.parameters) for row in rows]
+
+
 @kante.django_type(
     models.ProtocolEvent,
     filters=filters.ProtocolEventFilter,
     pagination=True,
     ordering=order.ProtocolEventOrder,
-    description="One time a protocol was done. Immutable: a correction or a retraction supersedes it",
+    description="One time a protocol was done. Edited in place: `versions` and `participantChanges` keep what it was",
 )
 class ProtocolEvent(OrgScoped):
     id: auto
@@ -991,13 +1037,50 @@ class ProtocolEvent(OrgScoped):
         event = cast(models.ProtocolEvent, self)
         return cast(ProtocolVersion, _pinned(event.protocol_version, event.protocol))
 
-    start: datetime.datetime
+    start: datetime.datetime | None = kante.django_field(
+        description="When it began; null when no one knows"
+    )
     end: datetime.datetime | None
     note: str | None
-    retracts: bool
+    revision: int = kante.django_field(
+        description="One up per edit: send it with an edit, which is refused if it moved"
+    )
     created_at: datetime.datetime
-    supersedes: "ProtocolEvent | None"
-    superseded_by: list["ProtocolEvent"]
+
+    @kante.django_field(
+        description="Every version, oldest first: who saved what, when; parameters empty for a user blind to what was used"
+    )
+    def versions(self, info: Info) -> list[EventVersion]:
+        event = cast(models.ProtocolEvent, self)
+        return _versions(event, info, event.pk in blinding.view_of(info).withheld)
+
+    @kante.django_field(
+        description="Each participant added, changed or taken off, oldest first; withheld roles left out for a user blind to them"
+    )
+    def participant_changes(self, info: Info) -> list[ParticipantChange]:
+        event = cast(models.ProtocolEvent, self)
+        view = blinding.view_of(info)
+        rows = [
+            row
+            for row in models.Participant.provenance.filter(event_id=event.pk)  # pyright: ignore[reportAttributeAccessIssue]
+            .select_related("history_user", "client", "task")
+            .order_by("history_date", "history_id")
+            if view.shows(event.pk, row.role)
+        ]
+        entities = models.Entity.objects.in_bulk({row.entity_id for row in rows})
+        return [
+            ParticipantChange(
+                date=row.history_date,
+                change=enums.HISTORY_TYPES[row.history_type],
+                user=row.history_user,
+                client=row.client,
+                task=row.task,
+                role=row.role,
+                entity=cast("Entity | None", entities.get(row.entity_id)),
+                parameters=cast(JSON, row.parameters),
+            )
+            for row in rows
+        ]
 
     @kante.django_field(
         description="Who took part, in which role; APPLIED roles withheld from a user blind to what was used"
@@ -1640,7 +1723,7 @@ class Project(OrgScoped):
     filters=filters.MeasurementEventFilter,
     pagination=True,
     ordering=order.MeasurementEventOrder,
-    description="One time data was acquired: when, following which protocol. Its MEASURES mentions say of what and where. Immutable: a correction or a retraction supersedes it",
+    description="One time data was acquired: when, following which protocol. Its MEASURES mentions say of what and where. Edited in place: `versions` keeps what it was",
 )
 class MeasurementEvent(OrgScoped):
     id: auto
@@ -1659,10 +1742,10 @@ class MeasurementEvent(OrgScoped):
     )
     end: datetime.datetime | None
     note: str | None
-    retracts: bool
+    revision: int = kante.django_field(
+        description="One up per edit: send it with an edit, which is refused if it moved"
+    )
     created_at: datetime.datetime
-    supersedes: "MeasurementEvent | None"
-    superseded_by: list["MeasurementEvent"]
     creator: User | None
     created_through: Task | None
     descriptors: JSON = kante.django_field(
@@ -1678,12 +1761,17 @@ class MeasurementEvent(OrgScoped):
         return self.parameters
 
     @kante.django_field(
-        description="The data it acquired, of what and where: the MEASURES mentions of every record of this measurement"
+        description="The data it acquired, of what and where: its MEASURES mentions"
     )
     def measured(self, info: Info) -> list[InstanceMention]:
-        chain = measuring.chain(cast(models.MeasurementEvent, self))
-        mentions = models.InstanceMention.objects.filter(event_id__in=chain)
+        mentions = models.InstanceMention.objects.filter(
+            event_id=cast(models.MeasurementEvent, self).pk
+        )
         return cast(list[InstanceMention], list(mentions))
+
+    @kante.django_field(description="Every version, oldest first: who saved what, when")
+    def versions(self, info: Info) -> list[EventVersion]:
+        return _versions(self, info)
 
 
 # --- channel labelling (computed, never stored) ---------------------------------------------

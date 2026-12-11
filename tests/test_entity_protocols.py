@@ -31,6 +31,8 @@ PROTOCOL = (
     "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id } }"
 )
 EVENT = "mutation V($input: RecordProtocolEventInput!) { recordProtocolEvent(input: $input) { id } }"
+UPDATE_EVENT = "mutation V($input: UpdateProtocolEventInput!) { updateProtocolEvent(input: $input) { id } }"
+DELETE_EVENT = "mutation D($id: ID!) { deleteProtocolEvent(input: {id: $id}) }"
 UNDERWENT = """
 query U($p: ID!, $inherited: Boolean!) {
   entities(filters: {underwent: {protocol: $p, inherited: $inherited}}) { name }
@@ -41,7 +43,7 @@ mutation M($input: CreateInstanceMentionInput!) { createInstanceMention(input: $
 """
 
 
-async def test_a_protocol_is_inherited_down_part_of_until_it_is_retracted(
+async def test_a_protocol_is_inherited_down_part_of_until_its_event_is_deleted(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
@@ -99,26 +101,73 @@ async def test_a_protocol_is_inherited_down_part_of_until_it_is_retracted(
         "Mouse 7"
     ]
 
-    # Moved in time: the correction keeps its protocol and participants.
-    moved = {"supersedes": event, "start": "2026-10-02T09:00:00Z"}
-    event = (await run(ctx, EVENT, {"input": moved}))["recordProtocolEvent"]["id"]
+    # Moved in time: the edit keeps its participants.
+    moved = {"id": event, "start": "2026-10-02T09:00:00Z"}
+    await run(ctx, UPDATE_EVENT, {"input": moved})
     assert names(await run(ctx, UNDERWENT, {"p": inject, "inherited": False})) == [
         "Mouse 7"
     ]
 
-    await run(
-        ctx,
-        EVENT,
-        {
-            "input": {
-                "protocol": inject,
-                "start": "2026-10-01T09:00:00Z",
-                "supersedes": event,
-                "retracts": True,
-            }
-        },
-    )
+    await run(ctx, DELETE_EVENT, {"id": event})
     assert names(await run(ctx, UNDERWENT, {"p": inject, "inherited": True})) == []
+
+
+TIMED = "mutation V($input: RecordProtocolEventInput!) { recordProtocolEvent(input: $input) { id start } }"
+EDIT = """
+mutation V($input: UpdateProtocolEventInput!) {
+  updateProtocolEvent(input: $input) { id start note revision versions { change start note } }
+}
+"""
+
+
+async def test_an_event_is_edited_in_place_and_its_history_keeps_it(
+    authenticated_context: HttpContext,
+) -> None:
+    """Left out, a start is unknown; an edit keeps what it leaves out, null clears, a stale revision is refused."""
+    ctx = authenticated_context
+    mouse = (
+        await run(ctx, ENTITY, {"input": {"kindKey": "Animal", "name": "Mouse 9"}})
+    )["createEntity"]["id"]
+    stain = (
+        await run(
+            ctx,
+            PROTOCOL,
+            {"input": {"name": "Immunostaining", "roles": [{"key": "specimen"}]}},
+        )
+    )["createProtocol"]["id"]
+    edit = lambda given: run(ctx, EDIT, {"input": given})  # noqa: E731
+
+    undated = (
+        await run(
+            ctx,
+            TIMED,
+            {
+                "input": {
+                    "protocol": stain,
+                    "participants": [{"role": "specimen", "entity": mouse}],
+                }
+            },
+        )
+    )["recordProtocolEvent"]
+    assert undated["start"] is None
+    event = undated["id"]
+    dated = (await edit({"id": event, "revision": 1, "start": "2024-12-24T09:00:00Z"}))[
+        "updateProtocolEvent"
+    ]
+    assert dated["id"] == event and dated["revision"] == 2
+    assert "changed since you read it" in await refusal(
+        ctx, EDIT, {"input": {"id": event, "revision": 1, "note": "faint"}}
+    )
+    kept = (await edit({"id": event, "note": "faint"}))["updateProtocolEvent"]
+    assert kept["start"] == dated["start"]
+    cleared = (await edit({"id": event, "start": None}))["updateProtocolEvent"]
+    assert cleared["start"] is None
+    assert [(v["change"], v["note"]) for v in cleared["versions"]] == [
+        ("CREATED", None),
+        ("CHANGED", None),
+        ("CHANGED", "faint"),
+        ("CHANGED", "faint"),
+    ]
 
 
 MEASURED = """
@@ -256,18 +305,16 @@ async def test_data_reads_its_measurement_as_last_corrected(
     assert recorded["measured"] == [
         {"region": {"key": "Hippocampus", "category": "REGION"}}
     ]
-    corrected = (
-        await run(
-            ctx,
-            MEASURE,
-            {"input": {"start": "2026-11-05T10:00:00Z", "supersedes": recorded["id"]}},
-        )
-    )["recordMeasurement"]["id"]
+    await run(
+        ctx,
+        "mutation U($input: UpdateMeasurementInput!) { updateMeasurement(input: $input) { id } }",
+        {"input": {"id": recorded["id"], "start": "2026-11-05T10:00:00Z"}},
+    )
 
     seen = await run(ctx, MEASUREMENTS, {"e": mouse})
-    assert [m["id"] for m in seen["entity"]["measurements"]] == [corrected]
+    assert [m["id"] for m in seen["entity"]["measurements"]] == [recorded["id"]]
     (mention,) = seen["instanceMentions"]
-    assert mention["measurement"] == {"id": corrected}
+    assert mention["measurement"] == {"id": recorded["id"]}
     assert mention["acquiredAt"].startswith("2026-11-05")
 
 
@@ -338,18 +385,10 @@ async def test_an_event_reads_the_protocol_version_it_followed(
     correction = (
         await run(
             ctx,
-            EVENT,
-            {
-                "input": {
-                    "protocol": inject,
-                    "start": "2026-11-04T10:00:00Z",
-                    "parameters": {"volume": 2.0},
-                    "participants": participants,
-                    "supersedes": event,
-                }
-            },
+            UPDATE_EVENT,
+            {"input": {"id": event, "parameters": {"volume": 2.0}}},
         )
-    )["recordProtocolEvent"]["id"]
+    )["updateProtocolEvent"]["id"]
 
     seen = await run(
         ctx,

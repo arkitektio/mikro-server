@@ -16,7 +16,7 @@ from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
 from core import models as core_models
-from entity import ancestry, channel_facts, measuring, models
+from entity import ancestry, channel_facts, models
 
 #: The datasets a written or deleted row of one model reaches.
 Reach = Callable[[Model], list[int]]
@@ -106,14 +106,13 @@ def _participation(instance: Model) -> list[int]:
 
 
 def _protocol_event(instance: Model) -> list[int]:
-    return channel_facts.of_events([instance.pk, instance.supersedes_id])  # pyright: ignore[reportAttributeAccessIssue]
+    return channel_facts.of_events([instance.pk])
 
 
 def _measurement(instance: Model) -> list[int]:
-    chain = measuring.chain(instance)  # pyright: ignore[reportArgumentType]
     return list(
         models.InstanceMention.objects.filter(
-            event_id__in=chain, anchor__dataset__isnull=False
+            event_id=instance.pk, anchor__dataset__isnull=False
         ).values_list("anchor__dataset_id", flat=True)
     )
 

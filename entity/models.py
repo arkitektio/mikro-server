@@ -964,7 +964,7 @@ class ProjectBlinding(models.Model):
 
 
 class MeasurementEvent(Described, Made):
-    """One time data was acquired. Its MEASURES mentions say of what and where. Immutable: corrected or retracted by a superseding event."""
+    """One time data was acquired. Its MEASURES mentions say of what and where. Edited in place; its history keeps every version."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     name = models.CharField(
@@ -995,17 +995,11 @@ class MeasurementEvent(Described, Made):
     end = models.DateTimeField(null=True, blank=True)
     parameters = models.JSONField(default=dict)
     note = models.TextField(null=True, blank=True)
-    supersedes = models.ForeignKey(
-        "self",
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="superseded_by",
-    )
-    retracts = models.BooleanField(
-        default=False, help_text="Withdraws what it supersedes; records nothing itself"
+    revision = models.PositiveIntegerField(
+        default=1, help_text="One up per edit: an edit names the revision it read"
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    provenance = ProvenanceField()
 
     class Meta(Described.Meta, Made.Meta):
         ordering = ["start"]
@@ -1019,10 +1013,6 @@ class MeasurementEvent(Described, Made):
             models.CheckConstraint(
                 condition=Q(end__isnull=True) | Q(start__lte=models.F("end")),
                 name="measurement_event_starts_before_it_ends",
-            ),
-            models.CheckConstraint(
-                condition=Q(retracts=False) | Q(supersedes__isnull=False),
-                name="a_measurement_retraction_supersedes",
             ),
         ]
 
@@ -1196,7 +1186,7 @@ class ProtocolMedia(models.Model):
 
 
 class ProtocolEvent(Described, Made):
-    """One time a protocol was done. Immutable: corrected or retracted by a superseding event."""
+    """One time a protocol was done. Edited in place; its history keeps every version, a deleted one's too."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     protocol = models.ForeignKey(
@@ -1210,21 +1200,17 @@ class ProtocolEvent(Described, Made):
         related_name="+",
         help_text="The version of the protocol it followed, pinned when recorded",
     )
-    start = models.DateTimeField()
+    start = models.DateTimeField(
+        null=True, blank=True, help_text="When it began; null when no one knows"
+    )
     end = models.DateTimeField(null=True, blank=True)
     parameters = models.JSONField(default=dict)
     note = models.TextField(null=True, blank=True)
-    supersedes = models.ForeignKey(
-        "self",
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="superseded_by",
-    )
-    retracts = models.BooleanField(
-        default=False, help_text="Withdraws what it supersedes; records nothing itself"
+    revision = models.PositiveIntegerField(
+        default=1, help_text="One up per edit: an edit names the revision it read"
     )
     created_at = models.DateTimeField(auto_now_add=True)
+    provenance = ProvenanceField()
 
     class Meta(Described.Meta, Made.Meta):
         ordering = ["start"]
@@ -1238,10 +1224,6 @@ class ProtocolEvent(Described, Made):
             models.CheckConstraint(
                 condition=Q(end__isnull=True) | Q(start__lte=models.F("end")),
                 name="protocol_event_starts_before_it_ends",
-            ),
-            models.CheckConstraint(
-                condition=Q(retracts=False) | Q(supersedes__isnull=False),
-                name="a_retraction_supersedes",
             ),
         ]
 
@@ -1264,6 +1246,7 @@ class Participant(models.Model):
         help_text="How its role takes part (ACTED_ON, APPLIED, OUT), as the version the event followed declared it: stored, since both are fixed, so a filter reads it in SQL",
     )
     parameters = models.JSONField(default=dict)
+    provenance = ProvenanceField()
 
     class Meta:
         constraints = [

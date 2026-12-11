@@ -19,7 +19,6 @@ from tests import seed
 from tests.test_channel_labelling import (
     CLASS,
     ENTITY,
-    EVENT,
     INSTANCE,
     _stained_stack,
     kind,
@@ -35,6 +34,8 @@ UPDATE_ENTITY = (
 SET_PART_OF = "mutation S($input: SetPartOfInput!) { setPartOf(input: $input) { id } }"
 DELETE_INSTANCE = "mutation D($id: ID!) { deleteInstanceMention(input: {id: $id}) }"
 MEASURE = "mutation M($input: RecordMeasurementInput!) { recordMeasurement(input: $input) { id } }"
+MOVE = "mutation M($input: UpdateMeasurementInput!) { updateMeasurement(input: $input) { id } }"
+DELETE_EVENT = "mutation D($id: ID!) { deleteProtocolEvent(input: {id: $id}) }"
 ATTACH = "mutation A($input: CreateCoordinateAnchorInput!) { createCoordinateAnchor(input: $input) { id } }"
 FIND = "query F($filters: MeasuredArrayDatasetFilter) { measuredArrayDatasets(filters: $filters) { name } }"
 DESIGN = (
@@ -127,12 +128,8 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     first = (await run(ctx, MEASURE, {"input": record}))["recordMeasurement"]["id"]
     await oracle.holds("a measurement")
     assert (0, "SHOWS", "MAP2") in await shown(measured)
-    await run(
-        ctx,
-        MEASURE,
-        {"input": {**record, "start": "2026-10-01T09:00:00Z", "supersedes": first}},
-    )
-    await oracle.holds("a corrected measurement")
+    await run(ctx, MOVE, {"input": {"id": first, "start": "2026-10-01T09:00:00Z"}})
+    await oracle.holds("a measurement moved in time")
     assert (0, "SHOWS", "MAP2") not in await shown(measured)
 
     # An acquisition window on the anchor the slice is measured at does the same.
@@ -170,16 +167,10 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     await oracle.holds("a kind's behaviours")
     assert (0, "SHOWS", "MAP2") not in await shown(stack)
 
-    # The staining retracted: AF488 is no longer in the sample, so c0's spectrum finds nothing.
+    # The staining deleted: AF488 is no longer in the sample, so c0's spectrum finds nothing.
     staining = await models.ProtocolEvent.objects.aget()
-    retract = {
-        "protocol": str(staining.protocol_id),  # pyright: ignore[reportAttributeAccessIssue]
-        "start": "2026-11-01T09:00:00Z",
-        "supersedes": str(staining.pk),
-        "retracts": True,
-    }
-    await run(ctx, EVENT, {"input": retract})
-    await oracle.holds("a retracted event")
+    await run(ctx, DELETE_EVENT, {"id": str(staining.pk)})
+    await oracle.holds("a deleted event")
     assert (0, "FLUOROPHORE", "AF488") not in await shown(stack)
 
     # Named like a kind: a kind's label, and a kind that starts to fluoresce.

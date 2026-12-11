@@ -9,7 +9,6 @@ import datetime
 from collections.abc import Callable
 from typing import cast
 
-from django.db.models import Q
 from kante.types import Info
 
 from core import models as core_models
@@ -154,7 +153,7 @@ def event_for(info: Info, name: str, fields: dict) -> models.MeasurementEvent:
         .select_related("event")
         .first()
     )
-    if sibling is not None and not head(sibling.event).retracts:
+    if sibling is not None:
         return sibling.event
     start, end = window(name, fields)
     ctx = CreationContext.from_info(info)
@@ -163,23 +162,3 @@ def event_for(info: Info, name: str, fields: dict) -> models.MeasurementEvent:
     )
 
 
-def head(event: models.MeasurementEvent) -> models.MeasurementEvent:
-    """The newest record of a measurement: what its data reads."""
-    while True:
-        newer = models.MeasurementEvent.objects.filter(supersedes=event).first()
-        if newer is None:
-            return event
-        event = newer
-
-
-def chain(event: models.MeasurementEvent) -> set[int]:
-    """Every record of one measurement: what it corrects and what corrects it."""
-    found, frontier = {event.pk}, {event.pk}
-    while frontier:
-        rows = models.MeasurementEvent.objects.filter(
-            Q(pk__in=frontier) | Q(supersedes_id__in=frontier)
-        ).values_list("pk", "supersedes_id")
-        step = {pk for row in rows for pk in row if pk is not None}
-        frontier = step - found
-        found |= step
-    return found

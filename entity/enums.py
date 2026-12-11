@@ -283,3 +283,18 @@ class SlotLabelling(str, Enum):
     ALPHANUMERIC = "ALPHANUMERIC"
     NUMERIC = "NUMERIC"
     COORDINATES = "COORDINATES"
+
+
+@strawberry.enum(description="What one save did: made it, changed it, or deleted it")
+class ChangeKind(str, Enum):
+    CREATED = "CREATED"
+    CHANGED = "CHANGED"
+    DELETED = "DELETED"
+
+
+#: A history row's `history_type` → what it did.
+HISTORY_TYPES = {
+    "+": ChangeKind.CREATED,
+    "~": ChangeKind.CHANGED,
+    "-": ChangeKind.DELETED,
+}

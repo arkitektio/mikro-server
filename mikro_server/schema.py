@@ -1539,13 +1539,31 @@ class Mutation:
         resolver=entity_mutations.record_protocol_event,
         description="Record one time a protocol was done, its participants, and the entities it brought out",
     )
+    update_protocol_event = mutation(
+        resolver=entity_mutations.update_protocol_event,
+        description="Edit an event in place; its history keeps what it was",
+    )
+    delete_protocol_event = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_protocol_event,
+        description="Delete an event and its participations; its history keeps them",
+    )
     update_protocol = mutation(
         resolver=entity_mutations.update_protocol,
         description="Edit a protocol; the save is its next version, and recorded events keep theirs",
     )
     record_measurement = mutation(
         resolver=entity_mutations.record_measurement,
-        description="Record one time data was acquired, and of what and where each piece of it was taken; or correct or retract a record",
+        description="Record one time data was acquired, and of what and where each piece of it was taken",
+    )
+    update_measurement = mutation(
+        resolver=entity_mutations.update_measurement,
+        description="Edit a measurement in place; its history keeps what it was",
+    )
+    delete_measurement = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_measurement,
+        description="Delete a measurement and the mentions filing data under it",
     )
     create_project = mutation(
         resolver=entity_mutations.create_project,

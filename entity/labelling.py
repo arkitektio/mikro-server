@@ -13,6 +13,7 @@ import datetime
 from collections import defaultdict
 from collections.abc import Callable
 
+from django.db.models import Q
 from kante.types import Info
 from pydantic import ValidationError
 
@@ -294,14 +295,12 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
     acquired = max(times) if times else None
 
     context = logic.ancestor_ids(entities)
-    events = logic.current_events(
-        models.ProtocolEvent.objects.filter(
-            organization_id=dataset.organization_id,
-            participants__entity_id__in=context,
-        )
+    events = models.ProtocolEvent.objects.filter(
+        organization_id=dataset.organization_id,
+        participants__entity_id__in=context,
     ).distinct()
-    if acquired is not None:
-        events = events.filter(start__lte=acquired)
+    if acquired is not None:  # an undated event may have come first: it counts
+        events = events.filter(Q(start__lte=acquired) | Q(start__isnull=True))
     event_by_id = {e.pk: e for e in events}
     # What was put onto the sample: its events' APPLIED participants, never the sample itself.
     applied_roles = logic.applied_roles_by_event(event_by_id)
@@ -386,7 +385,7 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
                 )
                 shown.events = sorted(
                     {*shown.events, *(event_by_id[e] for e in reach.events)},
-                    key=lambda e: e.start,
+                    key=lambda e: (e.start is None, e.start or e.created_at),
                 )
         labels = [
             m.kind

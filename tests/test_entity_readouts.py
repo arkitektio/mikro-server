@@ -248,19 +248,11 @@ async def test_only_current_records_are_read_and_a_protocol_narrows_them(
             },
         )
     )["createScalarDataset"]["id"]
-    # A retracted measurement's data is read no more.
+    # A deleted measurement's data is read no more.
     trace, recorded = await measured_data(ctx, slice_)
     await scalar(ctx, 50, "µm", kind="DATASET", dataset=str(trace.pk))
     await run(
-        ctx,
-        RECORD,
-        {
-            "input": {
-                "start": "2026-12-09T10:00:00Z",
-                "supersedes": recorded,
-                "retracts": True,
-            }
-        },
+        ctx, "mutation D($id: ID!) { deleteMeasurement(input: {id: $id}) }", {"id": recorded}
     )
     # A protocol keeps only what measurements following it took.
     imaging = (await run(ctx, PROTOCOL, {"input": {"name": "AnkG imaging"}}))[

@@ -271,27 +271,14 @@ class Table:
     rows: list[Row]
 
 
-def _heads(event_ids: Iterable[int]) -> dict[int, tuple[bool, str | None]]:
-    """Each measurement read as its newest record: `(retracted, protocol id)`."""
-    head = {pk: pk for pk in event_ids}
-    frontier = set(head)
-    while frontier:
-        step = dict(
-            models.MeasurementEvent.objects.filter(
-                supersedes_id__in=frontier
-            ).values_list("supersedes_id", "pk")
-        )
-        for start, now in head.items():
-            if now in step:
-                head[start] = step[now]
-        frontier = set(step.values())
-    newest = {
-        pk: (retracts, str(protocol) if protocol else None)
-        for pk, retracts, protocol in models.MeasurementEvent.objects.filter(
-            pk__in=set(head.values())
-        ).values_list("pk", "retracts", "protocol_id")
+def _protocols(event_ids: Iterable[int]) -> dict[int, str | None]:
+    """Each measurement's protocol id."""
+    return {
+        pk: str(protocol) if protocol else None
+        for pk, protocol in models.MeasurementEvent.objects.filter(
+            pk__in=set(event_ids)
+        ).values_list("pk", "protocol_id")
     }
-    return {start: newest[now] for start, now in head.items()}
 
 
 def _newest_scalars(pks: Iterable[int]) -> dict[int, int]:
@@ -392,7 +379,7 @@ def _scalar_values(
     newest = _newest_scalars({pk for held in found.values() for pk in held})
     for key, held in list(found.items()):
         found[key] = {newest[pk]: event for pk, event in held.items()}
-    events = _heads({e for held in found.values() for e in held.values() if e})
+    events = _protocols({e for held in found.values() for e in held.values() if e})
     scalars = {
         s.pk: s
         for s in core_models.ScalarDataset.objects.filter(
@@ -407,9 +394,7 @@ def _scalar_values(
                 scalar = scalars[pk]
                 if scalar.key != measure["source"]["key"]:
                     continue
-                retracted, protocol = events[event] if event else (False, None)
-                if retracted:
-                    continue
+                protocol = events[event] if event else None
                 if measure["protocol"] and protocol != measure["protocol"]:
                     continue
                 values.append(

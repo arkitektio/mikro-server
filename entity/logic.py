@@ -812,13 +812,6 @@ def ancestor_ids(ids: Iterable[int], depth: int = MAX_TREE_DEPTH) -> set[int]:
 # --- protocols and events -------------------------------------------------------------------
 
 
-def current_events(
-    queryset: QuerySet[models.ProtocolEvent],
-) -> QuerySet[models.ProtocolEvent]:
-    """The heads of each correction chain, retractions dropped."""
-    return queryset.filter(superseded_by__isnull=True, retracts=False)
-
-
 def check_fields(declared: list[dict], what: str) -> None:
     """Keys once each; a CHOICE with its choices, nothing else with any."""
     keys = [spec["key"] for spec in declared]
@@ -1136,15 +1129,31 @@ class _Keep:
         return "KEEP"
 
 
-#: A correction's field left out: it keeps the corrected record's.
+#: An edit's field left out: it keeps what it was.
 KEEP: Any = _Keep()
 
 
-def _kept[T](value: T, corrected: object | None, field: str, fresh: T) -> T:
-    """``value``; left out, the corrected record's ``field`` (``fresh`` with none)."""
-    if value is not KEEP:
-        return value
-    return fresh if corrected is None else getattr(corrected, field)
+def _kept[T](value: T, current: object, field: str) -> T:
+    """``value``; left out, ``current``'s ``field``."""
+    return getattr(current, field) if value is KEEP else value
+
+
+def _check_revision(record: Any, revision: int | None) -> None:
+    if revision is not None and revision != record.revision:
+        raise ValueError(
+            f"{type(record).__name__} {record.pk} changed since you read it (revision {record.revision}, you read {revision}); read it again"
+        )
+
+
+def _check_sighted(info: Info, event: models.ProtocolEvent) -> None:
+    """Refuse a user blind to what the event used: an edit could not keep what they cannot see."""
+    from entity import blinding
+
+    view = blinding.view_of(info)
+    if event.pk in view.hidden_events or event.pk in view.withheld:
+        raise PermissionError(
+            f"You are blind to what event {event.pk} used; someone who is not edits it"
+        )
 
 
 def _check_span(start: datetime.datetime | None, end: datetime.datetime | None) -> None:
@@ -1170,102 +1179,125 @@ class ParticipantSpec:
 def record_event(
     info: Info,
     *,
-    protocol: str | None = None,
-    start: datetime.datetime = KEEP,
+    protocol: str,
+    start: datetime.datetime | None = None,
+    end: datetime.datetime | None = None,
+    parameters: dict | None = None,
+    participants: Sequence[ParticipantSpec] = (),
+    note: str | None = None,
+) -> models.ProtocolEvent:
+    """One event and its participants; OUT entities named by kind are created with it.
+
+    Without ``start`` it happened at a time no one knows. The channel facts of what it reaches
+    are refreshed once, after the last participant.
+    """
+    from entity import channel_facts
+
+    ctx = CreationContext.from_info(info)
+    proto = get_for_org(models.Protocol, info, pk=protocol)
+    version: Any = current_version(proto)
+    _check_span(start, end)
+    parameters = checked_values(
+        parameters or {}, version.parameters, f"Protocol '{proto.name}'"
+    )
+    roles, values = _checked_participants(proto, version, participants)
+    with channel_facts.batched(), transaction.atomic():
+        event = models.ProtocolEvent.objects.create(
+            organization=ctx.organization,
+            protocol=proto,
+            protocol_version=version,
+            start=start,
+            end=end,
+            parameters=parameters,
+            note=note,
+            creator=ctx.user,
+        )
+        for spec, own in zip(participants, values, strict=True):
+            _participate(info, ctx, event, proto, roles, spec, own)
+    return event
+
+
+def update_event(
+    info: Info,
+    event: str,
+    *,
+    revision: int | None = None,
+    start: datetime.datetime | None = KEEP,
     end: datetime.datetime | None = KEEP,
     parameters: dict = KEEP,
     participants: Sequence[ParticipantSpec] = KEEP,
     note: str | None = KEEP,
-    supersedes: str | None = None,
-    retracts: bool = False,
 ) -> models.ProtocolEvent:
-    """One event and its participants; OUT entities named by kind are created with it.
+    """Edit an event in place; what is left out (``KEEP``) stays. It keeps its protocol version.
 
-    A correction keeps what it leaves out (``KEEP``): its protocol, time, values, participants, note.
-    The channel facts of what it reaches are refreshed once, after the last participant.
+    ``participants`` replaces the list: one in the same role keeps its row (and history), with
+    the parameters given; the rest are removed. ``revision`` refuses an edit over another's.
     """
     from entity import channel_facts
 
-    with channel_facts.batched():
-        return _record_event(
-            info,
-            protocol=protocol,
-            start=start,
-            end=end,
-            parameters=parameters,
-            participants=participants,
-            note=note,
-            supersedes=supersedes,
-            retracts=retracts,
-        )
-
-
-def _record_event(
-    info: Info,
-    *,
-    protocol: str | None,
-    start: datetime.datetime,
-    end: datetime.datetime | None,
-    parameters: dict,
-    participants: Sequence[ParticipantSpec],
-    note: str | None,
-    supersedes: str | None = None,
-    retracts: bool = False,
-) -> models.ProtocolEvent:
     ctx = CreationContext.from_info(info)
-    old = get_for_org(models.ProtocolEvent, info, pk=supersedes) if supersedes else None
-    if old is not None and models.ProtocolEvent.objects.filter(supersedes=old).exists():
-        raise ValueError(
-            f"Event {old.pk} is already corrected; supersede the newest correction"
-        )
-    if protocol is not None:
-        proto = get_for_org(models.Protocol, info, pk=protocol)
-    elif old is not None:
-        proto = old.protocol
-    else:
-        raise ValueError("A new event names its `protocol`")
-    start = _kept(start, old, "start", start)
-    if start is KEEP:
-        raise ValueError("A new event says when it started: `start`")
-    # A correction keeps what it does not restate; a retraction records nothing itself.
-    was = None if retracts else old
-    end = _kept(end, was, "end", None)
-    _check_span(start, end)
-    note = _kept(note, was, "note", None)
-    parameters = _kept(parameters, was, "parameters", {})
-    if participants is KEEP:
-        participants = [
-            ParticipantSpec(
-                role=p.role, entity=str(p.entity_id), parameters=p.parameters
+    with channel_facts.batched(), transaction.atomic():
+        found = get_for_org(models.ProtocolEvent, info, pk=event)
+        found = models.ProtocolEvent.objects.select_for_update().get(pk=found.pk)
+        _check_revision(found, revision)
+        _check_sighted(info, found)
+        proto = found.protocol
+        version: Any = _pinned_version(found)
+        found.start = _kept(start, found, "start")
+        found.end = _kept(end, found, "end")
+        _check_span(found.start, found.end)
+        found.note = _kept(note, found, "note")
+        if parameters is not KEEP:
+            found.parameters = checked_values(
+                parameters or {}, version.parameters, f"Protocol '{proto.name}'"
             )
-            for p in (was.participants.all() if was is not None else [])  # pyright: ignore[reportAttributeAccessIssue]
-        ]
-    if old is not None and old.protocol_id != proto.pk:  # pyright: ignore[reportAttributeAccessIssue]
-        raise ValueError(
-            f"Event {old.pk} is of another protocol; a correction keeps its protocol"
-        )
-    # A correction keeps the version the original followed; a new event follows today's.
-    version = (
-        old.protocol_version
-        if old is not None and old.protocol_version is not None
-        else current_version(proto)
-    )
-    pinned: Any = version
-    if retracts:
-        if old is None:
-            raise ValueError(
-                "A retraction names the event it withdraws in `supersedes`"
-            )
-        if participants or parameters:
-            raise ValueError(
-                "A retraction records nothing itself: no participants, no parameters"
-            )
-    else:
-        parameters = checked_values(
-            parameters, pinned.parameters, f"Protocol '{proto.name}'"
-        )
+        found.revision += 1
+        found.save()
+        # After the event: its participants' history rows follow the version they belong to.
+        if participants is not KEEP:
+            roles, values = _checked_participants(proto, version, participants)
+            held = {(p.role, p.entity_id): p for p in found.participants.all()}  # pyright: ignore[reportAttributeAccessIssue]
+            kept: set[int] = set()
+            for spec, own in zip(participants, values, strict=True):
+                same = (
+                    held.get((spec.role, int(spec.entity)))
+                    if spec.entity is not None
+                    else None
+                )
+                if same is None:
+                    _participate(info, ctx, found, proto, roles, spec, own)
+                    continue
+                kept.add(same.pk)
+                if same.parameters != own:
+                    same.parameters = own
+                    same.save(update_fields=["parameters"])
+            for gone in held.values():
+                if gone.pk not in kept:
+                    gone.delete()
+    return found
 
-    roles = roles_of(pinned.roles)
+
+def delete_event(info: Info, event: str) -> None:
+    """Delete an event and its participations; its history keeps them."""
+    from entity import channel_facts
+
+    found = get_for_org(models.ProtocolEvent, info, pk=event)
+    _check_sighted(info, found)
+    with channel_facts.batched(), transaction.atomic():
+        found.delete()
+
+
+def _pinned_version(event: models.ProtocolEvent | models.MeasurementEvent) -> Any:
+    """The protocol version an event follows: pinned, else its protocol's current one."""
+    assert event.protocol is not None
+    return event.protocol_version or current_version(event.protocol)
+
+
+def _checked_participants(
+    proto: models.Protocol, version: Any, participants: Sequence[ParticipantSpec]
+) -> tuple[dict[str, dict], list[dict]]:
+    """The version's roles, and each participant's checked parameters; refuses a wrong role or count."""
+    roles = roles_of(version.roles)
     counts: dict[str, int] = {key: 0 for key in roles}
     values: list[dict] = []
     for spec in participants:
@@ -1291,74 +1323,70 @@ def _record_event(
             )
         )
         counts[spec.role] += 1
-    if not retracts:
-        for key, role in roles.items():
-            low, high = role.get("min") or 0, role.get("max")
-            if counts[key] < low or (high is not None and counts[key] > high):
-                raise ValueError(
-                    f"Role `{key}` of '{proto.name}' takes {low}..{high if high is not None else 'n'} participants, not {counts[key]}"
-                )
-
-    with transaction.atomic():
-        event = models.ProtocolEvent.objects.create(
-            organization=ctx.organization,
-            protocol=proto,
-            protocol_version=version,
-            start=start,
-            end=end,
-            parameters=parameters,
-            note=note,
-            supersedes=old,
-            retracts=retracts,
-            creator=ctx.user,
-        )
-        for spec, own in zip(participants, values, strict=True):
-            role = roles[spec.role]
-            if spec.entity is not None:
-                entity = get_for_org(models.Entity, info, pk=spec.entity)
-            else:
-                if spec.kind_id is not None:
-                    kind = get_for_org(models.EntityKind, info, pk=spec.kind_id)
-                else:
-                    # A kind new to a role admitting one category is made of that category.
-                    admitted = role.get("categories") or []
-                    named = models.EntityKind.objects.filter(
-                        organization=ctx.organization, key=spec.kind
-                    ).first()
-                    category = (
-                        admitted[0]
-                        if len(admitted) == 1
-                        and not (named and str(named.pk) in (role.get("kinds") or []))
-                        else None
-                    )
-                    kind = ensure_kind(info, spec.kind, category=category)  # type: ignore[arg-type]
-                entity = create_entity(
-                    info,
-                    kind=kind,
-                    name=spec.name or f"{kind.key} of {proto.name}",
-                    part_of=spec.part_of,
-                    reference=spec.reference,
-                )
-            if not admits(role, entity.kind):
-                takes = " or ".join(
-                    [
-                        *kind_keys(role.get("kinds") or []),
-                        *(c.lower() for c in role.get("categories") or []),
-                        *(f"anything tagged {t}" for t in role.get("tags") or []),
-                    ]
-                )
-                raise ValueError(
-                    f"Role `{spec.role}` takes {takes}, not the {entity.kind.key} '{entity.name}'"
-                )
-            models.Participant.objects.create(
-                organization=ctx.organization,
-                event=event,
-                entity=entity,
-                role=spec.role,
-                direction=role.get("direction"),
-                parameters=own,
+    for key, role in roles.items():
+        low, high = role.get("min") or 0, role.get("max")
+        if counts[key] < low or (high is not None and counts[key] > high):
+            raise ValueError(
+                f"Role `{key}` of '{proto.name}' takes {low}..{high if high is not None else 'n'} participants, not {counts[key]}"
             )
-    return event
+    return roles, values
+
+
+def _participate(
+    info: Info,
+    ctx: CreationContext,
+    event: models.ProtocolEvent,
+    proto: models.Protocol,
+    roles: dict[str, dict],
+    spec: ParticipantSpec,
+    own: dict,
+) -> models.Participant:
+    """One participation; an OUT participant named by kind is created with it."""
+    role = roles[spec.role]
+    if spec.entity is not None:
+        entity = get_for_org(models.Entity, info, pk=spec.entity)
+    else:
+        if spec.kind_id is not None:
+            kind = get_for_org(models.EntityKind, info, pk=spec.kind_id)
+        else:
+            # A kind new to a role admitting one category is made of that category.
+            admitted = role.get("categories") or []
+            named = models.EntityKind.objects.filter(
+                organization=ctx.organization, key=spec.kind
+            ).first()
+            category = (
+                admitted[0]
+                if len(admitted) == 1
+                and not (named and str(named.pk) in (role.get("kinds") or []))
+                else None
+            )
+            kind = ensure_kind(info, spec.kind, category=category)  # type: ignore[arg-type]
+        entity = create_entity(
+            info,
+            kind=kind,
+            name=spec.name or f"{kind.key} of {proto.name}",
+            part_of=spec.part_of,
+            reference=spec.reference,
+        )
+    if not admits(role, entity.kind):
+        takes = " or ".join(
+            [
+                *kind_keys(role.get("kinds") or []),
+                *(c.lower() for c in role.get("categories") or []),
+                *(f"anything tagged {t}" for t in role.get("tags") or []),
+            ]
+        )
+        raise ValueError(
+            f"Role `{spec.role}` takes {takes}, not the {entity.kind.key} '{entity.name}'"
+        )
+    return models.Participant.objects.create(
+        organization=ctx.organization,
+        event=event,
+        entity=entity,
+        role=spec.role,
+        direction=role.get("direction"),
+        parameters=own,
+    )
 
 
 #: Every protocol takes what was applied, as much as was used, of any kind (a cell line too):
@@ -1472,7 +1500,7 @@ def underwent_entity_ids(
 
     ``applied`` keeps the events that applied (an APPLIED role) one of these entities; ``before`` is strict.
     """
-    events = current_events(for_org(models.ProtocolEvent, info))
+    events = for_org(models.ProtocolEvent, info)
     if protocol is not None:
         events = events.filter(protocol=get_for_org(models.Protocol, info, pk=protocol))
     if after is not None:
@@ -1497,14 +1525,10 @@ def underwent_entity_ids(
 def history(
     entity: models.Entity, *, inherited: bool = True
 ) -> list[models.Participant]:
-    """Every current participation of the entity (and of what it is part of), in time order."""
+    """Every participation of the entity (and of what it is part of), in time order."""
     ids = ancestor_ids([entity.pk]) if inherited else {entity.pk}
     return list(
-        models.Participant.objects.filter(
-            entity_id__in=ids,
-            event__superseded_by__isnull=True,
-            event__retracts=False,
-        )
+        models.Participant.objects.filter(entity_id__in=ids)
         .select_related("event", "event__protocol", "entity")
         .order_by("event__start", "pk")
     )
@@ -1515,12 +1539,10 @@ def last_event_before(
 ) -> models.ProtocolEvent | None:
     """The latest current event of the protocol's family the entity (or an ancestor) took part in, at or before ``at``."""
     return (
-        current_events(
-            models.ProtocolEvent.objects.filter(
-                protocol=protocol,
-                participants__entity_id__in=ancestor_ids([entity_id]),
-                start__lte=at,
-            )
+        models.ProtocolEvent.objects.filter(
+            protocol=protocol,
+            participants__entity_id__in=ancestor_ids([entity_id]),
+            start__lte=at,
         )
         .order_by("-start")
         .first()
@@ -1702,7 +1724,7 @@ def _adopt(
 ) -> models.InstanceMention:
     """Data already said to measure this thing takes the measurement and region it lacks."""
     if event is not None and said.event is not None:
-        if said.event.pk not in measuring.chain(event):
+        if said.event.pk != event.pk:
             raise ValueError(
                 f"This data of '{said.entity.name}' is already from measurement {said.event.pk}; delete that mention to file it under another"
             )
@@ -1815,10 +1837,8 @@ def mention_labels(
 
 def acquired_at(mention: models.InstanceMention) -> datetime.datetime | None:
     """When the measured data was taken: its measurement, else the anchor's window, else its dataset's start."""
-    if mention.event is not None:
-        head = measuring.head(mention.event)
-        if not head.retracts and head.start is not None:
-            return head.start
+    if mention.event is not None and mention.event.start is not None:
+        return mention.event.start
     anchor = mention.anchor
     if anchor is None:
         return None
@@ -1931,12 +1951,12 @@ class MeasuredSpec:
 
 
 def measurement_ids_of(entity_ids: Iterable[int]) -> set[int]:
-    """The current measurements of these entities: heads of their chains, retractions dropped."""
-    originals = models.MeasurementEvent.objects.filter(
-        measured__entity_id__in=entity_ids
-    ).distinct()
-    heads = {measuring.head(event) for event in originals}
-    return {head.pk for head in heads if not head.retracts}
+    """The measurements of these entities."""
+    return set(
+        models.MeasurementEvent.objects.filter(
+            measured__entity_id__in=entity_ids
+        ).values_list("pk", flat=True)
+    )
 
 
 def record_measurement(
@@ -1946,87 +1966,36 @@ def record_measurement(
     end: datetime.datetime | None = KEEP,
     name: str | None = None,
     protocol: str | None = None,
-    parameters: dict = KEEP,
-    note: str | None = KEEP,
+    parameters: dict | None = None,
+    note: str | None = None,
     measured: Sequence[MeasuredSpec] = (),
-    supersedes: str | None = None,
-    retracts: bool = False,
 ) -> models.MeasurementEvent:
-    """One measurement and the data it acquired. A correction's data keeps pointing at the original and reads the correction.
+    """One measurement and the data it acquired.
 
-    Without a `start` it spans its data's acquisition windows, else the corrected record's; else its time is unknown.
-    A correction keeps what it leaves out (``KEEP``): its end, values, note, name and protocol.
+    Without a `start` it spans its data's acquisition windows; else its time is unknown.
     """
     ctx = CreationContext.from_info(info)
-    old = (
-        get_for_org(models.MeasurementEvent, info, pk=supersedes)
-        if supersedes
-        else None
-    )
-    if (
-        old is not None
-        and models.MeasurementEvent.objects.filter(supersedes=old).exists()
-    ):
-        raise ValueError(
-            f"Measurement {old.pk} is already corrected; supersede the newest correction"
-        )
-    was = None if retracts else old
-    parameters = _kept(parameters, was, "parameters", {})
-    note = _kept(note, was, "note", None)
-    if retracts:
-        if old is None:
-            raise ValueError(
-                "A retraction names the measurement it withdraws in `supersedes`"
-            )
-        if measured or parameters:
-            raise ValueError(
-                "A retraction records nothing itself: no data, no parameters"
-            )
     recipe = get_for_org(models.Protocol, info, pk=protocol) if protocol else None
-    if recipe is None and old is not None and not retracts:
-        recipe = old.protocol
-    # A correction keeps the version the original followed; a new recipe, today's.
-    version: Any = None
-    if recipe is not None:
-        same = (
-            old is not None
-            and old.protocol is not None
-            and old.protocol.pk == recipe.pk
-        )
-        version = (
-            old.protocol_version
-            if same and old is not None and old.protocol_version is not None
-            else current_version(recipe)
-        )
-        parameters = checked_values(
-            parameters, version.parameters, f"Protocol '{recipe.name}'"
-        )
-    elif parameters:
-        raise ValueError("Parameters are checked against a `protocol`; name one")
+    version: Any = current_version(recipe) if recipe is not None else None
+    parameters = _measurement_parameters(recipe, version, parameters or {})
     if start is None:
         start, spanned = measuring.envelope(
             [measuring.window(*_source_fields(info, spec.source)) for spec in measured]
         )
-        if start is None and old is not None:
-            start, spanned = old.start, old.end
         end = spanned if end is KEEP else end
-    end = _kept(end, old, "end", None)
+    end = None if end is KEEP else end
     _check_span(start, end)
 
     with transaction.atomic():
         event = models.MeasurementEvent.objects.create(
             organization=ctx.organization,
-            name=name
-            or (old.name if old else None)
-            or (recipe.name if recipe else None),
+            name=name or (recipe.name if recipe else None),
             protocol=recipe,
             protocol_version=version,
             start=start,
             end=end,
             parameters=parameters,
             note=note,
-            supersedes=old,
-            retracts=retracts,
             creator=ctx.user,
         )
         for spec in measured:
@@ -2040,3 +2009,59 @@ def record_measurement(
                 feature=spec.feature,
             )
     return event
+
+
+def update_measurement(
+    info: Info,
+    measurement: str,
+    *,
+    revision: int | None = None,
+    start: datetime.datetime | None = KEEP,
+    end: datetime.datetime | None = KEEP,
+    name: str | None = KEEP,
+    protocol: str | None = KEEP,
+    parameters: dict = KEEP,
+    note: str | None = KEEP,
+) -> models.MeasurementEvent:
+    """Edit a measurement in place; what is left out (``KEEP``) stays. A new protocol is followed as it is today."""
+    with transaction.atomic():
+        found = get_for_org(models.MeasurementEvent, info, pk=measurement)
+        found = models.MeasurementEvent.objects.select_for_update().get(pk=found.pk)
+        _check_revision(found, revision)
+        if protocol is not KEEP:
+            recipe = get_for_org(models.Protocol, info, pk=protocol) if protocol else None
+            if recipe is None or recipe.pk != found.protocol_id:  # pyright: ignore[reportAttributeAccessIssue]
+                found.protocol = recipe
+                found.protocol_version = (
+                    current_version(recipe) if recipe is not None else None
+                )
+        version: Any = _pinned_version(found) if found.protocol is not None else None
+        found.parameters = _measurement_parameters(
+            found.protocol, version, _kept(parameters, found, "parameters") or {}
+        )
+        found.start = _kept(start, found, "start")
+        found.end = _kept(end, found, "end")
+        _check_span(found.start, found.end)
+        found.name = _kept(name, found, "name")
+        found.note = _kept(note, found, "note")
+        found.revision += 1
+        found.save()
+    return found
+
+
+def delete_measurement(info: Info, measurement: str) -> None:
+    """Delete a measurement and its MEASURES mentions; its history keeps it."""
+    found = get_for_org(models.MeasurementEvent, info, pk=measurement)
+    with transaction.atomic():
+        models.InstanceMention.objects.filter(event=found).delete()
+        found.delete()
+
+
+def _measurement_parameters(
+    recipe: models.Protocol | None, version: Any, parameters: dict
+) -> dict:
+    if recipe is None:
+        if parameters:
+            raise ValueError("Parameters are checked against a `protocol`; name one")
+        return {}
+    return checked_values(parameters, version.parameters, f"Protocol '{recipe.name}'")

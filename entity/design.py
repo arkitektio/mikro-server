@@ -16,7 +16,6 @@ from core.scoping import get_for_org
 from entity import models
 from entity.logic import (
     admits,
-    current_events,
     descendant_ids,
     kind_keys,
     kinds_by_id,
@@ -140,10 +139,8 @@ def matching(organization: int, rule: dict) -> set[int]:
                 holding, organization_id=organization
             ).values_list("pk", flat=True)
         )
-    events: QuerySet = current_events(
-        models.ProtocolEvent.objects.filter(
-            organization_id=organization, protocol_id=rule["protocol"]
-        )
+    events: QuerySet = models.ProtocolEvent.objects.filter(
+        organization_id=organization, protocol_id=rule["protocol"]
     )
     if (after := _when(rule.get("after"))) is not None:
         events = events.filter(start__gte=after)

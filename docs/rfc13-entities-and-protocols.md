@@ -187,8 +187,8 @@ Migration `entity/0015` split the former `IN`, history rows included.
 
 - `ProtocolEvent`: `protocol` (PROTECT), `start`, `end` (nullable, `start <= end`), `parameters`
   (validated against the protocol), `note`. When an app performs it, `created_through` is its task.
-  Immutable: a correction `supersedes`, a retraction is a superseding event with `retracts: true`.
-  Reads see the head of each chain only.
+  Edited in place (`updateProtocolEvent`, `revision` refuses a stale edit) or deleted; a provenance
+  history keeps every version, and the participants' too. A user blind to what it used cannot edit it.
 - `Participant`: `event` (CASCADE), `entity` (PROTECT), `role`, `parameters` (validated against its role's:
   the reagent's volume, the slice's thickness). `unique(event, entity, role)`.
 - `recordProtocolEvent(outputs: [{kind, name, role, partOf}])` creates OUT entities in the same transaction.
@@ -221,13 +221,11 @@ directions and behaviours. It is read only as a default: a role admitting only r
 it says otherwise, and the implicit `applied` role is offered (`playableBy`) to REAGENT kinds.
 
 A `MeasurementEvent` is one time data was acquired (a Head CT, a confocal session): `start`/`end`, an
-optional `protocol` as recipe whose parameters it is checked against, `note`. Immutable like a
-`ProtocolEvent` (`supersedes`, `retracts`). Of what and where is on its MEASURES mentions: a MEASURES
+optional `protocol` as recipe whose parameters it is checked against, `note`. Edited and deleted like a
+`ProtocolEvent`, with history. Of what and where is on its MEASURES mentions: a MEASURES
 mention from an anchor may carry `event` and `region` (a REGION kind). `recordMeasurement` writes the
-event and its mentions at once. A correction leaves the data pointing at the original record; readers
-resolve to the head (`InstanceMention.measurement`, `acquiredAt`), so nothing is rewritten.
-`Entity.measurements(inherited, parts)` and `measurementEvents(filters: {entity|project})` list current
-heads. Instrument state stays on the dataset's anchor.
+event and its mentions at once; an edit leaves them in place, a delete takes them with it.
+`Entity.measurements(inherited, parts)` and `measurementEvents(filters: {entity|project})` list them. Instrument state stays on the dataset's anchor.
 
 ## Projects
 
@@ -250,7 +248,7 @@ keeps its entities.
 
 `channelLabelling(dataset:)` reads them per `c` index:
 
-1. Candidates: current events (no retractions) on the measured entities and their ancestors, started before acquisition. Unknown time counts every event, and says so. The sample's own kinds count too (a reporter line), and what its entities and the applied ones carry (CARRIES).
+1. Candidates: events on the measured entities and their ancestors, started before acquisition. Unknown time counts every event, and says so. The sample's own kinds count too (a reporter line), and what its entities and the applied ones carry (CARRIES).
 2. The walk is directed: fluorophore → each applied reagent bearing it → what that reagent binds → the next applied reagent bearing *that* → … until a kind no applied reagent bears, which is shown. Two secondaries both bearing GoatIgG never pass through it, since nothing binds it. A dye's own binds count without an event (DAPI → DNA); a sample kind bearing the fluorophore shows itself (a Thy1-YFP mouse). `path` lists the chain.
 3. Channel → fluorophore: an asserted `DETECTS`; else the name (sample's fluorophores, then any in the org); else the spectrum, 25 nm tolerance, kept only if the pairing is one-to-one. Otherwise the candidates are listed for a `DETECTS`.
 4. Shows = where the walks from that fluorophore end.
@@ -274,7 +272,7 @@ kind already naming an entry.
 
 - `entities(filters: {kind, kindKey, search, partOf: {entity, depth}, underwent, measuredIn: dataset, markedIn: collection})`
 - `underwent: {protocol, role, after, before, inherited: true}`. Any version of the protocol counts;
-  retracted and superseded events don't. `inherited` counts an ancestor's events: Cell 12 was
+  deleted events don't. `inherited` counts an ancestor's events: Cell 12 was
   injected because Mouse 7 was.
 - `Entity.history(inherited)`, `Entity.mentions(verb)`, `Entity.parts`, `Entity.scalars(key)`,
   `Entity.daysSince(protocol, at)`.
