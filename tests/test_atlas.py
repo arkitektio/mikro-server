@@ -96,9 +96,6 @@ async def test_a_region_claim_keys_the_structure_space_and_is_no_derivation(
     assert read["atlasStructures"] == [{"acronym": "CA1"}]
 
 
-SPECIES = """
-mutation K($key: String!) { ensureEntityKind(input: {key: $key, category: SUBJECT}) { id } }
-"""
 SPECIMEN = """
 mutation K($key: String!) { ensureEntityKind(input: {key: $key, category: SPECIMEN}) { id } }
 """
@@ -112,7 +109,7 @@ async def test_an_entity_finds_its_atlas_up_part_of_the_used_one_first(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    mouse = (await _run(ctx, SPECIES, key="Mouse"))["ensureEntityKind"]["id"]
+    mouse = (await _run(ctx, SPECIMEN, key="Mouse"))["ensureEntityKind"]["id"]
 
     async def atlas(name: str) -> dict:
         table = await _table(
@@ -212,7 +209,7 @@ async def test_an_entity_in_its_atlas_lights_its_claims_and_everything_below(
     from atlas.scene import lit_indices
 
     ctx = authenticated_context
-    mouse = (await _run(ctx, SPECIES, key="Mouse"))["ensureEntityKind"]["id"]
+    mouse = (await _run(ctx, SPECIMEN, key="Mouse"))["ensureEntityKind"]["id"]
     table = await _table(
         ctx,
         "structures",

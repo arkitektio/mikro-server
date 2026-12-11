@@ -33,7 +33,7 @@ async def test_an_entity_is_made_with_a_row_for_itself_and_each_thing_it_is_part
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    k = await kind(ctx, "Thing")
+    k = await kind(ctx, "Thing", "SPECIMEN")
     mouse = await entity(ctx, k, "Mouse 7")
     slice_ = await part(ctx, k, "Slice 3", mouse)
     await part(ctx, k, "Cell 12", slice_)
@@ -54,7 +54,7 @@ async def test_the_repair_job_rebuilds_the_table_and_changes_nothing_the_second_
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    k = await kind(ctx, "Thing")
+    k = await kind(ctx, "Thing", "SPECIMEN")
     mouse = await entity(ctx, k, "Mouse 7")
     await part(ctx, k, "Slice 3", mouse)
     before = await sync_to_async(_rows)()

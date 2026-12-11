@@ -54,10 +54,31 @@ class KindIdentifier:
 class Parameter:
     key: str
     type: enums.ParameterType
-    unit: str | None
-    choices: list[str] | None = strawberry.field(
-        description="A CHOICE's choices", default=None
+    label: str | None = strawberry.field(
+        description="What a form shows; the key when null", default=None
     )
+    description: str | None = strawberry.field(
+        description="What it means and how it is measured", default=None
+    )
+    unit: str | None = None
+    choices: list["Choice"] | None = strawberry.field(
+        description="A CHOICE's choices, in order", default=None
+    )
+    min: float | None = strawberry.field(
+        description="A FLOAT's or INT's lowest value", default=None
+    )
+    max: float | None = strawberry.field(
+        description="A FLOAT's or INT's highest value", default=None
+    )
+
+
+@strawberry.type(
+    description="One choice of a CHOICE: its value is what is stored, its label what is shown"
+)
+class Choice:
+    value: str
+    label: str | None = None
+    description: str | None = None
 
 
 def _parameters(specs: list[dict]) -> list[Parameter]:
@@ -65,8 +86,21 @@ def _parameters(specs: list[dict]) -> list[Parameter]:
         Parameter(
             key=s["key"],
             type=enums.ParameterType(s["type"]),
+            label=s.get("label"),
+            description=s.get("description"),
             unit=s.get("unit"),
-            choices=s.get("choices"),
+            choices=[
+                Choice(
+                    value=c["value"],
+                    label=c.get("label"),
+                    description=c.get("description"),
+                )
+                for c in s["choices"]
+            ]
+            if s.get("choices")
+            else None,
+            min=s.get("min"),
+            max=s.get("max"),
         )
         for s in specs
     ]
@@ -276,7 +310,7 @@ class EntityKind(OrgScoped):
     category: enums.KindCategory
 
     @kante.django_field(
-        description="Whether data may MEASURE its entities: a SUBJECT or a SPECIMEN. Others are MARKED in their specimen's data",
+        description="Whether data may MEASURE its entities: a SPECIMEN. Others are MARKED in their specimen's data",
         only=["category"],
     )
     def measurable(self, info: Info) -> bool:
@@ -440,13 +474,7 @@ _CURRENT_PLACEMENT_PREFETCH = lambda info: Prefetch(  # noqa: E731
 _SAMPLED_IN_ATTR = "_prefetched_sampled_in"
 _SAMPLED_IN_PREFETCH = lambda info: Prefetch(  # noqa: E731
     "ancestor_links",
-    queryset=models.EntityAncestry.objects.filter(
-        depth__gte=1,
-        ancestor__kind__category__in=[
-            enums.KindCategoryChoices.SPECIMEN.value,
-            enums.KindCategoryChoices.SUBJECT.value,
-        ],
-    )
+    queryset=models.EntityAncestry.objects.filter(depth__gte=1)
     .select_related("ancestor__kind")
     .order_by("depth"),
     to_attr=_SAMPLED_IN_ATTR,
@@ -468,6 +496,17 @@ def _nearest_in(entity: models.Entity, category: str) -> models.Entity | None:
         (link.ancestor for link in links if link.ancestor.kind.category == category),
         None,
     )
+
+
+def _outermost(entity: models.Entity) -> models.Entity | None:
+    """The outermost thing ``entity`` is part of."""
+    links = getattr(entity, _SAMPLED_IN_ATTR, None)
+    if links is None:
+        links = models.EntityAncestry.objects.filter(
+            descendant=entity, depth__gte=1
+        ).order_by("depth")
+        links = list(links.select_related("ancestor"))
+    return links[-1].ancestor if links else None
 
 
 @kante.django_type(
@@ -609,15 +648,10 @@ class Entity(OrgScoped):
 
     @kante.django_field(
         prefetch_related=[_SAMPLED_IN_PREFETCH],
-        description="The nearest thing it is part of that is a SUBJECT: the animal a slice was cut from; null when none",
+        description="The outermost thing it is part of: the animal a slice was cut from; null when none",
     )
     def subject(self, info: Info) -> "Entity | None":
-        return cast(
-            "Entity | None",
-            _nearest_in(
-                cast(models.Entity, self), enums.KindCategoryChoices.SUBJECT.value
-            ),
-        )
+        return cast("Entity | None", _outermost(cast(models.Entity, self)))
 
     @kante.django_field(
         description="Where it has been: its placements, newest first, the current one included"
@@ -789,9 +823,6 @@ class InstanceMention(OrgScoped):
     )
     label: int | None
     scalar: core_types.ScalarDataset | None
-    region: EntityKind | None = kante.django_field(
-        description="(MEASURES) Where in the entity the data was taken: a REGION kind"
-    )
     feature: str = kante.django_field(
         description="Which feature of the entity: `general` (the whole thing), `soma`, `ais.start`"
     )
@@ -1062,7 +1093,9 @@ class EventVersion:
         )
 
 
-@strawberry.type(description="One participant added to an event, changed, or taken off it")
+@strawberry.type(
+    description="One participant added to an event, changed, or taken off it"
+)
 class ParticipantChange:
     date: datetime.datetime
     change: enums.ChangeKind
@@ -1070,7 +1103,9 @@ class ParticipantChange:
     client: Client | None
     task: Task | None
     role: str
-    entity: "Entity | None" = strawberry.field(description="Null once the entity is deleted")
+    entity: "Entity | None" = strawberry.field(
+        description="Null once the entity is deleted"
+    )
     parameters: JSON
 
 

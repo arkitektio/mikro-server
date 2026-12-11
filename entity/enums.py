@@ -9,7 +9,7 @@ from django.db import models
 class InstanceVerbChoices(models.TextChoices):
     MEASURES = (
         "MEASURES",
-        "This acquired data was taken of the subject or specimen, in a measurement (an anchor or a scalar)",
+        "This acquired data was taken of the specimen, in a measurement (an anchor or a scalar)",
     )
     MARKS = "MARKS", "The thing is here (a shape, an instance-mask label)"
 
@@ -97,33 +97,27 @@ class KindSourceChoices(models.TextChoices):
 
 
 class KindCategoryChoices(models.TextChoices):
-    SUBJECT = "SUBJECT", "A whole thing studied: an animal, a patient, a cell line"
     SPECIMEN = (
         "SPECIMEN",
-        "A physical part or derivative taken for measuring: a slice, a biopsy, a well",
+        "Measured: an animal, a patient, a slice, a well",
     )
-    STRUCTURE = "STRUCTURE", "A part found within: a cell, a nucleus, a synapse"
-    REGION = (
-        "REGION",
-        "A place in a body, named by measurements: the hippocampus, the head",
+    STRUCTURE = (
+        "STRUCTURE",
+        "Found in a specimen, never measured alone: a cell, the hippocampus, MAP2",
     )
     REAGENT = (
         "REAGENT",
-        "Used up or applied in a protocol: an antibody lot, a virus prep, a fixative",
+        "Applied to a specimen: an antibody lot, a virus prep, a dye",
     )
-    OTHER = "OTHER", "Anything else: a marker, a device"
 
 
 @strawberry.enum(
-    description="What a kind's entities are: SUBJECT (studied whole), SPECIMEN (taken for measuring), STRUCTURE (found within), REGION (a place a measurement names), REAGENT (used in a protocol), OTHER"
+    description="What a kind's entities are: SPECIMEN (measured), STRUCTURE (found in a specimen), REAGENT (applied to one)"
 )
 class KindCategory(str, Enum):
-    SUBJECT = "SUBJECT"
     SPECIMEN = "SPECIMEN"
     STRUCTURE = "STRUCTURE"
-    REGION = "REGION"
     REAGENT = "REAGENT"
-    OTHER = "OTHER"
 
 
 @strawberry.enum(
@@ -151,7 +145,7 @@ class KindSource(str, Enum):
 
 
 @strawberry.enum(
-    description="What an instance mention says about its entity: MEASURES (acquired data of a SUBJECT or SPECIMEN, in a measurement), MARKS (where a thing is)"
+    description="What an instance mention says about its entity: MEASURES (acquired data of a SPECIMEN, in a measurement), MARKS (where a thing is)"
 )
 class InstanceVerb(str, Enum):
     MEASURES = "MEASURES"

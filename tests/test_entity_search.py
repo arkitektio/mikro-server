@@ -67,11 +67,13 @@ async def lab(ctx: HttpContext) -> Lab:
     af488 = await _kind(
         ctx,
         "AF488",
+        category="REAGENT",
         behaviours=[{"fluoresces": {"excitation": "495 nm", "emission": "519 nm"}}],
     )
     af594 = await _kind(
         ctx,
         "AF594",
+        category="REAGENT",
         behaviours=[{"fluoresces": {"excitation": "590 nm", "emission": "617 nm"}}],
     )
     secondary_488 = await _kind(
@@ -116,7 +118,7 @@ async def lab(ctx: HttpContext) -> Lab:
         lot_594=await _entity(ctx, secondary_594, "Lot 594"),
         slice_kind=slice_kind,
         punch_kind=await _kind(ctx, "Punch", category="SPECIMEN"),
-        mouse_kind=await _kind(ctx, "Mouse", category="SUBJECT"),
+        mouse_kind=await _kind(ctx, "Mouse", category="SPECIMEN"),
         fridge=fridge,
     )
 

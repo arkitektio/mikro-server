@@ -15,7 +15,7 @@ async def test_a_kind_is_pinned_and_unpinned(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    mouse = await _kind(ctx, "Mouse", category="SUBJECT")
+    mouse = await _kind(ctx, "Mouse", category="SPECIMEN")
     await _kind(ctx, "Slice", category="SPECIMEN")
 
     pinned = (await run(ctx, PIN, {"id": mouse, "pin": True}))["pinEntityKind"]

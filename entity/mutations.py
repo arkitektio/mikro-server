@@ -30,23 +30,61 @@ from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
 from kanne_server import scalars as kanne_scalars
 
+STRUCTURE = enums.KindCategoryChoices.STRUCTURE.value
+
+
+class ChoiceModel(BaseModel):
+    value: str
+    label: str | None = None
+    description: str | None = None
+
 
 class ParameterModel(BaseModel):
     key: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
     type: enums.ParameterType
+    label: str | None = None
+    description: str | None = None
     unit: str | None = None
-    choices: list[str] | None = None
+    choices: list[ChoiceModel] | None = None
+    min: float | None = None
+    max: float | None = None
+
+
+@kante.pydantic_input(
+    ChoiceModel,
+    description="One choice of a CHOICE: its value is what is stored, its label what is shown",
+)
+class ChoiceInput:
+    value: str
+    label: str | None = None
+    description: str | None = None
 
 
 @kante.pydantic_input(
     ParameterModel,
-    description="A parameter or attribute: its key, type, unit (a number is in this unit) and, for a CHOICE, its choices",
+    description="A parameter or attribute (a column): its key, type, how it reads, and what a value may be",
 )
 class ParameterInput:
     key: str
     type: enums.ParameterType
-    unit: str | None = None
-    choices: list[str] | None = None
+    label: str | None = strawberry.field(
+        default=None, description="What a form shows; the key when left out"
+    )
+    description: str | None = strawberry.field(
+        default=None, description="What it means and how it is measured"
+    )
+    unit: str | None = strawberry.field(
+        default=None, description="A FLOAT's or INT's unit: a number is in it"
+    )
+    choices: list[ChoiceInput] | None = strawberry.field(
+        default=None, description="A CHOICE's choices, in order"
+    )
+    min: float | None = strawberry.field(
+        default=None, description="A FLOAT's or INT's lowest value"
+    )
+    max: float | None = strawberry.field(
+        default=None, description="A FLOAT's or INT's highest value"
+    )
 
 
 def _declared(items: list[ParameterInput]) -> list[dict]:
@@ -248,9 +286,8 @@ class EnsureEntityKindInput:
     )
     label: str | None = None
     description: str | None = None
-    category: enums.KindCategory | None = strawberry.field(
-        default=None,
-        description="What its entities are; an existing kind without one takes it",
+    category: enums.KindCategory = strawberry.field(
+        description="What its entities are; an existing kind of another is refused",
     )
     behaviours: list[BehaviourInput] | None = strawberry.field(
         default=strawberry.UNSET,
@@ -276,7 +313,7 @@ def ensure_entity_kind(info: Info, input: EnsureEntityKindInput) -> types.Entity
         input.key,
         input.label,
         input.description,
-        input.category.value if input.category else None,
+        input.category.value,
     )
     if input.tags:
         kind_tags.set_tags(kind, input.tags, add=True)
@@ -340,15 +377,6 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
             marks_checked=input.behaviours is strawberry.UNSET,
         )
     if input.category is not None:
-        region = enums.KindCategoryChoices.REGION.value
-        if (
-            kind.category == region
-            and input.category.value != region
-            and models.InstanceMention.objects.filter(region=kind).exists()
-        ):
-            raise ValueError(
-                f"Measurements name {kind.key} as their region; it stays a REGION"
-            )
         measuring.check_recategorized(kind, input.category.value)
         models.EntityKind.objects.filter(pk=kind.pk).update(
             category=input.category.value
@@ -370,7 +398,10 @@ class CreateEntityInput:
         default=None, description="Its kind, by id"
     )
     kind_key: str | None = strawberry.field(
-        default=None, description="Its kind, by key (made on first ask)"
+        default=None, description="Its kind, by key (a new one made as `kindCategory`)"
+    )
+    kind_category: enums.KindCategory | None = strawberry.field(
+        default=None, description="What a kind new by `kindKey` is made as"
     )
     part_of: strawberry.ID | None = strawberry.field(
         default=None, description="The one thing it is part of"
@@ -393,7 +424,12 @@ def create_entity(info: Info, input: CreateEntityInput) -> types.Entity:
     with transaction.atomic():
         entity = logic.create_entity(
             info,
-            kind=logic.resolve_kind(info, id=input.kind, key=input.kind_key),
+            kind=logic.resolve_kind(
+                info,
+                id=input.kind,
+                key=input.kind_key,
+                made_as=input.kind_category.value if input.kind_category else None,
+            ),
             name=input.name,
             part_of=input.part_of,
             frame=input.frame,
@@ -720,7 +756,7 @@ class NewEntityInput:
     )
     kind_key: str | None = strawberry.field(
         default=None,
-        description="Its kind, by key, made on first ask; for a MARKS a STRUCTURE (a kind still OTHER becomes one)",
+        description="Its kind, by key; a new one is a STRUCTURE for a MARKS, a SPECIMEN for a MEASURES",
     )
     name: str | None = strawberry.field(
         default=None,
@@ -733,7 +769,7 @@ class NewEntityInput:
 
 
 @strawberry.input(
-    description="Acquired data of a SUBJECT or SPECIMEN (MEASURES: an anchor or a scalar), or where a thing is (MARKS: a shape or an instance-mask label). The thing is `entity`, or one made with it from `newEntity`"
+    description="Acquired data of a SPECIMEN (MEASURES: an anchor or a scalar), or where a thing is (MARKS: a shape or an instance-mask label). The thing is `entity`, or one made with it from `newEntity`"
 )
 class CreateInstanceMentionInput:
     verb: enums.InstanceVerb
@@ -747,13 +783,6 @@ class CreateInstanceMentionInput:
     measurement: strawberry.ID | None = strawberry.field(
         default=None,
         description="(MEASURES) The measurement that acquired the data (default: its other data's, else a new one over its acquisition window)",
-    )
-    region: strawberry.ID | None = strawberry.field(
-        default=None,
-        description="(MEASURES from an anchor) Where in the entity: a REGION kind's id",
-    )
-    region_key: str | None = strawberry.field(
-        default=None, description="As `region`, by key (made as a REGION on first ask)"
     )
     feature: str = strawberry.field(
         default="general",
@@ -792,7 +821,6 @@ def create_instance_mention(
             entity=cast(str, entity),
             source=input.source.spec(),
             event=event,
-            region=logic.resolve_region(info, id=input.region, key=input.region_key),
             feature=input.feature,
         )
     return cast(types.InstanceMention, mention)
@@ -818,7 +846,9 @@ def create_class_mention(
     mention = logic.create_class_mention(
         info,
         verb=input.verb.value,
-        kind=logic.resolve_kind(info, id=input.kind, key=input.kind_key),
+        kind=logic.resolve_kind(
+            info, id=input.kind, key=input.kind_key, made_as=STRUCTURE
+        ),
         source=input.source.spec(),
         feature=input.feature,
     )
@@ -862,7 +892,8 @@ def mention_labels(info: Info, input: MentionLabelsInput) -> LabelMentions:
         segmentation=input.segmentation,
         instances=[(i.label, i.entity) for i in input.instances or []],
         classes=[
-            (c.label, logic.ensure_kind(info, c.kind_key)) for c in input.classes or []
+            (c.label, logic.resolve_kind(info, key=c.kind_key, made_as=STRUCTURE))
+            for c in input.classes or []
         ],
         feature=input.feature,
     )
@@ -1221,7 +1252,7 @@ class ParticipantInput:
     )
     kind_key: str | None = strawberry.field(
         default=None,
-        description="(OUT) a new entity's kind by key, made on first ask: for apps; else `kind`",
+        description="(OUT) a new entity's kind by key, made on first ask of the role's one category: for apps; else `kind`",
     )
     name: str | None = None
     part_of: strawberry.ID | None = None
@@ -1491,19 +1522,13 @@ def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
 # --- measurements ---------------------------------------------------------------------------
 
 
-@strawberry.input(description="One piece of acquired data, of what, and where in it")
+@strawberry.input(description="One piece of acquired data, and of what")
 class MeasuredInput:
     source: MentionSourceInput = strawberry.field(
         description="The data: an anchor (a dataset, or a channel of it) or a scalar; acquired, never computed"
     )
     entity: strawberry.ID = strawberry.field(
-        description="What it was taken of: a SUBJECT or a SPECIMEN"
-    )
-    region: strawberry.ID | None = strawberry.field(
-        default=None, description="Where in it: a REGION kind's id"
-    )
-    region_key: str | None = strawberry.field(
-        default=None, description="As `region`, by key (made as a REGION on first ask)"
+        description="What it was taken of: a SPECIMEN"
     )
     feature: str = strawberry.field(
         default="general",
@@ -1546,8 +1571,6 @@ def record_measurement(
             logic.MeasuredSpec(
                 source=item.source.spec(),
                 entity=str(item.entity),
-                region=item.region,
-                region_key=item.region_key,
                 feature=item.feature,
             )
             for item in input.measured or []

@@ -292,7 +292,7 @@ HOSTS = Hosts(
         Structure(
             identifier="@mikro/measurementevent",
             label="Measurement Event",
-            description="One time data was acquired (a Head CT, a confocal session): when, following which protocol, of which entities and regions.",
+            description="One time data was acquired (a Head CT, a confocal session): when, following which protocol, of which specimens.",
             descriptors=PROTOCOL_EVENT_DESCRIPTORS,
         ),
         Structure(

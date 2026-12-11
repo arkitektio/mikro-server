@@ -62,10 +62,9 @@ async def refused(ctx: HttpContext, query: str, variables: dict) -> str:
     return str(result.errors[0].message)
 
 
-async def kind(ctx: HttpContext, key: str, **facts: object) -> str:
-    return (await run(ctx, KIND, {"input": {"key": key, **facts}}))["ensureEntityKind"][
-        "id"
-    ]
+async def kind(ctx: HttpContext, key: str, category: str, **facts: object) -> str:
+    given = {"key": key, "category": category, **facts}
+    return (await run(ctx, KIND, {"input": given}))["ensureEntityKind"]["id"]
 
 
 async def test_each_lot_expires_on_its_own_day_in_the_column_its_kind_marks(
@@ -93,9 +92,9 @@ async def test_each_lot_expires_on_its_own_day_in_the_column_its_kind_marks(
     await run(ctx, ENTITY, {"input": {"kindKey": "AAV", "name": "Lot 3"}})
 
     # A kind whose every one expires on one day: its entities list by that day.
-    await kind(ctx, "Buffer", behaviours=[{"expires": "2027-02-01"}])
+    await kind(ctx, "Buffer", "REAGENT", behaviours=[{"expires": "2027-02-01"}])
     await run(ctx, ENTITY, {"input": {"kindKey": "Buffer", "name": "PBS"}})
-    await kind(ctx, "Mouse")
+    await kind(ctx, "Mouse", "SPECIMEN")
     await run(ctx, ENTITY, {"input": {"kindKey": "Mouse", "name": "M1"}})
 
     listed = (await run(ctx, SOON, {"before": "2027-03-01"}))["entities"]
@@ -126,6 +125,7 @@ async def test_an_existing_column_can_be_marked_and_a_wrong_one_is_refused(
     lot = await kind(
         ctx,
         "Antibody",
+        "REAGENT",
         attributes=[
             {"key": "best_before", "type": "DATE"},
             {"key": "clone", "type": "STRING"},
@@ -171,7 +171,9 @@ async def test_an_archived_column_keeps_its_values_until_an_admin_deletes_it(
     authenticated_context: HttpContext, editor_context: HttpContext
 ) -> None:
     ctx = authenticated_context
-    mouse = await kind(ctx, "Mouse", attributes=[{"key": "genotype", "type": "STRING"}])
+    mouse = await kind(
+        ctx, "Mouse", "SPECIMEN", attributes=[{"key": "genotype", "type": "STRING"}]
+    )
     m1 = {"kindKey": "Mouse", "name": "M1", "attributes": {"genotype": "KO"}}
     m1_id = (await run(ctx, ENTITY, {"input": m1}))["createEntity"]["id"]
 
@@ -217,9 +219,12 @@ async def test_a_reporter_each_mouse_bears_of_its_own_shows_in_its_slices_channe
     yfp = await kind(
         ctx,
         "YFP",
+        "STRUCTURE",
         behaviours=[{"fluoresces": {"excitation": "514 nm", "emission": "527 nm"}}],
     )
-    mouse_kind = await kind(ctx, "Mouse", behaviours=[{"each": {"type": "BEARS"}}])
+    mouse_kind = await kind(
+        ctx, "Mouse", "SPECIMEN", behaviours=[{"each": {"type": "BEARS"}}]
+    )
     mouse = {"kindKey": "Mouse", "name": "Mouse 7", "attributes": {"bears": [yfp]}}
     made = (await run(ctx, ENTITY, {"input": mouse}))["createEntity"]
     assert made["attributes"] == {"bears": [yfp]}
@@ -281,8 +286,8 @@ async def test_the_implicit_role_applies_any_kind(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    mouse_kind = await kind(ctx, "Mouse")
-    await kind(ctx, "HEK293", category="SUBJECT")
+    mouse_kind = await kind(ctx, "Mouse", "SPECIMEN")
+    await kind(ctx, "HEK293", category="SPECIMEN")
     await kind(ctx, "Ketamine", category="REAGENT")
     transplant = {
         "name": "Transplant",
@@ -327,7 +332,7 @@ async def test_the_migration_renames_only_the_implicit_role(
     from entity import models
 
     ctx = authenticated_context
-    mouse_kind = await kind(ctx, "Mouse")
+    mouse_kind = await kind(ctx, "Mouse", "SPECIMEN")
     mouse = (await run(ctx, ENTITY, {"input": {"kindKey": "Mouse", "name": "M1"}}))[
         "createEntity"
     ]["id"]

@@ -31,7 +31,6 @@ query S($start: LineageRootInput!) {
       segmentation { ...A }
       annotation { id name kind collection { id name } }
       scalar { id name key }
-      region { id key label }
       measurement { id name start }
     }
   }

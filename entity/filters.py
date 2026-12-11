@@ -364,7 +364,7 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}id__in": within})
 
     @kante.filter_field(
-        description="Only entities whose kind is of these categories: SUBJECT, SPECIMEN, ..."
+        description="Only entities whose kind is of these categories"
     )
     def category(self, info: Info, value: list[enums.KindCategory], prefix: str) -> Q:
         return Q(**{f"{prefix}kind__category__in": [c.value for c in value]})
@@ -379,15 +379,12 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}id__in": parts})
 
     @kante.filter_field(
-        description="True: only entities part of a SPECIMEN or SUBJECT, at any depth; false: only those part of none (with `category: [STRUCTURE]`, the structures nobody said a sample of)"
+        description="True: only entities part of a SPECIMEN, at any depth; false: only those part of none (with `category: [STRUCTURE]`, the structures nobody said a sample of)"
     )
     def in_sample(self, info: Info, value: bool, prefix: str) -> Q:
         sampled = models.EntityAncestry.objects.filter(
             depth__gte=1,
-            ancestor__kind__category__in=[
-                enums.KindCategoryChoices.SPECIMEN.value,
-                enums.KindCategoryChoices.SUBJECT.value,
-            ],
+            ancestor__kind__category=enums.KindCategoryChoices.SPECIMEN.value,
         ).values("descendant_id")
         inside = Q(**{f"{prefix}id__in": sampled})
         return inside if value else ~inside
@@ -453,12 +450,6 @@ class InstanceMentionFilter(IdsFilterMixin):
     )
     def within(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}entity_id__in": ancestry.descendants([int(value)])})
-
-    @kante.filter_field(
-        description="Only data taken in this region (a REGION kind's id)"
-    )
-    def region(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return Q(**{f"{prefix}region_id": value})
 
     @kante.filter_field(
         description="Only data acquired by this measurement"

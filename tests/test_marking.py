@@ -85,7 +85,7 @@ async def test_a_new_structure_is_named_and_placed_in_the_sample_with_its_first_
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    mouse_kind = await _kind(ctx, "Mouse", category="SUBJECT")
+    mouse_kind = await _kind(ctx, "Mouse", category="SPECIMEN")
     slice_kind = await _kind(ctx, "Slice", category="SPECIMEN")
     neuron = await _kind(ctx, "Neuron", category="STRUCTURE")
     mouse = await _entity(ctx, mouse_kind, "Mouse 7")
@@ -280,7 +280,7 @@ async def test_setting_part_of_once_moves_nothing_and_keeps_the_tree(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    mouse_kind = await _kind(ctx, "Mouse", category="SUBJECT")
+    mouse_kind = await _kind(ctx, "Mouse", category="SPECIMEN")
     slice_kind = await _kind(ctx, "Slice", category="SPECIMEN")
     neuron = await _kind(ctx, "Neuron", category="STRUCTURE")
     mouse = await _entity(ctx, mouse_kind, "Mouse 7")
@@ -320,7 +320,7 @@ async def test_sample_and_subject_cost_the_same_statements_for_a_longer_page(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    mouse = await _entity(ctx, await _kind(ctx, "Mouse", category="SUBJECT"), "M")
+    mouse = await _entity(ctx, await _kind(ctx, "Mouse", category="SPECIMEN"), "M")
     slice_ = await _entity(
         ctx, await _kind(ctx, "Slice", category="SPECIMEN"), "S", mouse
     )
@@ -473,7 +473,7 @@ def test_a_part_made_while_its_parent_is_placed_lands_below_both(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    mouse = _thing(ctx, _kind_row(ctx, "Mouse", "SUBJECT"), "Mouse 7")
+    mouse = _thing(ctx, _kind_row(ctx, "Mouse", "SPECIMEN"), "Mouse 7")
     slice_ = _thing(ctx, _kind_row(ctx, "Slice", "SPECIMEN"), "Slice 3")
     neuron = _kind_row(ctx, "Neuron", "STRUCTURE")
     info = _info(ctx)

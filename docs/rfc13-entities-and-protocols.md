@@ -213,17 +213,17 @@ holds the field. Not blinded yet: a carried reporter can reveal a group.
 
 ## Kind categories and measurements
 
-Subject, specimen and measurement are not separate tables: a fixed depth breaks on block → slice →
-section, on cell lines, on organoids. They are a kind's `category` (SUBJECT, SPECIMEN, STRUCTURE, REAGENT,
-REGION, OTHER; a kind made without one takes the first asked for, `updateEntityKind` changes it) and
-a `MeasurementEvent`. A category is a shelf label for pickers; what the data means goes through role
+Specimens, structures and reagents are not separate tables: `part_of`, mentions, participants and
+behaviours all cross them. They are a kind's `category`, given when it is made: SPECIMEN (measured),
+STRUCTURE (found in a specimen, only marked), REAGENT (applied to one). `updateEntityKind` changes it.
+A category is a shelf label for pickers; what the data means goes through role
 directions and behaviours. It is read only as a default: a role admitting only reagents is APPLIED unless
 it says otherwise, and the implicit `applied` role is offered (`playableBy`) to REAGENT kinds.
 
 A `MeasurementEvent` is one time data was acquired (a Head CT, a confocal session): `start`/`end`, an
 optional `protocol` as recipe whose parameters it is checked against, `note`. Edited and deleted like a
-`ProtocolEvent`, with history. Of what and where is on its MEASURES mentions: a MEASURES
-mention from an anchor may carry `event` and `region` (a REGION kind). `recordMeasurement` writes the
+`ProtocolEvent`, with history. Of what is on its MEASURES mentions, each carrying the `event`;
+where in an animal is a specimen `part_of` it, or an atlas claim. `recordMeasurement` writes the
 event and its mentions at once; an edit leaves them in place, a delete takes them with it.
 `Entity.measurements(inherited, parts)` and `measurementEvents(filters: {entity|project})` list them. Instrument state stays on the dataset's anchor.
 

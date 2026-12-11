@@ -182,13 +182,13 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     )
     await oracle.holds("a kind's label")
     assert (0, "FLUOROPHORE", "DAPI") in await shown(other)
-    await kind(ctx, "mCherry", glows=("587 nm", "610 nm"))
+    await kind(ctx, "mCherry", "STRUCTURE", glows=("587 nm", "610 nm"))
     await oracle.holds("a new fluorophore")
     assert (1, "FLUOROPHORE", "mCherry") in await shown(other)
 
     # What one entity does of its own: Mouse 7 bears YFP, so its slice's channel detects it.
-    yfp = await kind(ctx, "YFP", glows=("514 nm", "527 nm"))
-    mouse_kind = await kind(ctx, "Mouse")
+    yfp = await kind(ctx, "YFP", "STRUCTURE", glows=("514 nm", "527 nm"))
+    mouse_kind = await kind(ctx, "Mouse", "SPECIMEN")
     mouse = (
         await run(ctx, ENTITY, {"input": {"kindKey": "Mouse", "name": "Mouse 7"}})
     )["createEntity"]["id"]
@@ -215,7 +215,7 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
         )
     )["createInstanceMention"]["id"]
     await oracle.holds("a reporter mouse")
-    await kind(ctx, "Mouse", behaviours=[{"each": {"type": "BEARS"}}])
+    await kind(ctx, "Mouse", "SPECIMEN", behaviours=[{"each": {"type": "BEARS"}}])
     await run(
         ctx, UPDATE_ENTITY, {"input": {"id": mouse, "attributes": {"bears": [yfp]}}}
     )
@@ -282,8 +282,10 @@ async def test_a_column_you_are_blind_to_hides_what_rests_on_it(
     authenticated_context: HttpContext, bot_context: HttpContext
 ) -> None:
     ctx = authenticated_context
-    yfp = await kind(ctx, "YFP", glows=("514 nm", "527 nm"))
-    mouse_kind = await kind(ctx, "Mouse", behaviours=[{"each": {"type": "BEARS"}}])
+    yfp = await kind(ctx, "YFP", "STRUCTURE", glows=("514 nm", "527 nm"))
+    mouse_kind = await kind(
+        ctx, "Mouse", "SPECIMEN", behaviours=[{"each": {"type": "BEARS"}}]
+    )
     await kind(ctx, "Slice", category="SPECIMEN")
     made = {"kindKey": "Mouse", "name": "Mouse 7", "attributes": {"bears": [yfp]}}
     mouse = (await run(ctx, ENTITY, {"input": made}))["createEntity"]["id"]

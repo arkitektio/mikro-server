@@ -47,7 +47,7 @@ class CreateAtlasInput:
     reference: str | None = None
     species: strawberry.ID | None = strawberry.field(
         default=None,
-        description="The kind of subject it maps (Mouse); an entity finds its atlas up its part_of chain",
+        description="The kind of specimen it maps (Mouse); an entity finds its atlas up its part_of chain",
     )
 
 
@@ -89,7 +89,7 @@ class UpdateAtlasInput:
     source: str | None = None
     species: strawberry.ID | None = strawberry.field(
         default=strawberry.UNSET,
-        description="The kind of subject it maps; null clears it",
+        description="The kind of specimen it maps; null clears it",
     )
 
 

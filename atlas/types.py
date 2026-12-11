@@ -92,7 +92,7 @@ class Atlas(OrgScoped):
     )
     volumes: list[AtlasVolume]
     species: EntityKind | None = kante.django_field(
-        description="The kind of subject it maps (Mouse)"
+        description="The kind of specimen it maps (Mouse)"
     )
     creator: User | None
     creator_client: Client | None

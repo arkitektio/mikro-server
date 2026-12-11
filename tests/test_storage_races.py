@@ -146,7 +146,7 @@ def _box(ctx: HttpContext, name: str, **fields: object) -> models.Storage:
 
 def _lots(ctx: HttpContext, *names: str) -> list[models.Entity]:
     kind = models.EntityKind.objects.create(
-        organization=_org(ctx), key="Lot", label="Lot"
+        organization=_org(ctx), key="Lot", label="Lot", category="REAGENT"
     )
     return [
         models.Entity.objects.create(organization=_org(ctx), kind=kind, name=n)

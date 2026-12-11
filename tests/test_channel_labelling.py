@@ -42,6 +42,7 @@ async def run(ctx: HttpContext, query: str, variables: dict) -> dict:
 async def kind(
     ctx: HttpContext,
     key: str,
+    category: str,
     glows: tuple[str, str] | None = None,
     binds: tuple[str, ...] = (),
     bears: tuple[str, ...] = (),
@@ -55,17 +56,18 @@ async def kind(
         )
     if behaviours:
         facts["behaviours"] = behaviours
-    data = await run(ctx, KIND, {"input": {"key": key, **facts}})
+    given = {"key": key, "category": category, **facts}
+    data = await run(ctx, KIND, {"input": given})
     return data["ensureEntityKind"]["id"]
 
 
 async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, dict]:
     """Slice 3, stained chicken anti-MAP2 then goat anti-chicken AF488, imaged in c0 (488/520) and c1 ('DAPI')."""
-    af488 = await kind(ctx, "AF488", glows=("495 nm", "519 nm"))
-    dna = await kind(ctx, "DNA")
-    await kind(ctx, "DAPI", glows=("358 nm", "461 nm"), binds=(dna,))
-    chicken_igg = await kind(ctx, "ChickenIgG")
-    map2 = await kind(ctx, "MAP2")
+    af488 = await kind(ctx, "AF488", "REAGENT", glows=("495 nm", "519 nm"))
+    dna = await kind(ctx, "DNA", "STRUCTURE")
+    await kind(ctx, "DAPI", "REAGENT", glows=("358 nm", "461 nm"), binds=(dna,))
+    chicken_igg = await kind(ctx, "ChickenIgG", "STRUCTURE")
+    map2 = await kind(ctx, "MAP2", "STRUCTURE")
     await kind(ctx, "AntiMAP2", category="REAGENT", binds=(map2,), bears=(chicken_igg,))
     await kind(
         ctx,
@@ -79,8 +81,8 @@ async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, di
         data = await run(ctx, ENTITY, {"input": {"kindKey": kind_key, "name": name}})
         return data["createEntity"]["id"]
 
-    slice_ = await entity("Slice", "Slice 3")
     slice_kind = await kind(ctx, "Slice", category="SPECIMEN")
+    slice_ = await entity("Slice", "Slice 3")
     primary = await entity("AntiMAP2", "lot 11")
     secondary = await entity("GoatAntiChicken488", "lot 22")
     staining = (
@@ -145,7 +147,11 @@ async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, di
             }
         },
     )
-    return stack, {"c0": c0, "gfap": await kind(ctx, "GFAP"), "secondary": secondary}
+    return stack, {
+        "c0": c0,
+        "gfap": await kind(ctx, "GFAP", "STRUCTURE"),
+        "secondary": secondary,
+    }
 
 
 async def test_a_channel_shows_what_its_stain_binds(
@@ -197,7 +203,7 @@ async def test_a_stored_label_the_stain_contradicts_is_reported(
     ]
     assert "GFAP" in channels[0]["conflict"] and "MAP2" in channels[0]["conflict"]
 
-    secondary_kind = await kind(ctx, "GoatAntiChicken488")
+    secondary_kind = await kind(ctx, "GoatAntiChicken488", "REAGENT")
     refused = await schema.execute(
         CLASS,
         context_value=ctx,
@@ -215,8 +221,8 @@ async def test_a_brightfield_picture_shows_what_its_stains_bind(
 ) -> None:
     """An H&E slide in red, green and blue: every channel detects both stains, and shows what each binds."""
     ctx = authenticated_context
-    chromatin = await kind(ctx, "Chromatin")
-    cytoplasm = await kind(ctx, "Cytoplasm")
+    chromatin = await kind(ctx, "Chromatin", "STRUCTURE")
+    cytoplasm = await kind(ctx, "Cytoplasm", "STRUCTURE")
     hematoxylin_stains = {"stains": {"vector": [0.65, 0.70, 0.29]}}
     hematoxylin = await kind(
         ctx,
@@ -225,7 +231,7 @@ async def test_a_brightfield_picture_shows_what_its_stains_bind(
         behaviours=[{"binds": chromatin}, hematoxylin_stains],
     )
     # Ensured again: the stored, normalized vector is the same behaviour, not a second one.
-    await kind(ctx, "Hematoxylin", behaviours=[hematoxylin_stains])
+    await kind(ctx, "Hematoxylin", "REAGENT", behaviours=[hematoxylin_stains])
     await kind(
         ctx,
         "Eosin",
@@ -349,11 +355,15 @@ async def test_a_kind_keeps_its_structure_and_database_entries(
     dapi = await kind(
         ctx,
         "DAPI",
+        "REAGENT",
         smiles="C1=CC(=CC=C1C2=CC3=C(N2)C=C(C=C3)C(=N)N)C(=N)N",
         identifiers=[{"source": "PUBCHEM", "accession": "2954"}],
     )
     await kind(
-        ctx, "DAPI", identifiers=[{"source": "FPBASE", "accession": "dye/dapi-default"}]
+        ctx,
+        "DAPI",
+        "REAGENT",
+        identifiers=[{"source": "FPBASE", "accession": "dye/dapi-default"}],
     )
     read = """
     query F($i: KindIdentifierInput!) {

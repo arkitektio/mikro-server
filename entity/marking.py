@@ -27,7 +27,7 @@ from entity import ancestry, enums, features, logic, measuring, models, subjects
 from mikro_server.vocabulary import ANNOTATION_KIND, GEOMETRY_AXIS_TYPES
 
 STRUCTURE = enums.KindCategoryChoices.STRUCTURE.value
-OTHER = enums.KindCategoryChoices.OTHER.value
+SPECIMEN = enums.KindCategoryChoices.SPECIMEN.value
 MARKS = enums.InstanceVerbChoices.MARKS.value
 ONE = enums.FeatureCardinalityChoices.ONE.value
 
@@ -110,13 +110,13 @@ def new_entity(
 ) -> models.Entity:
     """The thing a mention is about, made with it (the caller holds the transaction).
 
-    A kind made by key for a MARKS is a STRUCTURE (a kind still OTHER becomes one). No name: the
+    A kind new by key is a STRUCTURE for a MARKS, a SPECIMEN for a MEASURES. No name: the
     kind's next (`Neuron 8`), asked with the kind locked so two at once cannot both take it. No
     ``part_of``, for a MARKS of a kind that is not measured: the sample of the data under it.
     """
-    the_kind = logic.resolve_kind(info, id=kind, key=kind_key)
-    if kind_key is not None and verb == MARKS and the_kind.category == OTHER:
-        the_kind = logic._categorized(the_kind, STRUCTURE)
+    the_kind = logic.resolve_kind(
+        info, id=kind, key=kind_key, made_as=STRUCTURE if verb == MARKS else SPECIMEN
+    )
     if part_of is None and verb == MARKS and not measuring.measurable(the_kind):
         start = start_of(*logic._source_fields(info, source))
         if start is not None:

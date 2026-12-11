@@ -85,7 +85,8 @@ async def specimen(ctx: HttpContext, name: str = "Slice 7") -> tuple[str, str]:
 
 
 async def neuron(ctx: HttpContext, name: str = "Neuron 7") -> tuple[str, str]:
-    data = await run(ctx, ENTITY, {"input": {"kindKey": "Neuron", "name": name}})
+    made = {"kindKey": "Neuron", "kindCategory": "STRUCTURE", "name": name}
+    data = await run(ctx, ENTITY, {"input": made})
     return data["createEntity"]["id"], data["createEntity"]["kind"]["id"]
 
 
@@ -515,7 +516,7 @@ async def test_a_place_drills_from_kinds_to_things_best_first(
     ctx = authenticated_context
     slice_, kind = await specimen(ctx)
     await specimen(ctx, "Slice 8")
-    await run(ctx, KIND, {"input": {"key": "Mouse", "category": "SUBJECT"}})
+    await run(ctx, KIND, {"input": {"key": "Mouse", "category": "SPECIMEN"}})
     await neuron(ctx)
     first, second = [
         await seed.create_array_dataset(ctx, name, axes=seed.YX_AXES, shapes=[[8, 8]])

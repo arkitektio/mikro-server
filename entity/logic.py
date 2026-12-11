@@ -21,6 +21,8 @@ from core.logic import coordinate_system as coordinate_system_logic
 from core.scoping import for_org, get_for_org
 from entity import ancestry, enums, features, measuring, models, relations
 from entity import tags as kind_tags
+from kanne_server.registry import get_registry
+from kanne_server.scalars import normalize_compact_units, parse_unit
 
 #: A kind key: one word.
 KIND_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -102,21 +104,13 @@ def stain_vector(vector: object) -> tuple[float, float, float]:
 # --- kinds and entities ------------------------------------------------------------------
 
 
-OTHER = enums.KindCategoryChoices.OTHER.value
-
-
 def _categorized(kind: models.EntityKind, category: str | None) -> models.EntityKind:
-    """A kind still OTHER takes the first category asked for; a set one never changes here. Asking OTHER asks nothing."""
-    if category in (None, OTHER) or kind.category == category:
+    """``kind``, refused when it is not of ``category`` (None asks nothing)."""
+    if category is None or kind.category == category:
         return kind
-    if kind.category != OTHER:
-        raise ValueError(
-            f"The kind {kind.key} is a {kind.category}, not a {category}; change it with `updateEntityKind`"
-        )
-    measuring.check_recategorized(kind, category)
-    models.EntityKind.objects.filter(pk=kind.pk).update(category=category)
-    kind.refresh_from_db(fields=["category"])
-    return kind
+    raise ValueError(
+        f"The kind {kind.key} is a {kind.category}, not a {category}; change it with `updateEntityKind`"
+    )
 
 
 #: Peaks outside this window (pm) are a typo or the wrong unit, not a fluorophore.
@@ -589,7 +583,7 @@ def ensure_kind(
     description: str | None = None,
     category: str | None = None,
 ) -> models.EntityKind:
-    """The organization's kind of this key, made on first ask."""
+    """The organization's kind of this key, made on first ask: a new one needs its ``category``."""
     if not KIND_KEY.match(key):
         raise ValueError(
             f"A kind key is one word (`Cell`, `PyramidalCell`), not {key!r}; put prose in `label`"
@@ -600,6 +594,10 @@ def ensure_kind(
     ).first()
     if kind is not None:
         return _categorized(kind, category)
+    if category is None:
+        raise ValueError(
+            f"No kind {key} yet: say its category (SPECIMEN, STRUCTURE or REAGENT) to make it"
+        )
     try:
         with transaction.atomic():
             return models.EntityKind.objects.create(
@@ -607,7 +605,7 @@ def ensure_kind(
                 key=key,
                 label=label or key,
                 description=description,
-                category=category or OTHER,
+                category=category,
                 creator=ctx.user,
             )
     except IntegrityError:
@@ -615,29 +613,21 @@ def ensure_kind(
         return _categorized(kind, category)
 
 
-def resolve_region(
-    info: Info, *, id: str | None = None, key: str | None = None
-) -> models.EntityKind | None:
-    """A REGION kind by id or key (made on first ask), or None when neither is given."""
-    region = enums.KindCategoryChoices.REGION.value
-    if id is None and key is None:
-        return None
-    if id is not None and key is not None:
-        raise ValueError("Name a region by `region` (its id) or `regionKey`, not both")
-    if key is not None:
-        return ensure_kind(info, key, category=region)
-    kind = get_for_org(models.EntityKind, info, pk=id)
-    return _categorized(kind, region)
-
-
 def resolve_kind(
-    info: Info, *, id: str | None = None, key: str | None = None
+    info: Info,
+    *,
+    id: str | None = None,
+    key: str | None = None,
+    made_as: str | None = None,
 ) -> models.EntityKind:
+    """A kind by id, or by key: an existing one as it is, a new one made as ``made_as``."""
     if (id is None) == (key is None):
         raise ValueError("Name a kind by `kind` (its id) or `kindKey`, exactly one")
     if id is not None:
         return get_for_org(models.EntityKind, info, pk=id)
-    return ensure_kind(info, key)  # type: ignore[arg-type]
+    ctx = CreationContext.from_info(info)
+    found = models.EntityKind.objects.filter(organization=ctx.organization, key=key).first()
+    return found or ensure_kind(info, key, category=made_as)  # type: ignore[arg-type]
 
 
 def org_kinds(info: Info, ids: Iterable[object], what: str) -> list[models.EntityKind]:
@@ -767,12 +757,16 @@ def set_kind_attributes(
         held = models.Entity.objects.filter(kind=kind, attributes__has_key=key)
         if key not in new or not held.exists():
             continue
-        for field in ("type", "unit"):
-            if new[key].get(field) != old.get(field):
-                raise ValueError(
-                    f"Entities of {kind.key} hold `{key}` as a {old['type']}{' in ' + old['unit'] if old.get('unit') else ''}; its {field} stays"
-                )
-        dropped = set(old.get("choices") or []) - set(new[key].get("choices") or [])
+        as_held = f"{old['type']}{' in ' + old['unit'] if old.get('unit') else ''}"
+        if new[key]["type"] != old["type"]:
+            raise ValueError(
+                f"Entities of {kind.key} hold `{key}` as a {as_held}; its type stays"
+            )
+        if not same_unit(new[key].get("unit"), old.get("unit")):
+            raise ValueError(
+                f"Entities of {kind.key} hold `{key}` as a {as_held}; its unit stays"
+            )
+        dropped = set(choice_values(old)) - set(choice_values(new[key]))
         in_use = sorted(
             c for c in dropped if held.filter(attributes__contains={key: c}).exists()
         )
@@ -780,6 +774,20 @@ def set_kind_attributes(
             raise ValueError(
                 f"Entities of {kind.key} hold `{key}` = {', '.join(in_use)}; keep those choices"
             )
+        low, high = new[key].get("min"), new[key].get("max")
+        if low is not None or high is not None:
+            outside = sorted(
+                {
+                    v
+                    for v in held.values_list(f"attributes__{key}", flat=True)
+                    if out_of_bounds(v, new[key])
+                },
+                key=str,
+            )
+            if outside:
+                raise ValueError(
+                    f"Entities of {kind.key} hold `{key}` = {', '.join(map(str, outside[:5]))}, outside {low}..{high}"
+                )
     archived = [
         *(a for a in kind.archived_attributes if a["key"] not in new),
         *(
@@ -961,25 +969,66 @@ def ancestor_ids(ids: Iterable[int], depth: int = MAX_TREE_DEPTH) -> set[int]:
 
 
 def check_fields(declared: list[dict], what: str) -> None:
-    """Keys once each; a CHOICE with its choices, nothing else with any."""
+    """Keys once each; a CHOICE with distinct choices; a unit and bounds on a number only. Normalizes in place."""
     keys = [spec["key"] for spec in declared]
     if len(keys) != len(set(keys)):
         raise ValueError(f"Each {what} key is declared once: {keys}")
     for spec in declared:
+        name, type_ = f"The {what} `{spec['key']}`", spec["type"]
+        for text in ("label", "description"):
+            if not (spec.get(text) or "").strip():
+                spec.pop(text, None)
+            else:
+                spec[text] = spec[text].strip()
         choices = spec.get("choices") or []
-        if spec["type"] == "CHOICE":
-            if not choices or len(choices) != len(set(choices)) or not all(choices):
-                raise ValueError(
-                    f"The {what} `{spec['key']}` is a CHOICE: give its distinct `choices`"
-                )
+        if type_ == "CHOICE":
+            values = [c["value"] for c in choices]
+            if not values or len(values) != len(set(values)) or not all(values):
+                raise ValueError(f"{name} is a CHOICE: give its distinct `choices`")
+            for choice in choices:
+                for text in ("label", "description"):
+                    if not (choice.get(text) or "").strip():
+                        choice.pop(text, None)
         elif choices:
-            raise ValueError(
-                f"Only a CHOICE takes `choices`; the {what} `{spec['key']}` is a {spec['type']}"
-            )
-        if spec["type"] in ("KINDS", "PEAKS", "STAIN") and what != "attribute":
-            raise ValueError(
-                f"Only an attribute is a {spec['type']}; the {what} `{spec['key']}` is not"
-            )
+            raise ValueError(f"Only a CHOICE takes `choices`; {name} is a {type_}")
+        numeric = type_ in ("FLOAT", "INT")
+        if spec.get("unit") is not None:
+            if not numeric:
+                raise ValueError(f"Only a FLOAT or INT has a unit; {name} is a {type_}")
+            spec["unit"] = parse_unit(spec["unit"])
+        low, high = spec.get("min"), spec.get("max")
+        if (low is not None or high is not None) and not numeric:
+            raise ValueError(f"Only a FLOAT or INT has bounds; {name} is a {type_}")
+        if low is not None and high is not None and low > high:
+            raise ValueError(f"{name} runs from min to max: {low} is above {high}")
+        if type_ in ("KINDS", "PEAKS", "STAIN") and what != "attribute":
+            raise ValueError(f"Only an attribute is a {type_}; {name} is not")
+
+
+def choice_values(spec: dict) -> list[str]:
+    """A CHOICE's values, in order."""
+    return [c["value"] for c in spec.get("choices") or []]
+
+
+def same_unit(a: str | None, b: str | None) -> bool:
+    """Whether two unit spellings name one unit (`um`, `micrometer`)."""
+    if a is None or b is None:
+        return a == b
+    ureg = get_registry()
+    try:
+        return ureg.Unit(normalize_compact_units(a)) == ureg.Unit(
+            normalize_compact_units(b)
+        )
+    except Exception:  # noqa: BLE001 - an unparsable stored spelling only equals itself
+        return a == b
+
+
+def out_of_bounds(value: object, spec: dict) -> bool:
+    """Whether a number lies outside its column's `min`/`max`."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    low, high = spec.get("min"), spec.get("max")
+    return (low is not None and value < low) or (high is not None and value > high)
 
 
 def checked_values(
@@ -1003,9 +1052,13 @@ def checked_values(
             raise ValueError(
                 f"{what}: `{key}` is a {type_}{' in ' + spec['unit'] if spec.get('unit') else ''}, not {value!r}"
             )
-        if type_ == "CHOICE" and value not in (spec.get("choices") or []):
+        if type_ == "CHOICE" and value not in choice_values(spec):
             raise ValueError(
-                f"{what}: `{key}` is one of {spec.get('choices')}, not {value!r}"
+                f"{what}: `{key}` is one of {choice_values(spec)}, not {value!r}"
+            )
+        if out_of_bounds(value, spec):
+            raise ValueError(
+                f"{what}: `{key}` lies in {spec.get('min')}..{spec.get('max')}, not {value!r}"
             )
         if type_ == "PEAKS" and isinstance(value, dict):
             value = _peaks(value, f"{what}: `{key}`")
@@ -1510,6 +1563,10 @@ def _participate(
                 and not (named and str(named.pk) in (role.get("kinds") or []))
                 else None
             )
+            if named is None and category is None:
+                raise ValueError(
+                    f"No kind {spec.kind} yet, and role `{spec.role}` does not say one category: make the kind first"
+                )
             kind = ensure_kind(info, spec.kind, category=category)  # type: ignore[arg-type]
         entity = create_entity(
             info,
@@ -1776,16 +1833,11 @@ def create_instance_mention(
     entity: str,
     source: SourceSpec,
     event: models.MeasurementEvent | None = None,
-    region: models.EntityKind | None = None,
     feature: str = features.GENERAL,
 ) -> models.InstanceMention:
     name, fields = _source_fields(info, source)
     if event is not None and verb != "MEASURES":
         raise ValueError("A measurement goes with data acquired of the thing: MEASURES")
-    if region is not None and (verb != "MEASURES" or name != "anchor"):
-        raise ValueError(
-            "A region goes with data acquired of the thing: MEASURES from an anchor"
-        )
     if name not in enums.INSTANCE_SOURCES[verb]:
         raise ValueError(
             f"{verb} is said from {' or '.join(sorted(enums.INSTANCE_SOURCES[verb]))}, not from a {name}"
@@ -1824,7 +1876,7 @@ def create_instance_mention(
             anchor=fields["anchor"], entity=thing, verb=verb, feature=feature
         ).first()
         if said is not None:
-            return _adopt(said, event, region)
+            return _adopt(said, event)
     # A place is one thing: data is of one feature of one thing, a shape or mask label is one.
     other = (
         models.InstanceMention.objects.filter(**_place_fields(name, fields))
@@ -1847,7 +1899,6 @@ def create_instance_mention(
             verb=verb,
             entity=thing,
             event=event,
-            region=region,
             feature=feature,
             creator=ctx.user,
             **fields,
@@ -1868,23 +1919,16 @@ def _place_fields(name: str, fields: dict) -> dict:
 
 
 def _adopt(
-    said: models.InstanceMention,
-    event: models.MeasurementEvent | None,
-    region: models.EntityKind | None,
+    said: models.InstanceMention, event: models.MeasurementEvent | None
 ) -> models.InstanceMention:
-    """Data already said to measure this thing takes the measurement and region it lacks."""
+    """Data already said to measure this thing takes the measurement it lacks."""
     if event is not None and said.event is not None:
         if said.event.pk != event.pk:
             raise ValueError(
                 f"This data of '{said.entity.name}' is already from measurement {said.event.pk}; delete that mention to file it under another"
             )
-    if region is not None and said.region is not None and said.region.pk != region.pk:
-        raise ValueError(
-            f"This data of '{said.entity.name}' is already of the region {said.region.key}"
-        )
     said.event = said.event or event
-    said.region = said.region or region
-    said.save(update_fields=["event", "region"])
+    said.save(update_fields=["event"])
     return said
 
 
@@ -2091,12 +2135,10 @@ def change_members(
 
 @dataclasses.dataclass(frozen=True)
 class MeasuredSpec:
-    """One piece of acquired data, of what, and where in it."""
+    """One piece of acquired data, and of what."""
 
     source: SourceSpec
     entity: str
-    region: str | None = None
-    region_key: str | None = None
     feature: str = features.GENERAL
 
 
@@ -2155,7 +2197,6 @@ def record_measurement(
                 entity=spec.entity,
                 source=spec.source,
                 event=event,
-                region=resolve_region(info, id=spec.region, key=spec.region_key),
                 feature=spec.feature,
             )
     return event
@@ -2179,7 +2220,9 @@ def update_measurement(
         found = models.MeasurementEvent.objects.select_for_update().get(pk=found.pk)
         _check_revision(found, revision)
         if protocol is not KEEP:
-            recipe = get_for_org(models.Protocol, info, pk=protocol) if protocol else None
+            recipe = (
+                get_for_org(models.Protocol, info, pk=protocol) if protocol else None
+            )
             if recipe is None or recipe.pk != found.protocol_id:  # pyright: ignore[reportAttributeAccessIssue]
                 found.protocol = recipe
                 found.protocol_version = (

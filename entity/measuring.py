@@ -1,6 +1,6 @@
-"""Measurements: acquired data of a subject or specimen, always filed under a MeasurementEvent.
+"""Measurements: acquired data of a specimen, always filed under a MeasurementEvent.
 
-Only SUBJECT and SPECIMEN kinds are measured. A structure is inside one: it is MARKED in the data
+Only SPECIMEN kinds are measured. A structure is inside one: it is MARKED in the data
 that measured its specimen, never measured itself. Analysis output (data with a derivation edge)
 is never a measurement: it reaches the thing through what it was computed from.
 """
@@ -17,9 +17,7 @@ from core.logic import graph as graph_logic
 from entity import enums, features, models
 
 MEASURES = enums.InstanceVerbChoices.MEASURES.value
-MEASURABLE = frozenset(
-    {enums.KindCategoryChoices.SUBJECT.value, enums.KindCategoryChoices.SPECIMEN.value}
-)
+MEASURABLE = frozenset({enums.KindCategoryChoices.SPECIMEN.value})
 
 #: Places that are data: a link from one MEASURES; from a shape or a mask label it MARKS.
 _DATA = frozenset(
@@ -64,7 +62,7 @@ def check(kind: models.EntityKind, name: str, fields: dict) -> None:
     """Refuse a MEASURES link to a kind that is not measured, or from data that was not acquired."""
     if not measurable(kind):
         raise ValueError(
-            f"{kind.key} is a {kind.category}: only a SUBJECT or a SPECIMEN is measured. "
+            f"{kind.key} is a {kind.category}: only a SPECIMEN is measured. "
             "A structure is inside one: MARK it in the data that measured its specimen"
         )
     data = data_of(name, fields)
@@ -95,7 +93,7 @@ def admits(place: features.Place) -> Callable[[models.EntityKind], bool]:
 
 
 def check_recategorized(kind: models.EntityKind, category: str) -> None:
-    """Refuse making a measured kind anything but a SUBJECT or a SPECIMEN."""
+    """Refuse making a measured kind anything but a SPECIMEN."""
     if (
         category not in MEASURABLE
         and models.InstanceMention.objects.filter(
@@ -103,7 +101,7 @@ def check_recategorized(kind: models.EntityKind, category: str) -> None:
         ).exists()
     ):
         raise ValueError(
-            f"Its {kind.key}s are measured; it stays a SUBJECT or a SPECIMEN while they are"
+            f"Its {kind.key}s are measured; it stays a SPECIMEN while they are"
         )
 
 

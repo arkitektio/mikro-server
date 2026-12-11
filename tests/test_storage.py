@@ -89,8 +89,9 @@ async def refused(ctx: HttpContext, query: str, variables: dict) -> str:
     return str(result.errors[0].message)
 
 
-async def kind(ctx: HttpContext, key: str) -> str:
-    return (await run(ctx, KIND, {"input": {"key": key}}))["ensureEntityKind"]["id"]
+async def kind(ctx: HttpContext, key: str, category: str) -> str:
+    given = {"key": key, "category": category}
+    return (await run(ctx, KIND, {"input": given}))["ensureEntityKind"]["id"]
 
 
 async def entity(ctx: HttpContext, kind_id: str, name: str) -> str:
@@ -209,7 +210,7 @@ async def test_an_entity_is_placed_moved_and_taken_out_and_its_history_kept(
 ) -> None:
     ctx = authenticated_context
     _, _, box = await freezer_rack_box(ctx)
-    lot = await kind(ctx, "Lot")
+    lot = await kind(ctx, "Lot", "REAGENT")
     l2291, l2292 = (
         await entity(ctx, lot, "Lot 2291"),
         await entity(ctx, lot, "Lot 2292"),
@@ -284,7 +285,7 @@ async def test_stored_in_reaches_down_the_tree_only_when_deep(
 ) -> None:
     ctx = authenticated_context
     freezer, rack, box = await freezer_rack_box(ctx)
-    lot = await kind(ctx, "Lot")
+    lot = await kind(ctx, "Lot", "REAGENT")
     inside = await entity(ctx, lot, "Lot in box")
     loose = await entity(ctx, lot, "Lot on freezer floor")
     await entity(ctx, lot, "Lot nowhere")
@@ -321,7 +322,7 @@ async def test_a_full_box_has_no_space_and_its_slots_say_what_holds_each(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    tube = await kind(ctx, "Tube")
+    tube = await kind(ctx, "Tube", "SPECIMEN")
     box = await storage(
         ctx, name="Mini", layout={"rows": 1, "columns": 2, "labelling": "COORDINATES"}
     )
@@ -350,7 +351,7 @@ async def test_two_lots_swap_slots_in_one_call(
 ) -> None:
     ctx = authenticated_context
     _, _, box = await freezer_rack_box(ctx)
-    lot = await kind(ctx, "Lot")
+    lot = await kind(ctx, "Lot", "REAGENT")
     a, b = await entity(ctx, lot, "A"), await entity(ctx, lot, "B")
     await place(ctx, entity=a, storage=box["id"], slot={"label": "A1"})
     await place(ctx, entity=b, storage=box["id"], slot={"label": "B2"})
@@ -371,7 +372,7 @@ async def test_a_slot_holds_a_box_or_a_lot_never_both(
 ) -> None:
     ctx = authenticated_context
     _, rack, _ = await freezer_rack_box(ctx)
-    lot = await kind(ctx, "Lot")
+    lot = await kind(ctx, "Lot", "REAGENT")
     l1 = await entity(ctx, lot, "Lot 1")
     assert "3 in Rack 3 holds Box 12" in await refused(
         ctx,
@@ -392,7 +393,7 @@ async def test_a_layout_changes_only_while_what_sits_in_it_still_fits(
 ) -> None:
     ctx = authenticated_context
     _, _, box = await freezer_rack_box(ctx)
-    lot = await kind(ctx, "Lot")
+    lot = await kind(ctx, "Lot", "REAGENT")
     l1 = await entity(ctx, lot, "Lot 1")
     await place(ctx, entity=l1, storage=box["id"], slot={"label": "I9"})
 
@@ -425,7 +426,7 @@ async def test_a_storage_is_deleted_only_empty_and_never_moved_into_itself(
 ) -> None:
     ctx = authenticated_context
     freezer, rack, box = await freezer_rack_box(ctx)
-    lot = await kind(ctx, "Lot")
+    lot = await kind(ctx, "Lot", "REAGENT")
     l1 = await entity(ctx, lot, "Lot 1")
     await place(ctx, entity=l1, storage=box["id"], slot={"label": "A1"})
 
@@ -454,7 +455,7 @@ async def test_a_storable_kind_says_how_its_entities_are_kept(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    antibody = await kind(ctx, "Antibody")
+    antibody = await kind(ctx, "Antibody", "REAGENT")
     kept = (
         await run(
             ctx,
@@ -500,7 +501,7 @@ async def test_a_storable_kind_says_how_its_entities_are_kept(
         {"input": {"id": antibody, "behaviours": [{"each": {"type": "STORABLE"}}]}},
     )
     # Placing does not need the kind to be storable.
-    plain = await entity(ctx, await kind(ctx, "Sample"), "S1")
+    plain = await entity(ctx, await kind(ctx, "Sample", "SPECIMEN"), "S1")
     shelf = await storage(ctx, name="Shelf")
     assert (await place(ctx, entity=plain, storage=shelf["id"]))["slot"] is None
 
@@ -518,7 +519,11 @@ async def test_an_offer_ensured_twice_is_one_offer_and_another_vendor_a_second(
     ctx = authenticated_context
 
     async def ensure(*offers: dict) -> list:
-        given = {"key": "AF488", "behaviours": [{"orderable": o} for o in offers]}
+        given = {
+            "key": "AF488",
+            "category": "REAGENT",
+            "behaviours": [{"orderable": o} for o in offers],
+        }
         found = await run(ctx, OFFERED, {"input": given})
         return [b["offer"] for b in found["ensureEntityKind"]["behaviours"]]
 
@@ -535,7 +540,7 @@ async def test_another_organization_sees_none_of_it_and_cannot_place_into_it(
 ) -> None:
     ctx, other = authenticated_context, other_org_context
     _, _, box = await freezer_rack_box(ctx)
-    theirs = await entity(other, await kind(other, "Lot"), "Their lot")
+    theirs = await entity(other, await kind(other, "Lot", "REAGENT"), "Their lot")
 
     assert (await run(other, STORAGES, {}))["storages"] == []
     assert await refused(
@@ -556,7 +561,7 @@ async def test_an_organization_with_a_storage_tree_is_pruned(
 ) -> None:
     ctx = authenticated_context
     _, _, box = await freezer_rack_box(ctx)
-    lot = await kind(ctx, "Lot")
+    lot = await kind(ctx, "Lot", "REAGENT")
     l1 = await entity(ctx, lot, "Lot 1")
     await place(ctx, entity=l1, storage=box["id"], slot={"label": "A1"})
     await place(ctx, entity=l1, storage=box["id"], slot={"label": "A2"})
@@ -587,7 +592,7 @@ NESTED = "query { placements { entity { placement { slot { label } } } } }"
 
 
 async def _seed_lots(ctx: HttpContext, box: dict, count: int) -> None:
-    lot = await kind(ctx, "Lot")
+    lot = await kind(ctx, "Lot", "REAGENT")
     for i in range(count):
         made = await entity(ctx, lot, f"Lot {i}")
         await place(ctx, entity=made, storage=box["id"], slot={"row": 0, "column": i})
@@ -639,7 +644,7 @@ async def test_a_refusal_names_a_lot_by_its_code_to_whoever_is_blind_to_it(
 ) -> None:
     owner, blind = authenticated_context, bot_context
     box = await storage(owner, name="Box 12", layout={"rows": 9, "columns": 9})
-    lot = await kind(owner, "Lot")
+    lot = await kind(owner, "Lot", "REAGENT")
     secret = await entity(owner, lot, "Lot 2291")
     other = await entity(owner, lot, "Lot 2292")
     project = (

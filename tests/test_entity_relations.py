@@ -58,8 +58,9 @@ async def refused(ctx: HttpContext, query: str, variables: dict) -> str:
     return str(result.errors[0].message)
 
 
-async def kind(ctx: HttpContext, key: str) -> str:
-    return (await run(ctx, KIND, {"input": {"key": key}}))["ensureEntityKind"]["id"]
+async def kind(ctx: HttpContext, key: str, category: str) -> str:
+    given = {"key": key, "category": category}
+    return (await run(ctx, KIND, {"input": given}))["ensureEntityKind"]["id"]
 
 
 async def entity(ctx: HttpContext, kind_id: str, name: str) -> str:
@@ -80,7 +81,10 @@ async def test_each_cell_synapses_onto_cells_of_its_own_at_its_features(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    cell, mouse = await kind(ctx, "Cell"), await kind(ctx, "Mouse")
+    cell, mouse = (
+        await kind(ctx, "Cell", "STRUCTURE"),
+        await kind(ctx, "Mouse", "SPECIMEN"),
+    )
     synapses = (
         await run(
             ctx,
@@ -169,9 +173,9 @@ async def test_every_one_of_a_kind_relates_to_a_kind_and_the_same_both_ways_is_o
 ) -> None:
     ctx = authenticated_context
     purkinje, dcn, mouse = (
-        await kind(ctx, "Purkinje"),
-        await kind(ctx, "DCN"),
-        await kind(ctx, "Mouse"),
+        await kind(ctx, "Purkinje", "STRUCTURE"),
+        await kind(ctx, "DCN", "STRUCTURE"),
+        await kind(ctx, "Mouse", "SPECIMEN"),
     )
     projects = (await run(ctx, TYPE, {"input": {"label": "Projects to"}}))[
         "createRelationType"
@@ -212,7 +216,7 @@ async def test_a_relation_taken_away_is_archived_until_an_admin_deletes_it(
     authenticated_context: HttpContext, editor_context: HttpContext
 ) -> None:
     ctx = authenticated_context
-    mouse = await kind(ctx, "Mouse")
+    mouse = await kind(ctx, "Mouse", "SPECIMEN")
     litter = (await run(ctx, TYPE, {"input": {"label": "Littermate of"}}))[
         "createRelationType"
     ]

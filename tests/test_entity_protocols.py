@@ -19,14 +19,15 @@ async def run(ctx: HttpContext, query: str, variables: dict) -> dict:
     return result.data
 
 
-async def kind_id(ctx: HttpContext, key: str, category: str | None = None) -> str:
+async def kind_id(ctx: HttpContext, key: str, category: str) -> str:
     """A kind's id: a protocol or a design names kinds by id."""
     query = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id } }"
-    given = {"key": key, **({"category": category} if category else {})}
+    given = {"key": key, "category": category}
     return (await run(ctx, query, {"input": given}))["ensureEntityKind"]["id"]
 
 
 ENTITY = "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id } }"
+ANIMAL = {"kindKey": "Animal", "kindCategory": "SPECIMEN"}
 PROTOCOL = (
     "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id } }"
 )
@@ -49,11 +50,11 @@ async def test_a_protocol_is_inherited_down_part_of_until_its_event_is_deleted(
     ctx = authenticated_context
 
     async def entity(kind: str, name: str, part_of: str | None = None) -> str:
-        data = await run(
-            ctx, ENTITY, {"input": {"kindKey": kind, "name": name, "partOf": part_of}}
-        )
+        made = {"kindKey": kind, "kindCategory": categories[kind], "name": name}
+        data = await run(ctx, ENTITY, {"input": {**made, "partOf": part_of}})
         return data["createEntity"]["id"]
 
+    categories = {"Animal": "SPECIMEN", "Slice": "SPECIMEN", "Cell": "STRUCTURE"}
     mouse = await entity("Animal", "Mouse 7")
     slice_ = await entity("Slice", "Slice 3", mouse)
     await entity("Cell", "Cell 12", slice_)
@@ -68,7 +69,7 @@ async def test_a_protocol_is_inherited_down_part_of_until_its_event_is_deleted(
                     "roles": [
                         {
                             "key": "subject",
-                            "kinds": [await kind_id(ctx, "Animal")],
+                            "kinds": [await kind_id(ctx, "Animal", "SPECIMEN")],
                             "min": 1,
                             "max": 1,
                         }
@@ -125,9 +126,9 @@ async def test_an_event_is_edited_in_place_and_its_history_keeps_it(
 ) -> None:
     """Left out, a start is unknown; an edit keeps what it leaves out, null clears, a stale revision is refused."""
     ctx = authenticated_context
-    mouse = (
-        await run(ctx, ENTITY, {"input": {"kindKey": "Animal", "name": "Mouse 9"}})
-    )["createEntity"]["id"]
+    mouse = (await run(ctx, ENTITY, {"input": {**ANIMAL, "name": "Mouse 9"}}))[
+        "createEntity"
+    ]["id"]
     stain = (
         await run(
             ctx,
@@ -186,7 +187,7 @@ async def refusal(ctx: HttpContext, query: str, variables: dict) -> str:
     return result.errors[0].message
 
 
-async def test_only_acquired_data_measures_and_only_a_subject_or_specimen(
+async def test_only_acquired_data_measures_and_only_a_specimen(
     authenticated_context: HttpContext,
 ) -> None:
     """Measured data is filed under a measurement over its acquisition window; a structure is only marked, and analysis output measures nothing."""
@@ -202,10 +203,9 @@ async def test_only_acquired_data_measures_and_only_a_subject_or_specimen(
     await core_models.AcquisitionWindow.objects.acreate(
         anchor=anchor, start=taken, end=taken
     )
-    await kind_id(ctx, "Animal", "SUBJECT")
-    mouse = (
-        await run(ctx, ENTITY, {"input": {"kindKey": "Animal", "name": "Mouse 7"}})
-    )["createEntity"]["id"]
+    mouse = (await run(ctx, ENTITY, {"input": {**ANIMAL, "name": "Mouse 7"}}))[
+        "createEntity"
+    ]["id"]
 
     source = {"anchor": str(anchor.pk)}
     measured = await run(
@@ -231,7 +231,7 @@ async def test_only_acquired_data_measures_and_only_a_subject_or_specimen(
         dataset=raw, organization=org, coordinates={"c": 0}
     )
     of_cell = {"verb": "MEASURES", "entity": cell, "source": {"anchor": str(other.pk)}}
-    assert "only a SUBJECT or a SPECIMEN" in await refusal(
+    assert "only a SPECIMEN is measured" in await refusal(
         ctx, MENTION, {"input": of_cell}
     )
 
@@ -250,7 +250,7 @@ async def test_only_acquired_data_measures_and_only_a_subject_or_specimen(
 
 MEASURE = """
 mutation R($input: RecordMeasurementInput!) {
-  recordMeasurement(input: $input) { id measured { region { key category } } }
+  recordMeasurement(input: $input) { id }
 }
 """
 MEASUREMENTS = """
@@ -271,9 +271,9 @@ async def test_data_reads_its_measurement_as_last_corrected(
     anchor = await core_models.CoordinateAnchor.objects.acreate(
         dataset=raw, organization=ctx.request.organization, coordinates={}
     )
-    mouse = (
-        await run(ctx, ENTITY, {"input": {"kindKey": "Animal", "name": "Mouse 7"}})
-    )["createEntity"]["id"]
+    mouse = (await run(ctx, ENTITY, {"input": {**ANIMAL, "name": "Mouse 7"}}))[
+        "createEntity"
+    ]["id"]
     await kind_id(ctx, "Slice", "SPECIMEN")
     slice_ = (
         await run(
@@ -295,16 +295,12 @@ async def test_data_reads_its_measurement_as_last_corrected(
                         {
                             "source": {"anchor": str(anchor.pk)},
                             "entity": slice_,
-                            "regionKey": "Hippocampus",
                         }
                     ],
                 }
             },
         )
     )["recordMeasurement"]
-    assert recorded["measured"] == [
-        {"region": {"key": "Hippocampus", "category": "REGION"}}
-    ]
     await run(
         ctx,
         "mutation U($input: UpdateMeasurementInput!) { updateMeasurement(input: $input) { id } }",
@@ -322,9 +318,9 @@ async def test_an_event_reads_the_protocol_version_it_followed(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    mouse = (
-        await run(ctx, ENTITY, {"input": {"kindKey": "Animal", "name": "Mouse 7"}})
-    )["createEntity"]["id"]
+    mouse = (await run(ctx, ENTITY, {"input": {**ANIMAL, "name": "Mouse 7"}}))[
+        "createEntity"
+    ]["id"]
     virus = (
         await run(
             ctx,
@@ -336,7 +332,12 @@ async def test_an_event_reads_the_protocol_version_it_followed(
         "createEntity"
     ]["id"]
     roles = [
-        {"key": "subject", "kinds": [await kind_id(ctx, "Animal")], "min": 1, "max": 1},
+        {
+            "key": "subject",
+            "kinds": [await kind_id(ctx, "Animal", "SPECIMEN")],
+            "min": 1,
+            "max": 1,
+        },
         {"key": "virus", "categories": ["REAGENT"], "min": 1, "max": 1},
     ]
     inject = (
@@ -417,9 +418,15 @@ async def errors(ctx: HttpContext, query: str, variables: dict) -> str:
 KIND = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id } }"
 MOUSE = {
     "key": "Mouse",
+    "category": "SPECIMEN",
     "attributes": [
-        {"key": "genotype", "type": "CHOICE", "choices": ["WT", "KO"]},
+        {
+            "key": "genotype",
+            "type": "CHOICE",
+            "choices": [{"value": "WT", "label": "Wild type"}, {"value": "KO"}],
+        },
         {"key": "dob", "type": "DATE"},
+        {"key": "weight", "type": "FLOAT", "unit": "g", "min": 5, "max": 60},
     ],
 }
 
@@ -433,13 +440,15 @@ async def test_attributes_and_role_parameters_follow_their_declarations(
     mouse_id = (await run(ctx, ENTITY, {"input": mouse}))["createEntity"]["id"]
     bad = {**mouse, "attributes": {"genotype": "HET"}}
     assert "one of" in await errors(ctx, ENTITY, {"input": bad})
+    heavy = {**mouse, "attributes": {"weight": 600}}
+    assert "lies in" in await errors(ctx, ENTITY, {"input": heavy})
 
     protocol = {
         "name": "Anesthesia",
         "roles": [
             {
                 "key": "subject",
-                "kinds": [await kind_id(ctx, "Mouse")],
+                "kinds": [await kind_id(ctx, "Mouse", "SPECIMEN")],
                 "parameters": [{"key": "dose", "type": "FLOAT", "unit": "mg/kg"}],
             }
         ],
@@ -477,7 +486,10 @@ async def test_a_blinded_attribute_is_left_out(
         "name": "Study",
         "entities": [mouse_id],
         "blindAttributes": [
-            {"kind": await kind_id(owner, "Mouse"), "attributes": ["genotype"]}
+            {
+                "kind": await kind_id(owner, "Mouse", "SPECIMEN"),
+                "attributes": ["genotype"],
+            }
         ],
         "blind": ["2"],
     }
@@ -507,8 +519,12 @@ async def _injection(ctx: HttpContext) -> tuple[str, str, str]:
     protocol = {
         "name": "Injection",
         "roles": [
-            {"key": "subject", "kinds": [await kind_id(ctx, "Mouse")], "min": 1},
-            {"key": "virus", "kinds": [await kind_id(ctx, "AAV")]},
+            {
+                "key": "subject",
+                "kinds": [await kind_id(ctx, "Mouse", "SPECIMEN")],
+                "min": 1,
+            },
+            {"key": "virus", "kinds": [await kind_id(ctx, "AAV", "REAGENT")]},
             {"key": "slices", "direction": "OUT", "categories": ["SPECIMEN"]},
         ],
     }
@@ -538,7 +554,7 @@ async def test_a_role_without_a_direction_is_applied_when_it_admits_only_reagent
     """
     turned = {
         "key": "subject",
-        "kinds": [await kind_id(ctx, "Mouse")],
+        "kinds": [await kind_id(ctx, "Mouse", "SPECIMEN")],
         "direction": "APPLIED",
     }
     await run(ctx, update, {"input": {"id": proto, "roles": [turned]}})
@@ -617,7 +633,10 @@ async def test_kinds_are_named_by_id_and_read_back_as_kinds(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    mouse, aav = await kind_id(ctx, "Mouse"), await kind_id(ctx, "AAV")
+    mouse, aav = (
+        await kind_id(ctx, "Mouse", "SPECIMEN"),
+        await kind_id(ctx, "AAV", "REAGENT"),
+    )
     assert "there is no kind 999999" in await errors(
         ctx,
         PROTOCOL,
@@ -716,7 +735,7 @@ async def test_the_migration_names_stored_kinds_by_id(
     from entity import models
 
     ctx = authenticated_context
-    mouse = await kind_id(ctx, "Mouse")
+    mouse = await kind_id(ctx, "Mouse", "SPECIMEN")
     migration = importlib.import_module("entity.migrations.0020_kind_refs_by_id")
 
     def stored_by_key() -> tuple[int, int]:
@@ -1096,7 +1115,7 @@ async def test_an_entity_search_offers_what_a_role_admits(
         "ensureEntityKind"
     ]["id"]
     mouse = (
-        await run(ctx, ensure, {"input": {"key": "Mouse", "category": "SUBJECT"}})
+        await run(ctx, ensure, {"input": {"key": "Mouse", "category": "SPECIMEN"}})
     )["ensureEntityKind"]["id"]
     for kind, name in [(gfp, "anti-GFP lot 2"), (pfa, "PFA 4%"), (mouse, "Mouse 7")]:
         await run(ctx, ENTITY, {"input": {"kind": kind, "name": name}})

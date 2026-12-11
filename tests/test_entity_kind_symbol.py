@@ -15,7 +15,7 @@ async def test_a_kind_is_drawn_by_its_symbol(
     authenticated_context: HttpContext,
 ) -> None:
     ctx = authenticated_context
-    mouse = await _kind(ctx, "Mouse", category="SUBJECT")
+    mouse = await _kind(ctx, "Mouse", category="SPECIMEN")
 
     drawn = await run(ctx, SET, {"id": mouse, "symbol": LOGO.format("brand-soft")})
     symbol = drawn["updateEntityKind"]["symbol"]

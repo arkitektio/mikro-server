@@ -35,8 +35,7 @@ class EntityKind(Described, Made):
     description = models.TextField(null=True, blank=True)
     category = TextChoicesField(
         choices_enum=enums.KindCategoryChoices,  # pyright: ignore[reportCallIssue]
-        default=enums.KindCategoryChoices.OTHER,
-        help_text="What its entities are: subjects, specimens, structures, regions",
+        help_text="What its entities are: specimens, structures, reagents",
     )
     tags = ArrayField(
         models.CharField(max_length=64),
@@ -102,7 +101,11 @@ class EntityKind(Described, Made):
         constraints = [
             models.UniqueConstraint(
                 fields=["organization", "key"], name="one_entity_kind_per_key"
-            )
+            ),
+            models.CheckConstraint(
+                condition=Q(category__in=enums.KindCategoryChoices.values),
+                name="a_kind_is_specimen_structure_or_reagent",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -1127,14 +1130,6 @@ class InstanceMention(Mention):
         related_name="measured",
         help_text="(MEASURES, always) The measurement that acquired the data",
     )
-    region = models.ForeignKey(
-        EntityKind,
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="measured_regions",
-        help_text="(MEASURES from an anchor) Where in the entity: a REGION kind",
-    )
 
     class Meta(Mention.Meta):
         indexes = [
@@ -1149,11 +1144,6 @@ class InstanceMention(Mention):
                 condition=Q(verb="MEASURES", event__isnull=False)
                 | (~Q(verb="MEASURES") & Q(event__isnull=True)),
                 name="a_measurement_files_its_data",
-            ),
-            models.CheckConstraint(
-                condition=Q(region__isnull=True)
-                | Q(verb="MEASURES", anchor__isnull=False),
-                name="only_measured_anchors_have_a_region",
             ),
             models.UniqueConstraint(
                 fields=["anchor", "entity", "feature"],
