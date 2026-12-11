@@ -69,7 +69,8 @@ def per_request(info: Info, key: str, make: Callable[[], T]) -> T:
     A mutation always makes it afresh: a later mutation of the same document may have changed it.
     """
     loaders = getattr(info.context, "_loaders", None)
-    if loaders is None or info.operation.operation != OperationType.QUERY:
+    operation = getattr(info, "operation", None)  # none outside an operation
+    if loaders is None or getattr(operation, "operation", None) != OperationType.QUERY:
         return make()
     if key not in loaders:
         loaders[key] = make()
