@@ -16,6 +16,7 @@ from core.scoping import get_for_org
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Client, Task, User
 from core.types.lineage import MeasuredNode
+from core.utils import per_request
 from entity import (
     blinding,
     design,
@@ -176,19 +177,40 @@ def kind_features(kind: models.EntityKind) -> list[KindFeature]:
 
 def _expiries(info: Info) -> tuple[dict[int, str], dict[int, datetime.date]]:
     """The organization's expiry columns and days by kind, once per request."""
-    request = info.context.request
-    found = getattr(request, "_mikro_expiries", None)
-    if found is None:
-        found = (
-            logic.marked_columns("EXPIRES", request.organization),
-            logic.kind_expiries(request.organization),
+    org = info.context.request.organization
+    return per_request(
+        info,
+        "_mikro_expiries",
+        lambda: (logic.marked_columns("EXPIRES", org), logic.kind_expiries(org)),
+    )
+
+
+def _storage_path(info: Info, row: models.Storage) -> list[models.Storage]:
+    """``storage.path`` from the organization's tree, loaded once per request: a page of rows costs two queries, not two each."""
+    parents, rows = per_request(info, "_mikro_storage_tree", lambda: _storage_tree(row))
+    ids, at = [], row.pk
+    while at is not None and len(ids) <= storage.MAX_DEPTH:
+        ids.append(at)
+        at = parents.get(at)
+    ids.reverse()
+    if not row.get_deferred_fields():
+        rows.setdefault(row.pk, row)
+    if missing := [i for i in ids if i not in rows]:
+        rows.update(models.Storage.objects.in_bulk(missing))
+    return [rows[i] for i in ids if i in rows]
+
+
+def _storage_tree(
+    row: models.Storage,
+) -> tuple[dict[int, int | None], dict[int, models.Storage]]:
+    """Every storage's parent in ``row``'s organization, and the storages that hold storages."""
+    parents = dict(
+        models.Storage.objects.filter(organization_id=row.organization_id).values_list(  # pyright: ignore[reportAttributeAccessIssue]
+            "id", "parent_id"
         )
-        try:
-            # kante's UniversalRequest is a slots dataclass: this raises, never caches.
-            request._mikro_expiries = found  # pyright: ignore[reportAttributeAccessIssue]
-        except AttributeError:
-            pass
-    return found
+    )
+    holders = {p for p in parents.values() if p is not None}
+    return parents, models.Storage.objects.in_bulk(holders)
 
 
 def _bonded(kind: object, verb: str) -> list:
@@ -465,7 +487,7 @@ _CURRENT_PLACEMENT_ATTR = "_prefetched_current_placement"
 _CURRENT_PLACEMENT_PREFETCH = lambda info: Prefetch(  # noqa: E731
     "placements",
     queryset=models.Placement.objects.filter(removed_at__isnull=True).select_related(
-        "storage"
+        "storage", "creator"
     ),
     to_attr=_CURRENT_PLACEMENT_ATTR,
 )
@@ -2180,7 +2202,7 @@ class Storage(OrgScoped):
         description="The chain from the top of the tree down to it, itself last: Freezer −80 #2 › Rack 3 › Box 12"
     )
     def path(self, info: Info) -> list["Storage"]:
-        return cast(list["Storage"], storage.path(cast(models.Storage, self)))
+        return cast(list["Storage"], _storage_path(info, cast(models.Storage, self)))
 
     @kante.django_field(
         description="What is in it now, newest first; with `deep`, also what is in the storages below it"

@@ -1,6 +1,8 @@
+from collections.abc import Callable
 from typing import TypeVar
 
 from django.db.models import Model, QuerySet
+from kante.types import Info
 
 M = TypeVar("M", bound=Model)
 T = TypeVar("T")
@@ -58,3 +60,19 @@ def paginate_list(items: list[T], offset: int = 0, limit: int | None = None) -> 
     if isinstance(limit, int) and limit >= 0:
         sliced = sliced[:limit]
     return sliced
+
+
+def per_request(info: Info, key: str, make: Callable[[], T]) -> T:
+    """``make()`` once per HTTP request, kept in its extensions (the request is slotted: attributes set on it fail).
+
+    Not on a websocket: its one request lives as long as the connection, so it would go stale.
+    """
+    if info.context.type != "http":
+        return make()
+    request = info.context.request
+    try:
+        return request.get_extension(key)
+    except ValueError:
+        found = make()
+        request.set_extension(key, found)
+        return found

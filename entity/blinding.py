@@ -12,6 +12,7 @@ from django.db.models import Q
 from django.utils import timezone
 from kante.types import Info
 
+from core.utils import per_request
 from entity import models
 
 _CACHE = "_mikro_blinding_view"
@@ -173,17 +174,8 @@ def _compute(info: Info) -> View:
 
 
 def view_of(info: Info) -> View:
-    """What the requesting user is blind to, worked out once per request.
-
-    Kept in the request's extensions: the request is a slotted dataclass, so an attribute set on it fails.
-    """
-    request = info.context.request
-    try:
-        return request.get_extension(_CACHE)
-    except ValueError:
-        view = _compute(info)
-        request.set_extension(_CACHE, view)
-        return view
+    """What the requesting user is blind to, worked out once per request."""
+    return per_request(info, _CACHE, lambda: _compute(info))
 
 
 def is_owner(info: Info, project: models.Project) -> bool:

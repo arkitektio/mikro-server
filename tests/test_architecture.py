@@ -269,7 +269,7 @@ def test_every_query_field_is_scoped_to_the_organization() -> None:
         _organization=Organization(pk=sentinel),  # type: ignore[arg-type]
         _user=User(),  # type: ignore[arg-type]
     )
-    info = SimpleNamespace(context=SimpleNamespace(request=request))
+    info = SimpleNamespace(context=SimpleNamespace(request=request, type="http"))
 
     unscoped = []
     for name, django_type, model in _query_fields_reading_rows():
