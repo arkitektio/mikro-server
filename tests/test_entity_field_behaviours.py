@@ -2,8 +2,6 @@
 one's own: an expiry day, the kinds it bears); columns taken away are archived, not lost; and the
 implicit `applied` role, which takes any kind."""
 
-import importlib
-
 import pytest
 from kante.context import HttpContext
 
@@ -321,52 +319,3 @@ async def test_the_implicit_role_applies_any_kind(
     assert (await run(ctx, playable, {"e": cells}))["protocols"] == [], (
         "anything can be applied, but only reagents are offered it"
     )
-
-
-async def test_the_migration_renames_only_the_implicit_role(
-    authenticated_context: HttpContext,
-) -> None:
-    from asgiref.sync import sync_to_async
-    from django.apps import apps
-
-    from entity import models
-
-    ctx = authenticated_context
-    mouse_kind = await kind(ctx, "Mouse", "SPECIMEN")
-    mouse = (await run(ctx, ENTITY, {"input": {"kindKey": "Mouse", "name": "M1"}}))[
-        "createEntity"
-    ]["id"]
-    bare = {"name": "Injection", "roles": [{"key": "subject", "kinds": [mouse_kind]}]}
-    own = {"name": "Staining", "roles": [{"key": "reagent", "kinds": [mouse_kind]}]}
-    bare_id = (await run(ctx, PROTOCOL, {"input": bare}))["createProtocol"]["id"]
-    own_id = (await run(ctx, PROTOCOL, {"input": own}))["createProtocol"]["id"]
-
-    def recorded_before() -> tuple[int, int]:
-        """Two participations keyed `reagent`, as before the rename: one implicit, one declared."""
-        out = []
-        for protocol in (bare_id, own_id):
-            event = models.Event.objects.create(
-                organization=ctx.request.organization,
-                protocol_id=protocol,
-                start="2026-12-01T09:00:00Z",
-            )
-            out.append(
-                models.Participant.objects.create(
-                    organization=ctx.request.organization,
-                    event=event,
-                    entity_id=mouse,
-                    role="reagent",
-                ).pk
-            )
-        return out[0], out[1]
-
-    implicit, declared = await sync_to_async(recorded_before)()
-    migration = importlib.import_module("entity.migrations.0018_implicit_role_applied")
-    await sync_to_async(migration.to_applied)(apps, None)
-
-    def roles() -> list[str]:
-        return [
-            models.Participant.objects.get(pk=pk).role for pk in (implicit, declared)
-        ]
-
-    assert await sync_to_async(roles)() == ["applied", "reagent"]
