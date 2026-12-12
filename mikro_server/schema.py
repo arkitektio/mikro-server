@@ -423,6 +423,12 @@ class Query:
         description="The lab calendar: plans, soonest first unless ordered otherwise"
     )
     planned_event: entity_types.PlannedEvent = field(description="Get a plan by ID")
+    schedule_templates: list[entity_types.ScheduleTemplate] = field(
+        description="Reusable experiment timelines"
+    )
+    schedule_template: entity_types.ScheduleTemplate = field(
+        description="Get a schedule template by ID"
+    )
     projects: list[entity_types.Project] = field(
         description="List projects: pieces of work and the entities they cover. Archived ones only with the `archived` filter",
         field_cls=ActiveListField,
@@ -1692,6 +1698,23 @@ class Mutation:
         scope=DELETE_OWN,
         resolver=entity_mutations.delete_planned_event,
         description="Delete a plan",
+    )
+    create_schedule_template = mutation(
+        resolver=entity_mutations.create_schedule_template,
+        description="Make a reusable experiment timeline",
+    )
+    update_schedule_template = mutation(
+        resolver=entity_mutations.update_schedule_template,
+        description="Edit a schedule; plans made from it stay",
+    )
+    delete_schedule_template = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_schedule_template,
+        description="Delete a schedule; plans made from it stay",
+    )
+    apply_schedule = mutation(
+        resolver=entity_mutations.apply_schedule,
+        description="Plan a schedule's steps for each of these entities",
     )
     record_stock_check = mutation(
         resolver=entity_mutations.record_stock_check,

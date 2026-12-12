@@ -374,3 +374,115 @@ def conflicts(plan: models.PlannedEvent) -> QuerySet:
     return others.filter(
         Q(end__gt=plan.start) | Q(end__isnull=True, start__gt=plan.start - BOOKED)
     )
+
+
+# --- schedule templates ---------------------------------------------------------------------
+
+#: Stands in for the anchor's time while a template's steps are checked.
+_PROBE_TIME = datetime.datetime(2000, 1, 1, tzinfo=datetime.UTC)
+
+
+def check_steps(info: Info, steps: list[dict]) -> list[dict]:
+    """A template's steps, checked as plans would be: each `after` an earlier step, a procedure's roles its protocol's."""
+    seen: set[str] = set()
+    checked = []
+    for step in steps:
+        key = (step.get("key") or "").strip()
+        if not key or key in seen:
+            raise ValueError(f"Each step has its own `key`; `{key}` is not")
+        after = step.get("after")
+        if after is not None and after not in seen:
+            raise ValueError(
+                f"Step `{key}` follows `{after}`, which is no earlier step"
+            )
+        participants = step.get("participants") or []
+        for p in participants:
+            if not p.get("subject"):
+                get_for_org(models.EntityKind, info, pk=p.get("kind"))
+        # Roles, protocol and parameters, checked without an entity or a time yet.
+        _checked(
+            info,
+            PlanSpec(
+                category=step.get("category") or logic.PROCEDURE,
+                protocol=step.get("protocol"),
+                name=step.get("name"),
+                start=_PROBE_TIME,
+                parameters=step.get("parameters") or {},
+                setup=step.get("setup"),
+                participants=tuple(
+                    PlannedParticipantSpec(role=p["role"]) for p in participants
+                ),
+            ),
+        )
+        seen.add(key)
+        checked.append({**step, "key": key})
+    if not checked:
+        raise ValueError("A schedule has at least one step")
+    return checked
+
+
+def _birth(entity: models.Entity) -> models.Event | None:
+    """The event an entity came OUT of: its birth, its cutting."""
+    made = (
+        models.Participant.objects.filter(entity=entity, direction="OUT")
+        .select_related("event")
+        .order_by("event__start")
+        .first()
+    )
+    return None if made is None else made.event
+
+
+def apply_schedule(
+    info: Info,
+    template_id: str,
+    entity_ids: list[str],
+    *,
+    start: datetime.datetime | None,
+    assignee: str | None = None,
+    project: str | None = None,
+) -> list[models.PlannedEvent]:
+    """Each entity's chain of plans, from ``start`` or (none given) the event it was made by. Ordinary plans afterwards."""
+    template = get_for_org(models.ScheduleTemplate, info, pk=template_id)
+    plans: list[models.PlannedEvent] = []
+    with transaction.atomic():
+        for entity_id in entity_ids:
+            entity = get_for_org(models.Entity, info, pk=entity_id)
+            birth = None if start is not None else _birth(entity)
+            if start is None and (birth is None or birth.start is None):
+                raise ValueError(
+                    f"{entity.name} was made by no dated event: give the schedule a `start`"
+                )
+            made: dict[str, models.PlannedEvent] = {}
+            for step in template.steps:
+                offset = datetime.timedelta(days=step.get("offset_days") or 0)
+                after = made.get(step.get("after") or "")
+                participants = tuple(
+                    PlannedParticipantSpec(role=p["role"], entity=str(entity.pk))
+                    if p.get("subject")
+                    else PlannedParticipantSpec(
+                        role=p["role"], kind=str(p["kind"]), count=p.get("count") or 1
+                    )
+                    for p in step.get("participants") or []
+                )
+                spec = PlanSpec(
+                    category=step.get("category") or logic.PROCEDURE,
+                    protocol=step.get("protocol"),
+                    name=step.get("name"),
+                    start=None
+                    if after is not None or birth is not None
+                    else start + offset,  # pyright: ignore[reportOptionalOperand]
+                    parameters=step.get("parameters") or {},
+                    setup=step.get("setup"),
+                    assignee=assignee,
+                    project=project,
+                    participants=participants,
+                    after_plan=str(after.pk) if after is not None else None,
+                    after_event=str(birth.pk)
+                    if after is None and birth is not None
+                    else None,
+                    offset=offset if after is not None or birth is not None else None,
+                )
+                (plan,) = create_plans(info, spec)
+                made[step["key"]] = plan
+                plans.append(plan)
+    return plans

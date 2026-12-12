@@ -1507,6 +1507,28 @@ class PlannedEvent(Trashable):
         ]
 
 
+class ScheduleTemplate(Trashable):
+    """A reusable experiment timeline: applied to entities, it becomes their chain of plans."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    name = models.CharField(max_length=1000)
+    description = models.TextField(null=True, blank=True)
+    steps = models.JSONField(
+        default=list,
+        help_text="[{key, category, protocol, name, after (a step key; null, the anchor), offset_days, setup, parameters, participants: [{role, subject | kind + count}]}]",
+    )
+    creator = models.ForeignKey(
+        get_user_model(), on_delete=models.SET_NULL, null=True, blank=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    provenance = ProvenanceField()
+
+    class Meta(Trashable.Meta):
+        constraints = [
+            UniqueLive("organization", "name", name="one_schedule_template_per_name")
+        ]
+
+
 class PlannedParticipant(Trashable):
     """What a plan will involve: an entity that exists, or `count` of a kind still to be made."""
 

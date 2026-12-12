@@ -1548,6 +1548,139 @@ def delete_planned_event(info: Info, input: DeletePlannedEventInput) -> strawber
     return input.id
 
 
+@strawberry.input(
+    description="Who or what a step involves: `subject` (the entity the schedule is applied to), or `kind` + `count` still to be made"
+)
+class ScheduleStepParticipantInput:
+    role: str
+    subject: bool = False
+    kind: strawberry.ID | None = None
+    count: int = 1
+
+
+@strawberry.input(description="One step of a schedule")
+class ScheduleStepInput:
+    key: str = strawberry.field(description="What later steps' `after` names it by")
+    category: enums.EventCategory = enums.EventCategory.PROCEDURE
+    protocol: strawberry.ID | None = None
+    name: str | None = None
+    after: str | None = strawberry.field(
+        default=None,
+        description="An earlier step's key; null, the anchor (the start, or the event the entity was made by)",
+    )
+    offset_days: float = strawberry.field(
+        default=0, description="Days after what it follows"
+    )
+    setup: strawberry.ID | None = None
+    parameters: strawberry.scalars.JSON | None = None
+    participants: list[ScheduleStepParticipantInput] | None = None
+
+
+def _steps(items: list[ScheduleStepInput]) -> list[dict]:
+    return [
+        {
+            "key": s.key,
+            "category": s.category.value,
+            "protocol": s.protocol,
+            "name": s.name,
+            "after": s.after,
+            "offset_days": s.offset_days,
+            "setup": s.setup,
+            "parameters": s.parameters or {},
+            "participants": [
+                {"role": p.role, "subject": p.subject, "kind": p.kind, "count": p.count}
+                for p in s.participants or []
+            ],
+        }
+        for s in items
+    ]
+
+
+@strawberry.input(
+    description="A reusable experiment timeline: perfuse at P60, section a day later, image two days after"
+)
+class CreateScheduleTemplateInput:
+    name: str
+    description: str | None = None
+    steps: list[ScheduleStepInput]
+
+
+def create_schedule_template(
+    info: Info, input: CreateScheduleTemplateInput
+) -> types.ScheduleTemplate:
+    ctx = CreationContext.from_info(info)
+    name = input.name.strip()
+    if not name:
+        raise ValueError("Name the schedule")
+    template = models.ScheduleTemplate.objects.create(
+        organization=ctx.organization,
+        name=name,
+        description=(input.description or "").strip() or None,
+        steps=planning.check_steps(info, _steps(input.steps)),
+        creator=ctx.user,
+    )
+    return cast(types.ScheduleTemplate, template)
+
+
+@strawberry.input(description="Edit a schedule; plans made from it stay as they are")
+class UpdateScheduleTemplateInput:
+    id: strawberry.ID
+    name: str | None = None
+    description: str | None = None
+    steps: list[ScheduleStepInput] | None = None
+
+
+def update_schedule_template(
+    info: Info, input: UpdateScheduleTemplateInput
+) -> types.ScheduleTemplate:
+    template = get_for_org(models.ScheduleTemplate, info, pk=input.id)
+    if input.name is not None and input.name.strip():
+        template.name = input.name.strip()
+    if input.description is not None:
+        template.description = input.description.strip() or None
+    if input.steps is not None:
+        template.steps = planning.check_steps(info, _steps(input.steps))
+    template.save()
+    return cast(types.ScheduleTemplate, template)
+
+
+@strawberry.input(description="Delete a schedule; plans made from it stay")
+class DeleteScheduleTemplateInput:
+    id: strawberry.ID
+
+
+def delete_schedule_template(
+    info: Info, input: DeleteScheduleTemplateInput
+) -> strawberry.ID:
+    template = get_for_org(models.ScheduleTemplate, info, pk=input.id)
+    assert_app_may_delete(info, template)
+    template.delete()
+    return input.id
+
+
+@strawberry.input(
+    description="Plan a schedule for entities: from `start`, or (left out) from the event each was made by, its birth"
+)
+class ApplyScheduleInput:
+    template: strawberry.ID
+    entities: list[strawberry.ID]
+    start: datetime.datetime | None = None
+    assignee: strawberry.ID | None = None
+    project: strawberry.ID | None = None
+
+
+def apply_schedule(info: Info, input: ApplyScheduleInput) -> list[types.PlannedEvent]:
+    plans = planning.apply_schedule(
+        info,
+        input.template,
+        list(input.entities),
+        start=input.start,
+        assignee=input.assignee,
+        project=input.project,
+    )
+    return cast(list[types.PlannedEvent], plans)
+
+
 @strawberry.input(description="An amount: a number in a unit")
 class AmountInput:
     value: float

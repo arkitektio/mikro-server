@@ -1521,6 +1521,71 @@ class PlannedEvent(OrgScoped):
         return cast("list[PlannedEvent]", list(rows))
 
 
+@strawberry.type(description="Who or what a schedule step involves")
+class ScheduleStepParticipant:
+    role: str
+    subject: bool = strawberry.field(
+        description="The entity the schedule is applied to"
+    )
+    kind: strawberry.ID | None = strawberry.field(
+        description="Else a kind still to be made, `count` of it"
+    )
+    count: int
+
+
+@strawberry.type(
+    description="One step of a schedule: a plan, timed after an earlier step or the anchor"
+)
+class ScheduleStep:
+    key: str
+    category: enums.EventCategory
+    protocol: strawberry.ID | None
+    name: str | None
+    after: str | None = strawberry.field(
+        description="The step it follows; null, the anchor (the start, or the event the entity was made by)"
+    )
+    offset_days: float
+    setup: strawberry.ID | None
+    parameters: JSON
+    participants: list[ScheduleStepParticipant]
+
+
+@kante.django_type(
+    models.ScheduleTemplate,
+    description="A reusable experiment timeline: `applySchedule` makes it each entity's chain of plans",
+)
+class ScheduleTemplate(OrgScoped):
+    id: auto
+    name: str
+    description: str | None
+    created_at: datetime.datetime
+
+    @kante.django_field(description="Its steps, in order")
+    def steps(self, info: Info) -> list[ScheduleStep]:
+        return [
+            ScheduleStep(
+                key=s["key"],
+                category=enums.EventCategory(s.get("category") or "PROCEDURE"),
+                protocol=s.get("protocol"),
+                name=s.get("name"),
+                after=s.get("after"),
+                offset_days=s.get("offset_days") or 0,
+                setup=s.get("setup"),
+                parameters=cast(JSON, s.get("parameters") or {}),
+                participants=[
+                    ScheduleStepParticipant(
+                        role=p["role"],
+                        subject=bool(p.get("subject")),
+                        kind=p.get("kind"),
+                        count=p.get("count") or 1,
+                    )
+                    for p in s.get("participants") or []
+                ],
+            )
+            for s in cast(models.ScheduleTemplate, self).steps
+        ]
+
+
 @kante.django_type(models.Participant, description="An entity in a role of an event")
 class Participant(OrgScoped):
     id: auto
