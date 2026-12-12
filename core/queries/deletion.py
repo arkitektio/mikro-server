@@ -88,6 +88,10 @@ def preflight_delete_derived(
 ) -> DeletePreflight:
     """What ``deleteDerived`` would delete: the same casualties as a cascade, the object itself kept and unchecked."""
     key = LineageNodeKind(kind).value
+    if kind in (LineageNodeKind.ENTITY, LineageNodeKind.ENTITY_KIND):
+        raise ValueError(
+            "Nothing is made from a thing or a kind: use preflightDeleteEntity"
+        )
     target = get_for_org(lineage_logic.model_of(key), info, id=id)
     return _as_type(
         key,

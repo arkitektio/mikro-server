@@ -13,6 +13,7 @@ from django.db.models import Q
 from django_choices_field import TextChoicesField
 from koherent.archive import Archivable
 from koherent.fields import ProvenanceField
+from koherent.trash import Trashable, UniqueLive
 
 from core.made import Made
 from entity import enums
@@ -25,7 +26,7 @@ def _desc_gin(name: str) -> GinIndex:
     )
 
 
-class EntityKind(Described, Made):
+class EntityKind(Trashable, Described, Made):
     """A kind of thing (Animal, Cell, Nucleus, MAP2). Flat: no `is_a`."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
@@ -107,16 +108,16 @@ class EntityKind(Described, Made):
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta(Described.Meta, Made.Meta):
+    provenance = ProvenanceField()
+
+    class Meta(Trashable.Meta, Described.Meta, Made.Meta):
         ordering = ["key"]
         indexes = [
             _desc_gin("entity_kind_desc_gin"),
             GinIndex(fields=["tags"], name="entity_kind_tags_gin"),
         ]
         constraints = [
-            models.UniqueConstraint(
-                fields=["organization", "key"], name="one_entity_kind_per_key"
-            ),
+            UniqueLive("organization", "key", name="one_entity_kind_per_key"),
             models.CheckConstraint(
                 condition=Q(category__in=enums.KindCategoryChoices.values),
                 name="a_kind_is_specimen_structure_or_reagent",
@@ -151,7 +152,7 @@ _NO_OFFER = Q(
 )
 
 
-class KindBehaviour(models.Model):
+class KindBehaviour(Trashable):
     """What a kind does: fluoresces (its peaks), stains (its absorbance, stain vector), binds a kind, bears a kind; or a field each of its entities gets (expires, carries). The types are fixed in code."""
 
     kind = models.ForeignKey(
@@ -248,7 +249,9 @@ class KindBehaviour(models.Model):
             self.type == "RELATES" and self.target_id is None
         )  # pyright: ignore[reportAttributeAccessIssue]
 
-    class Meta:
+    provenance = ProvenanceField()
+
+    class Meta(Trashable.Meta):
         constraints = [
             models.CheckConstraint(
                 condition=Q(type="STORABLE")
@@ -404,7 +407,7 @@ class RelationType(Made):
         ]
 
 
-class Relation(Made):
+class Relation(Trashable, Made):
     """One entity related to another by a relation type, at a feature of each if named: Cell 12's AIS synapses onto Cell 40."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
@@ -412,10 +415,10 @@ class Relation(Made):
         RelationType, on_delete=models.PROTECT, related_name="relations"
     )
     source = models.ForeignKey(
-        "Entity", on_delete=models.PROTECT, related_name="relations_out"
+        "Entity", on_delete=models.CASCADE, related_name="relations_out"
     )
     target = models.ForeignKey(
-        "Entity", on_delete=models.PROTECT, related_name="relations_in"
+        "Entity", on_delete=models.CASCADE, related_name="relations_in"
     )
     source_feature = models.CharField(
         max_length=200,
@@ -439,7 +442,9 @@ class Relation(Made):
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta(Made.Meta):
+    provenance = ProvenanceField()
+
+    class Meta(Trashable.Meta, Made.Meta):
         ordering = ["created_at"]
         constraints = [
             models.CheckConstraint(
@@ -448,6 +453,7 @@ class Relation(Made):
             models.UniqueConstraint(
                 fields=["type", "source", "target", "source_feature", "target_feature"],
                 nulls_distinct=False,
+                condition=Q(trash__isnull=True),
                 name="one_relation_each",
             ),
         ]
@@ -576,7 +582,7 @@ class Storage(Made):
         return self.name
 
 
-class Placement(Made):
+class Placement(Trashable, Made):
     """An entity in a storage, from when it was placed until it was removed or moved: its history is kept."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
@@ -617,7 +623,9 @@ class Placement(Made):
         help_text="The event that took it out, if it was part of one",
     )
 
-    class Meta(Made.Meta):
+    provenance = ProvenanceField()
+
+    class Meta(Trashable.Meta, Made.Meta):
         ordering = ["-placed_at", "-pk"]
         indexes = [
             models.Index(fields=["entity", "placed_at"], name="placement_entity_idx"),
@@ -638,14 +646,16 @@ class Placement(Made):
             ),
             models.UniqueConstraint(
                 fields=["storage", "slot_row", "slot_column", "slot_level"],
-                condition=Q(removed_at__isnull=True, slot_row__isnull=False),
+                condition=Q(
+                    removed_at__isnull=True, slot_row__isnull=False, trash__isnull=True
+                ),
                 nulls_distinct=False,
                 name="one_entity_per_slot",
             ),
         ]
 
 
-class KindIdentifier(models.Model):
+class KindIdentifier(Trashable):
     """A kind's entry in a public database: PubChem CID 2954 is DAPI."""
 
     kind = models.ForeignKey(
@@ -654,11 +664,11 @@ class KindIdentifier(models.Model):
     source = TextChoicesField(choices_enum=enums.KindSourceChoices)  # pyright: ignore[reportCallIssue]
     accession = models.CharField(max_length=200)
 
-    class Meta:
+    provenance = ProvenanceField()
+
+    class Meta(Trashable.Meta):
         constraints = [
-            models.UniqueConstraint(
-                fields=["kind", "source", "accession"], name="one_identifier_per_entry"
-            ),
+            UniqueLive("kind", "source", "accession", name="one_identifier_per_entry"),
         ]
         indexes = [
             models.Index(
@@ -667,20 +677,20 @@ class KindIdentifier(models.Model):
         ]
 
 
-class Entity(Described, Made):
+class Entity(Trashable, Described, Made):
     """One thing in the world: Mouse 7, Slice 3, Cell 12, AAV lot 2291."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     organization_id: int
     kind = models.ForeignKey(
-        EntityKind, on_delete=models.PROTECT, related_name="entities"
+        EntityKind, on_delete=models.CASCADE, related_name="entities"
     )
     kind_id: int
     name = models.CharField(max_length=1000)
     description = models.TextField(null=True, blank=True)
     part_of = models.ForeignKey(
         "self",
-        on_delete=models.PROTECT,
+        on_delete=models.CASCADE,
         null=True,
         blank=True,
         related_name="parts",
@@ -710,7 +720,7 @@ class Entity(Described, Made):
 
     provenance = ProvenanceField()
 
-    class Meta(Described.Meta, Made.Meta):
+    class Meta(Trashable.Meta, Described.Meta, Made.Meta):
         ordering = ["-created_at"]
         indexes = [
             _desc_gin("entity_desc_gin"),
@@ -725,12 +735,20 @@ class Entity(Described, Made):
             # Two, as on CoordinateSystem.reference: NULLs are distinct in a unique index.
             models.UniqueConstraint(
                 fields=["organization", "reference"],
-                condition=Q(reference__isnull=False, reference_app__isnull=True),
+                condition=Q(
+                    reference__isnull=False,
+                    reference_app__isnull=True,
+                    trash__isnull=True,
+                ),
                 name="one_entity_per_global_reference",
             ),
             models.UniqueConstraint(
                 fields=["organization", "reference_app", "reference"],
-                condition=Q(reference__isnull=False, reference_app__isnull=False),
+                condition=Q(
+                    reference__isnull=False,
+                    reference_app__isnull=False,
+                    trash__isnull=True,
+                ),
                 name="one_entity_per_app_reference",
             ),
         ]
@@ -821,7 +839,7 @@ class ChannelFact(models.Model):
         ]
 
 
-class Mention(Made):
+class Mention(Trashable, Made):
     """Data pointing at a thing or a kind. Exactly one source: an anchor, a shape, a mask label or a scalar."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
@@ -867,7 +885,7 @@ class Mention(Made):
     scalar_id: int | None
     created_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta(Made.Meta):
+    class Meta(Trashable.Meta, Made.Meta):
         abstract = True
 
     @staticmethod
@@ -1160,7 +1178,7 @@ class InstanceMention(Mention):
 
     verb = TextChoicesField(choices_enum=enums.InstanceVerbChoices)  # pyright: ignore[reportCallIssue]
     entity = models.ForeignKey(
-        Entity, on_delete=models.PROTECT, related_name="mentions"
+        Entity, on_delete=models.CASCADE, related_name="mentions"
     )
     entity_id: int
     event = models.ForeignKey(
@@ -1171,6 +1189,8 @@ class InstanceMention(Mention):
         related_name="measured",
         help_text="(MEASURES, always) The measurement that acquired the data",
     )
+
+    provenance = ProvenanceField()
 
     class Meta(Mention.Meta):
         indexes = [
@@ -1198,12 +1218,12 @@ class InstanceMention(Mention):
             ),
             models.UniqueConstraint(
                 fields=["annotation", "feature"],
-                condition=Q(annotation__isnull=False),
+                condition=Q(annotation__isnull=False, trash__isnull=True),
                 name="one_mark_per_annotation",
             ),
             models.UniqueConstraint(
                 fields=["segmentation", "label", "feature"],
-                condition=Q(segmentation__isnull=False),
+                condition=Q(segmentation__isnull=False, trash__isnull=True),
                 name="one_mark_per_instance_label",
             ),
         ]
@@ -1214,9 +1234,11 @@ class ClassMention(Mention):
 
     verb = TextChoicesField(choices_enum=enums.ClassVerbChoices)  # pyright: ignore[reportCallIssue]
     kind = models.ForeignKey(
-        EntityKind, on_delete=models.PROTECT, related_name="mentions"
+        EntityKind, on_delete=models.CASCADE, related_name="mentions"
     )
     kind_id: int
+
+    provenance = ProvenanceField()
 
     class Meta(Mention.Meta):
         indexes = [
@@ -1231,12 +1253,12 @@ class ClassMention(Mention):
             ),
             models.UniqueConstraint(
                 fields=["annotation", "feature"],
-                condition=Q(annotation__isnull=False),
+                condition=Q(annotation__isnull=False, trash__isnull=True),
                 name="one_class_per_annotation",
             ),
             models.UniqueConstraint(
                 fields=["segmentation", "label", "feature"],
-                condition=Q(segmentation__isnull=False),
+                condition=Q(segmentation__isnull=False, trash__isnull=True),
                 name="one_class_per_semantic_label",
             ),
         ]
@@ -1307,7 +1329,7 @@ class ProtocolMedia(models.Model):
         ]
 
 
-class Participant(models.Model):
+class Participant(Trashable):
     """An entity in a role of a procedure or an occurrence (never a measurement), with its own parameters (a reagent's volume)."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
@@ -1315,7 +1337,7 @@ class Participant(models.Model):
         Event, on_delete=models.CASCADE, related_name="participants"
     )
     entity = models.ForeignKey(
-        Entity, on_delete=models.PROTECT, related_name="participations"
+        Entity, on_delete=models.CASCADE, related_name="participations"
     )
     role = models.CharField(max_length=200)
     direction = models.CharField(
@@ -1327,11 +1349,9 @@ class Participant(models.Model):
     parameters = models.JSONField(default=dict)
     provenance = ProvenanceField()
 
-    class Meta:
+    class Meta(Trashable.Meta):
         constraints = [
-            models.UniqueConstraint(
-                fields=["event", "entity", "role"], name="one_participation_per_role"
-            )
+            UniqueLive("event", "entity", "role", name="one_participation_per_role")
         ]
         indexes = [
             models.Index(

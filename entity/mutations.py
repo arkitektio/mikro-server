@@ -16,6 +16,7 @@ from core.mutations._generic import assert_app_may_delete
 from core.scoping import get_for_org
 from entity import (
     containment,
+    deletion,
     enums,
     features,
     logic,
@@ -654,7 +655,7 @@ def delete_kind_relations(
 
 
 @strawberry.input(
-    description="Delete by id; `cascade` also takes its parts, mentions, participations and relations"
+    description="Trash by id; `cascade` takes its parts, mentions, participations and relations into the same trash"
 )
 class DeleteEntityInput:
     id: strawberry.ID
@@ -663,55 +664,21 @@ class DeleteEntityInput:
 
 def delete_entity(info: Info, input: DeleteEntityInput) -> strawberry.ID:
     entity = get_for_org(models.Entity, info, pk=input.id)
-    assert_app_may_delete(info, entity)
-    with transaction.atomic():
-        if input.cascade:
-            ids = logic.descendant_ids([entity.pk])
-            models.InstanceMention.objects.filter(entity_id__in=ids).delete()
-            models.Participant.objects.filter(entity_id__in=ids).delete()
-            models.Relation.objects.filter(source_id__in=ids).delete()
-            models.Relation.objects.filter(target_id__in=ids).delete()
-            # Leaves first: `part_of` is PROTECT.
-            for depth_ids in reversed(_levels(entity.pk)):
-                models.Entity.objects.filter(pk__in=depth_ids).delete()
-            return input.id
-        try:
-            entity.delete()
-        except ProtectedError as error:
-            names = sorted({type(o).__name__ for o in error.protected_objects})
-            raise ValueError(
-                f"'{entity.name}' still has {', '.join(names)}; delete those first or pass `cascade: true`"
-            ) from error
+    deletion.trash_entity(info, entity, cascade=input.cascade)
     return input.id
 
 
-def _levels(root: int) -> list[set[int]]:
-    levels, frontier = [{root}], {root}
-    while frontier:
-        frontier = set(
-            models.Entity.objects.filter(part_of_id__in=frontier).values_list(
-                "pk", flat=True
-            )
-        )
-        if frontier:
-            levels.append(frontier)
-    return levels
-
-
-@strawberry.input(description="Delete a kind nothing is of and nothing mentions")
+@strawberry.input(
+    description="Trash a kind; `cascade` takes its things (with their parts) and the class mentions of it into the same trash"
+)
 class DeleteEntityKindInput:
     id: strawberry.ID
+    cascade: bool = False
 
 
 def delete_entity_kind(info: Info, input: DeleteEntityKindInput) -> strawberry.ID:
     kind = get_for_org(models.EntityKind, info, pk=input.id)
-    assert_app_may_delete(info, kind)
-    try:
-        kind.delete()
-    except ProtectedError as error:
-        raise ValueError(
-            f"Entities, mentions, atlases (as species) or other kinds (binding or bearing it) still name the kind {kind.key}"
-        ) from error
+    deletion.trash_kind(info, kind, cascade=input.cascade)
     return input.id
 
 

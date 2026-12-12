@@ -10,6 +10,7 @@ from kante.types import Info
 from koherent.models import Archive as ArchiveModel
 from koherent.models import ProvenanceEntryModel as ProvenanceEntryModel
 from koherent.models import Task as TaskModel
+from koherent.models import Trash as TrashModel
 from koherent.strawberry.types import kind_of
 from strawberry.scalars import JSON
 
@@ -306,6 +307,39 @@ class Archive:
     unarchived_client: Client | None = strawberry_django.field(
         description="The app it was unarchived with."
     )
+
+
+@strawberry_django.type(
+    TrashModel, description="Rows trashed together: restorable as one until purged."
+)
+class Trash:
+    """One trashing: its root and everything that went with it."""
+
+    id: strawberry.ID
+    user: User | None = strawberry_django.field(description="Who trashed it.")
+    client: Client | None = strawberry_django.field(
+        description="The app it was trashed with."
+    )
+    task: "Task | None" = strawberry_django.field(
+        description="The task it was trashed under, if any."
+    )
+    root_id: strawberry.ID = strawberry_django.field(
+        description="The id of the row that was trashed."
+    )
+    contents: JSON = strawberry_django.field(
+        description="How many rows of each model went with it: {'entity.Entity': 3}."
+    )
+    created_at: datetime.datetime = strawberry_django.field(
+        description="When it was trashed."
+    )
+
+    @strawberry_django.field(
+        description="The model of the row that was trashed, as `app.Model`.",
+        only=["root_type"],
+    )
+    def root_model(self) -> str:
+        """``app.Model`` of the trashed row."""
+        return self.root_type.model_class()._meta.label  # pyright: ignore[reportAttributeAccessIssue,reportOptionalMemberAccess]
 
 
 @strawberry.type(

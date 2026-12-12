@@ -43,6 +43,7 @@ from core.render.layer.inputs import color_by_union_types
 from core.scoping import for_org, get_for_org
 from core.types._shared import build_prescoped_queryset
 from core.types.attribute_plans import sample_step_types
+from core.types.auth import Trash
 from core.types.coords import transformation_types
 from core.types.layers import layer_types
 from core.types.lenses import lens_types
@@ -57,6 +58,7 @@ from entity import roots as entity_roots
 from entity import storage_mutations as entity_storage
 from entity import subjects as entity_subjects
 from entity import tags as entity_tags
+from entity import trash_api as entity_trash
 from entity import types as entity_types
 from grid import filters as grid_filters
 from grid import mutations as grid_mutations
@@ -589,6 +591,18 @@ class Query:
     preflight_delete_annotation = field(
         resolver=queries.preflight_delete_annotation,
         description="What deleting this annotation (the shapes refined, converted, split or merged from it count) would cost, without deleting it: everything made from it (a plain delete is refused over it; `cascade: true` takes it along), what stops the delete, and what else goes with it",
+    )
+    preflight_delete_entity = field(
+        resolver=entity_trash.preflight_delete_entity,
+        description="What deleting this thing would take into the trash, without deleting it: its parts (transitively, nearest first), the mentions, participations, relations and placements of any of them, and what stops it. A plain delete is refused while it would take a part, mention, participation or relation along",
+    )
+    preflight_delete_entity_kind = field(
+        resolver=entity_trash.preflight_delete_entity_kind,
+        description="What deleting this kind would take into the trash, without deleting it: its things with their parts, the class mentions of it, its behaviours and identifiers, and what stops it (a kind that names it, an atlas of it). A plain delete is refused while anything is of it or labelled as it",
+    )
+    trashes: list[Trash] = field(
+        resolver=entity_trash.trashes,
+        description="What the organization trashed (things and kinds, with what went along), newest first",
     )
     preflight_delete_derived = field(
         resolver=queries.preflight_delete_derived,
@@ -1458,7 +1472,7 @@ class Mutation:
     delete_entity_kind = mutation(
         scope=DELETE_OWN,
         resolver=entity_mutations.delete_entity_kind,
-        description="Delete a kind nothing is of and nothing mentions",
+        description="Trash a kind; refused while anything is of it or labelled as it unless `cascade`, which takes those along (see `preflightDeleteEntityKind`). Restorable until purged",
     )
     create_entity = mutation(
         resolver=entity_mutations.create_entity,
@@ -1475,7 +1489,7 @@ class Mutation:
     delete_entity = mutation(
         scope=DELETE_OWN,
         resolver=entity_mutations.delete_entity,
-        description="Delete an entity; refused while it has parts, mentions, participations or relations unless `cascade`",
+        description="Trash a thing; refused while it has parts, mentions, participations or relations unless `cascade`, which takes them along (see `preflightDeleteEntity`). Restorable until purged",
     )
     create_storage_type = mutation(
         resolver=entity_storage.create_storage_type,
@@ -1616,6 +1630,16 @@ class Mutation:
     unblind_project = mutation(
         resolver=entity_design.unblind_project,
         description="Lift the blinding for some users, or for everyone; each lifting is recorded. Its owner only",
+    )
+    restore_trash = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_trash.restore_trash,
+        description="Bring back everything one trashing took; refused while a live row took one of its keys, or what it points at is in another trash",
+    )
+    purge_trash = mutation(
+        roles=[ADMIN],
+        resolver=entity_trash.purge_trash,
+        description="Admins: delete a trashing for good, before the trash empties itself",
     )
     archive_project = mutation(
         roles=[EDITOR, CURATOR],

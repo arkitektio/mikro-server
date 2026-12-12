@@ -160,8 +160,8 @@ async def test_each_cell_synapses_onto_cells_of_its_own_at_its_features(
     assert "Kinds or relations still use" in await refused(
         ctx, DELETE_TYPE, {"input": {"id": synapses["id"]}}
     )
-    # A cell still related is not deleted unless asked to take its relations too.
-    assert "Relation" in await refused(
+    # A cell still related is not trashed unless asked to take its relations too.
+    assert "relations" in await refused(
         ctx, DELETE_ENTITY, {"id": c40, "cascade": False}
     )
     await run(ctx, DELETE_ENTITY, {"id": c40, "cascade": True})

@@ -1567,7 +1567,8 @@ def delete_event(info: Info, event: str) -> None:
     found = get_for_org(models.Event, info, pk=event)
     _check_sighted(info, found)
     with channel_facts.batched(), transaction.atomic():
-        models.InstanceMention.objects.filter(event=found).delete()
+        # Trashed ones too: they point at it.
+        models.InstanceMention.all_objects.filter(event=found).delete()
         found.delete()
 
 

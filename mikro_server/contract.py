@@ -707,6 +707,11 @@ contract = Contract(
         "ensureadmin": Job(
             ("ensureadmin",), "Create the operator account the config names"
         ),
+        "purge_trash": Job(
+            ("purge_trash",),
+            "Delete what has been in the trash longer than KOHERENT_TRASH_DAYS",
+            schedule="daily 03:30",
+        ),
         "purge_orphaned_stores": Job(
             ("purge_orphaned_stores",),
             "Delete the stored objects of data that was deleted, after the grace period",

@@ -135,6 +135,10 @@ def delete_type(type_: models.RelationType) -> None:
         raise ValueError(
             f"Kinds or relations still use `{type_.label}`; take those away first"
         )
+    if models.Relation.all_objects.filter(type=type_).exists():
+        raise ValueError(
+            f"Relations of `{type_.label}` are in the trash: purge or restore them first"
+        )
     type_.delete()
 
 

@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 
 @strawberry.enum(
-    description="What a lineage node is: one of the containers, a file, or a shape. A shape is reached only by walking from one -- rooted at it, or from a shape made from it -- never fanned out to from its collection"
+    description="What a lineage node is: one of the containers, a file, or a shape (a thing or a kind only in a delete's preflight). A shape is reached only by walking from one -- rooted at it, or from a shape made from it -- never fanned out to from its collection"
 )
 class LineageNodeKind(str, Enum):
     """The container keys of ``core.logic.graph.CONTAINERS``, plus ``file`` and ``annotation``. The values are those keys."""
@@ -32,6 +32,9 @@ class LineageNodeKind(str, Enum):
     FIXTURE = "fixture"
     FILE = "file"
     ANNOTATION = "annotation"
+    #: Only in a delete's preflight: no lineage walk reaches one.
+    ENTITY = "entity"
+    ENTITY_KIND = "entitykind"
 
 
 @strawberry.enum(
