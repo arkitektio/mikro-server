@@ -84,3 +84,5 @@ async def test_a_measurement_takes_its_datas_setup_and_refuses_another(
         ctx, 'query { events(filters: {setupCategory: "VIBRATOME"}) { name } }', {}
     )
     assert found["events"] == [{"name": "Cut"}]
+    on = "query S($s: [ID!]!) { events(filters: {setups: $s}) { name } }"
+    assert (await run(ctx, on, {"s": [vibratome["id"]]}))["events"] == [{"name": "Cut"}]

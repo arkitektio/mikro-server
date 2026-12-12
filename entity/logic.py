@@ -770,6 +770,26 @@ def set_attributes(entity: models.Entity, given: dict) -> None:
     entity.attributes = {k: v for k, v in merged.items() if given.get(k, v) is not None}
 
 
+def _check_counted_unit(kind: models.EntityKind, new: dict[str, dict]) -> None:
+    """A counted kind's uses and stock checks are stored in its unit: it stays once one is."""
+    column = (
+        models.KindBehaviour.objects.filter(kind=kind, type=QUANTIFIED)
+        .values_list("attribute", flat=True)
+        .first()
+    )
+    old = next((a for a in kind.attributes if a["key"] == column), None)
+    if column is None or old is None or column not in new:
+        return
+    if same_unit(new[column].get("unit"), old.get("unit")):
+        return
+    used = models.Participant.objects.filter(entity__kind=kind, amount__isnull=False)
+    checked = models.StockCheck.objects.filter(entity__kind=kind)
+    if used.exists() or checked.exists():
+        raise ValueError(
+            f"Uses and stock checks of {kind.key} are stored in {old.get('unit')}: `{column}` keeps it"
+        )
+
+
 def set_kind_attributes(
     kind: models.EntityKind,
     declared: list[dict],
@@ -786,6 +806,7 @@ def set_kind_attributes(
             f"The kind {kind.key} already declares other attributes; change them with `updateEntityKind`"
         )
     new = {spec["key"]: spec for spec in declared}
+    _check_counted_unit(kind, new)
     for old in [*kind.attributes, *kind.archived_attributes]:
         key = old["key"]
         held = models.Entity.objects.filter(kind=kind, attributes__has_key=key)

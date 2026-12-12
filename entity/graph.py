@@ -99,6 +99,12 @@ class EntityGraphNode:
     end: datetime.datetime | None = strawberry.field(
         description="(EVENT) When it ended"
     )
+    setup: strawberry.ID | None = strawberry.field(
+        description="(EVENT) The setup it happened on"
+    )
+    setup_name: str | None = strawberry.field(
+        description="(EVENT) Its setup's name: the vibratome, the confocal"
+    )
 
 
 @kante.type(description="One link in an entity graph")
@@ -457,9 +463,27 @@ def _answer(state: _Walk, roots: list[tuple[str, int]]) -> EntityGraph:
             entity_kind=kinds[kind],  # pyright: ignore[reportArgumentType]
             coded=code is not None,
         )
-    for pk, name, protocol, category, start, end in models.Event.objects.filter(
+    for (
+        pk,
+        name,
+        protocol,
+        category,
+        start,
+        end,
+        setup,
+        setup_name,
+    ) in models.Event.objects.filter(
         pk__in=by_kind.get(EVENT, []), organization=org
-    ).values_list("pk", "name", "protocol__name", "category", "start", "end"):
+    ).values_list(
+        "pk",
+        "name",
+        "protocol__name",
+        "category",
+        "start",
+        "end",
+        "setup_id",
+        "setup__name",
+    ):
         named[(EVENT, pk)] = _node(
             state.nodes[(EVENT, pk)],
             EntityGraphNodeKind.EVENT,
@@ -467,6 +491,8 @@ def _answer(state: _Walk, roots: list[tuple[str, int]]) -> EntityGraph:
             category=enums.EventCategory(category),
             start=start,
             end=end,
+            setup=None if setup is None else strawberry.ID(str(setup)),
+            setup_name=setup_name,
         )
     data = {
         key: LineageNode(kind=key[0], pk=key[1], depth=node.depth)
@@ -527,6 +553,8 @@ def _node(
         category=None,
         start=None,
         end=None,
+        setup=None,
+        setup_name=None,
     )
     values.update(detail)
     return EntityGraphNode(

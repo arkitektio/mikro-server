@@ -11,6 +11,7 @@ KIND = "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $in
 ENTITY = "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id } }"
 EVENT = "mutation V($input: RecordEventInput!) { recordEvent(input: $input) { id } }"
 CHECK = "mutation C($input: RecordStockCheckInput!) { recordStockCheck(input: $input) { amount } }"
+RENAME_UNIT = "mutation U($input: UpdateEntityKindInput!) { updateEntityKind(input: $input) { id } }"
 STOCK = "query S($id: ID!) { entity(id: $id) { stock { unit amount leftover uses uncountedUses sinceCheck probablyEmpty } } }"
 
 
@@ -50,7 +51,7 @@ async def test_uses_draw_from_a_lot_until_a_stock_check_says_otherwise(
     ctx = authenticated_context
     counted = {"each": {"type": "QUANTIFIED", "unit": "ml"}}
     given = {"key": "AntiGFP", "category": "REAGENT", "behaviours": [counted]}
-    await run(ctx, KIND, {"input": given})
+    kind = (await run(ctx, KIND, {"input": given}))["ensureEntityKind"]["id"]
     lot = {"kindKey": "AntiGFP", "name": "Lot 1", "attributes": {"amount": 1.0}}
     lot_id = (await run(ctx, ENTITY, {"input": lot}))["createEntity"]["id"]
     slice_ = {"kindKey": "Slice", "kindCategory": "SPECIMEN", "name": "S1"}
@@ -82,3 +83,8 @@ async def test_uses_draw_from_a_lot_until_a_stock_check_says_otherwise(
     assert "is not an amount of it" in await refused(ctx, CHECK, {"input": wrong})
     uncounted = {"entity": slice_id, "amount": {"value": 1, "unit": "ml"}}
     assert "is not counted" in await refused(ctx, CHECK, {"input": uncounted})
+    rescaled = {
+        "id": kind,
+        "attributes": [{"key": "amount", "type": "FLOAT", "unit": "ul"}],
+    }
+    assert "keeps it" in await refused(ctx, RENAME_UNIT, {"input": rescaled})
