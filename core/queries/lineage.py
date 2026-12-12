@@ -18,7 +18,7 @@ from kante.types import Info
 from strawberry_django.pagination import OffsetPaginationInput
 
 from core import enums, models
-from core.filters import ArrayDatasetFilter
+from core.filters import ArrayDatasetFilter, axes_filtered
 from core.logic import lineage as lineage_logic
 from core.logic import measured as measured_logic
 from core.logic.organization import organization_row
@@ -298,6 +298,12 @@ def root_nodes(
         if pagination and isinstance(pagination.limit, int) and pagination.limit > 0
         else 20
     )
+    if filters and filters.axes:
+        shaped, matched = axes_filtered(models.ArrayDataset.objects.all(), filters.axes)
+        shaped = shaped.filter(matched)
+        datasets = (
+            shaped if datasets is None else shaped.filter(pk__in=datasets.values("pk"))
+        )
     result = lineage_logic.roots(
         organization=organization_row(info.context.request.organization),
         kinds=[LineageNodeKind(kind).value for kind in kinds] if kinds else None,

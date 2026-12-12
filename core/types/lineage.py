@@ -10,6 +10,7 @@ from asgiref.sync import sync_to_async
 from kante.types import Info
 
 from core import enums
+from core.inputs.axes import AxisConstraintInput
 
 if TYPE_CHECKING:
     from core.types.array_dataset import ArrayDataset, ArrayLens
@@ -115,6 +116,10 @@ class RootFilter:
     spec: list[enums.ArrayDatasetSpec] | None = strawberry.field(
         default=None,
         description="Only data satisfying every one of these specs, as `ArrayDatasetFilter.spec` reads them, e.g. [VOLUME, TIMESERIES]. A file is judged by the series converted out of it, and matches only when one series meets both this and the acquisition window; kinds that are not array data drop out",
+    )
+    axes: list[AxisConstraintInput] | None = strawberry.field(
+        default=None,
+        description="Only array data whose axes match every one of these, as `ArrayDatasetFilter.axes` reads them: [{type: SPACE, size: {gte: 512}, count: {gte: 2}}]. A file is judged by the series converted out of it, as for `spec`; kinds that are not array data drop out",
     )
 
 

@@ -1,9 +1,11 @@
 import datetime
+import hashlib
 
 import strawberry
 
 from core import enums, models
 from core.creation import app_identifier_of
+from core.inputs.axes import AxisConstraintInput, IntRangeInput
 from core.inputs.coords import (
     AnnotationRelationInput,
     BoundingBoxInput,
@@ -35,10 +37,13 @@ from django.db.models import (
     Exists,
     ExpressionWrapper,
     F,
+    Func,
+    IntegerField,
     Model,
     OuterRef,
     Q,
     QuerySet,
+    Subquery,
 )
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce
@@ -815,6 +820,18 @@ class ArrayDatasetFilter(
             return queryset, Q()
         queryset, alias = _annotate_axis_type_count(queryset, prefix, types)
         return queryset, Q(**{alias: len(types)})
+
+    @kante.filter_field(
+        description="Filter to datasets whose axes match every one of these: [{type: SPACE, size: {gte: 512}, count: {gte: 2}}] for at least two spatial axes of 512 or more pixels, [{type: TIME, count: {exact: 0}}] for none in time. Read off the intrinsic system and the full-resolution shape"
+    )
+    def axes(
+        self,
+        info: Info,
+        queryset: QuerySet,
+        value: list[AxisConstraintInput],
+        prefix: str,
+    ) -> tuple[QuerySet, Q]:
+        return axes_filtered(queryset, value, prefix)
 
     @kante.filter_field(
         description="Filter by whether the dataset carries a resolution pyramid: true for the multiscale ones, false for those with a single level"
@@ -2590,6 +2607,77 @@ def _descendant_dataset_ids(root: int, depth: int) -> set[int]:
         found |= children
         frontier = children
     return found
+
+
+def _in_range(field: str, value: IntRangeInput) -> Q:
+    bounds = ("exact", "gt", "gte", "lt", "lte")
+    return Q(
+        **{
+            f"{field}__{bound}": getattr(value, bound)
+            for bound in bounds
+            if getattr(value, bound) is not None
+        }
+    )
+
+
+class _LengthAlong(Func):
+    """``shape ->> order``: how many positions a level's array has along one axis."""
+
+    template = "((%(expressions)s)::int)"
+    arg_joiner = " ->> "
+
+    def __init__(self, shape: F, order: OuterRef) -> None:
+        super().__init__(shape, order, output_field=IntegerField())
+
+
+def axes_filtered(
+    queryset: QuerySet, entries: Sequence[AxisConstraintInput], prefix: str = ""
+) -> tuple[QuerySet, Q]:
+    """Array datasets whose intrinsic axes match every entry; one annotation an entry, named for it."""
+    matched = Q()
+    for entry in entries:
+        axes = models.Axis.objects.filter(
+            coordinate_system_id=OuterRef(f"{prefix}coordinate_system_id")
+        )
+        if entry.type is not None:
+            axes = axes.filter(type=enums.AxisType(entry.type).value)
+        if entry.name:
+            axes = axes.filter(name__iexact=entry.name)
+        if entry.size is not None:
+            length = models.DataArray.objects.filter(
+                dataset_id=OuterRef(OuterRef(f"{prefix}pk")), level=0
+            ).annotate(_length=_LengthAlong(F("shape"), OuterRef("order")))
+            axes = axes.annotate(
+                _size=Subquery(
+                    length.values("_length")[:1], output_field=IntegerField()
+                )
+            ).filter(_in_range("_size", entry.size))
+        key = hashlib.sha1(repr(_entry_key(entry)).encode()).hexdigest()[:12]
+        alias = f"_{prefix.replace('__', '_')}axes_{key}"
+        if entry.count is None:
+            queryset = _annotate_once(queryset, alias, Exists(axes))
+            matched &= Q(**{alias: True})
+        else:
+            counted = (
+                axes.order_by()
+                .values("coordinate_system_id")
+                .annotate(_count=Count("pk"))
+                .values("_count")
+            )
+            how_many = Coalesce(Subquery(counted, output_field=IntegerField()), 0)
+            queryset = _annotate_once(queryset, alias, how_many)
+            matched &= _in_range(alias, entry.count)
+    return queryset, matched
+
+
+def _entry_key(entry: AxisConstraintInput) -> tuple:
+    def bounds(value: IntRangeInput | None) -> tuple | None:
+        if value is None:
+            return None
+        return (value.exact, value.gt, value.gte, value.lt, value.lte)
+
+    kind = enums.AxisType(entry.type).value if entry.type is not None else None
+    return (kind, entry.name, bounds(entry.size), bounds(entry.count))
 
 
 def _annotate_axis_type_count(

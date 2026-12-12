@@ -1028,3 +1028,43 @@ async def test_annotation_filters(db: None, authenticated_context: HttpContext) 
 
     data = await execute(ctx, query, {"search": "poly"})
     assert {r["name"] for r in data["annotations"]} == {"RightPoly"}
+
+
+_ROOTS_QUERY = """
+    query Roots($filters: RootFilter) {
+        roots(filters: $filters, pagination: {limit: 50}) { name }
+    }
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_axes_say_which_axes_and_how_big(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """`axes` asks for axes by type or name, sized in a range, and how many: datasets and roots alike."""
+    ctx = authenticated_context
+    zyx = [
+        seed.axis("z", enums.AxisType.SPACE),
+        seed.axis("y", enums.AxisType.SPACE),
+        seed.axis("x", enums.AxisType.SPACE),
+    ]
+    await seed.create_array_dataset(
+        ctx, "Stack", shapes=[[5, 3, 40, 600, 700]], axes=_TCZYX
+    )
+    await seed.create_array_dataset(ctx, "Plane", shapes=[[1, 512, 256]], axes=zyx)
+    await seed.create_array_dataset(ctx, "Small", shapes=[[1, 64, 64]], axes=zyx)
+
+    async def names(axes: list[dict]) -> set[str]:
+        data = await execute(ctx, _SPEC_QUERY, {"axes": axes})
+        return {d["name"] for d in data["arrayDatasets"]}
+
+    big = {"type": "SPACE", "size": {"gte": 512}}
+    assert await names([big]) == {"Stack", "Plane"}
+    assert await names([{**big, "count": {"gte": 2}}]) == {"Stack"}
+    assert await names([{"type": "TIME", "count": {"exact": 0}}]) == {"Plane", "Small"}
+    assert await names([{"name": "C", "size": {"exact": 3}}]) == {"Stack"}
+    assert await names([big, {"type": "TIME", "count": {"exact": 0}}]) == {"Plane"}
+
+    roots = await execute(ctx, _ROOTS_QUERY, {"axes": [{**big, "count": {"gte": 2}}]})
+    assert {r["name"] for r in roots["roots"]} == {"Stack"}
