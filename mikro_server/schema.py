@@ -603,9 +603,13 @@ class Query:
         description="What some data is about, through what it was made from: the MEASURES mentions of `start` and of every container `up` hops up its lineage, nearest first, each with `depth` and the container it was said of (`via`). A mask, a table or a crop says nothing of its own and answers with its image's; a shape answers with what the image under its collection measures. Computed on every read; nothing is stored",
     )
 
+    entity_graph_unfold = field(
+        resolver=entity_graph.entity_graph_unfold,
+        description="Walk on from nodes of an entity graph a client shows (`keys`), with their own filters: the nodes in `exclude` (what it already draws) are not sent again nor take a place in `fanout`, but edges to them are",
+    )
     entity_graph = field(
         resolver=entity_graph.entity_graph,
-        description="The entities, events and data around an entity, an event or a project's members, `depth` hops: what each is part of and its parts, its relations, the events it took part in, the data mentioning it. Data ends the walk: its key is `lineage`'s, which walks on. Blinding holds: coded names, hidden events and withheld roles left out",
+        description="The entities, events and data around an entity, an event or a project's members, `depth` hops: what each is part of and its parts, its relations, the events it took part in, what it was made from and into, the data mentioning it. `lineage` walks only down (its lifetime on) or up; `partners` and `events` narrow whom and through which events; CONTINUES (in `include`) chains each entity's events in time. Data ends the walk: its key is `lineage`'s, which walks on. Blinding holds: coded names, hidden events and withheld roles left out",
     )
 
     lineage_step_options = field(

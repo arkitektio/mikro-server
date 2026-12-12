@@ -115,7 +115,7 @@ origin?
 
 ## Not built (yet)
 
-- `entityGraph` `CONTINUES` edges, `collapseEvents`, and plans as PLANNED nodes.
+- Plans as PLANNED nodes in `entityGraph`. (`CONTINUES`, lineage direction, partner and event filters, and `entityGraphUnfold` came after; collapsing events is `include` without PARTICIPATES.)
 - `Setup.events` and `Setup.planned`: a core type cannot return entity types (strawberry_django
   resolves lazy types eagerly). Use `events` / `plannedEvents(filters: {setups})`.
 - QUANTIFIED `low_at` with `Stock.low`, `Event.stockWarnings`, `EntityFilter.stock`, and a role's

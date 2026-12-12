@@ -48,14 +48,14 @@ def visible(info: Info, entity: int, values: dict) -> dict:
     return {k: v for k, v in values.items() if k not in hidden} if hidden else values
 
 
-def withheld_q(view: View) -> Q:
-    """The participations a USED blinding withholds, as a filter to exclude."""
+def withheld_q(view: View, prefix: str = "") -> Q:
+    """The participations a USED blinding withholds, as a filter to exclude; ``prefix`` reaches them from another model."""
     by_roles: dict[frozenset[str], list[int]] = {}
     for event, roles in view.withheld.items():
         by_roles.setdefault(roles, []).append(event)
     q = Q(pk__in=[])
     for roles, events in by_roles.items():
-        q |= Q(event_id__in=events, role__in=roles)
+        q |= Q(**{f"{prefix}event_id__in": events, f"{prefix}role__in": roles})
     return q
 
 

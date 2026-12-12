@@ -124,3 +124,142 @@ async def test_a_mouse_its_slices_its_littermate_and_its_birth(
         await run(ctx, GRAPH, {"start": {"kind": "EVENT", "id": event}, "depth": 1})
     )["entityGraph"]
     assert {n["name"] for n in born["nodes"]} == {"Birth", "Dam 1", "M7"}
+
+
+UNFOLD = """
+query U($keys: [ID!]!, $exclude: [ID!], $fanout: Int, $include: [EntityGraphEdgeKind!],
+        $lineage: EntityGraphLineage, $partners: EntityGraphPartnerFilter) {
+  entityGraphUnfold(keys: $keys, exclude: $exclude, fanout: $fanout, include: $include,
+                    lineage: $lineage, partners: $partners) {
+    nodes { key name hasMore more { kind count } }
+    edges { kind source target entity }
+  }
+}
+"""
+
+
+async def test_a_brains_life_its_partners_and_its_slices_a_batch_at_a_time(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    brain, _ = await entity(ctx, "Brain", "B1")
+    given = {"kindKey": "Antibody", "kindCategory": "REAGENT", "name": "anti-GFP"}
+    query = (
+        "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id } }"
+    )
+    antibody = (await run(ctx, query, {"input": given}))["createEntity"]["id"]
+    protocol = "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id } }"
+    sectioning = {
+        "name": "Sectioning",
+        "roles": [
+            {"key": "brain", "direction": "THROUGH"},
+            {
+                "key": "slice",
+                "direction": "OUT",
+                "categories": ["SPECIMEN"],
+                "madeFrom": ["brain"],
+            },
+        ],
+    }
+    staining = {
+        "name": "Staining",
+        "roles": [
+            {"key": "section", "direction": "THROUGH", "madeFrom": ["primary"]},
+            {"key": "primary", "direction": "IN"},
+        ],
+    }
+    cut = (await run(ctx, protocol, {"input": sectioning}))["createProtocol"]["id"]
+    stain = (await run(ctx, protocol, {"input": staining}))["createProtocol"]["id"]
+    record = "mutation V($input: RecordEventInput!) { recordEvent(input: $input) { id participants { role entity { id } } } }"
+    slices = [{"role": "slice", "kindKey": "Slice", "name": f"S{n}"} for n in range(3)]
+    sectioned = (
+        await run(
+            ctx,
+            record,
+            {
+                "input": {
+                    "protocol": cut,
+                    "start": "2027-01-01T00:00:00Z",
+                    "participants": [{"role": "brain", "entity": brain}, *slices],
+                }
+            },
+        )
+    )["recordEvent"]
+    made = [
+        p["entity"]["id"] for p in sectioned["participants"] if p["role"] == "slice"
+    ]
+    stained = (
+        await run(
+            ctx,
+            record,
+            {
+                "input": {
+                    "protocol": stain,
+                    "start": "2027-01-02T00:00:00Z",
+                    "participants": [
+                        {"role": "section", "entity": made[0]},
+                        {"role": "primary", "entity": antibody},
+                    ],
+                }
+            },
+        )
+    )["recordEvent"]["id"]
+    later = {
+        "category": "OCCURRENCE",
+        "name": "Weighed",
+        "start": "2027-01-03T00:00:00Z",
+        "participants": [{"role": "brain", "entity": brain}],
+    }
+    weighed = (await run(ctx, record, {"input": later}))["recordEvent"]["id"]
+
+    # Its life: CONTINUES, asked for, chains the brain's events in time.
+    life = await run(
+        ctx, UNFOLD, {"keys": [f"entity:{brain}"], "include": ["CONTINUES"]}
+    )
+    assert life["entityGraphUnfold"]["edges"] == [
+        {
+            "kind": "CONTINUES",
+            "source": f"event:{sectioned['id']}",
+            "target": f"event:{weighed}",
+            "entity": f"entity:{brain}",
+        }
+    ]
+
+    # Partners by role: the staining's section, not the reagent put in.
+    stained_graph = await run(
+        ctx,
+        UNFOLD,
+        {"keys": [f"event:{stained}"], "partners": {"directions": ["THROUGH", "OUT"]}},
+    )
+    keys = {n["key"] for n in stained_graph["entityGraphUnfold"]["nodes"]}
+    assert f"entity:{made[0]}" in keys and f"entity:{antibody}" not in keys
+
+    # Up from a slice: its brain and its antibody; only specimens, its brain.
+    up = {"keys": [f"entity:{made[0]}"], "include": ["MADE_FROM"], "lineage": "UP"}
+    sources = {
+        n["name"] for n in (await run(ctx, UNFOLD, up))["entityGraphUnfold"]["nodes"]
+    }
+    assert sources == {"S0", "B1", "anti-GFP"}
+    specimens = {**up, "partners": {"categories": ["SPECIMEN"]}}
+    sources = {
+        n["name"]
+        for n in (await run(ctx, UNFOLD, specimens))["entityGraphUnfold"]["nodes"]
+    }
+    assert sources == {"S0", "B1"}
+
+    # Down from the brain, two slices a time: then the third, past those drawn.
+    down = {
+        "keys": [f"entity:{brain}"],
+        "include": ["MADE_FROM"],
+        "lineage": "DOWN",
+        "fanout": 2,
+    }
+    first = (await run(ctx, UNFOLD, down))["entityGraphUnfold"]
+    root = next(n for n in first["nodes"] if n["key"] == f"entity:{brain}")
+    assert root["hasMore"] and root["more"] == [{"kind": "MADE_FROM", "count": 1}]
+    drawn = [n["key"] for n in first["nodes"] if n["key"] != f"entity:{brain}"]
+    assert len(drawn) == 2
+    second = (await run(ctx, UNFOLD, {**down, "exclude": drawn}))["entityGraphUnfold"]
+    new = {n["key"] for n in second["nodes"]} - {f"entity:{brain}"}
+    assert len(new) == 1 and not new & set(drawn)
+    assert len(second["edges"]) == 3, "edges to the slices already drawn come too"
