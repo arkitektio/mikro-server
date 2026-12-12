@@ -672,7 +672,6 @@ def create_entity(
     part_of: str | None = None,
     frame: str | None = None,
     reference: str | None = None,
-    description: str | None = None,
     attributes: dict | None = None,
 ) -> models.Entity:
     """A new entity, or the one already holding ``reference`` (whose kind must agree; given attributes fill, never overwrite)."""
@@ -689,7 +688,6 @@ def create_entity(
         organization=ctx.organization,
         kind=kind,
         name=name,
-        description=description,
         part_of=parent,
         frame=space,
         attributes=values,

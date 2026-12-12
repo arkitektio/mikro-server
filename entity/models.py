@@ -690,7 +690,6 @@ class Entity(Trashable, Described, Made):
     )
     kind_id: int
     name = models.CharField(max_length=1000)
-    description = models.TextField(null=True, blank=True)
     part_of = models.ForeignKey(
         "self",
         on_delete=models.CASCADE,

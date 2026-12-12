@@ -636,12 +636,6 @@ class Entity(OrgScoped):
         code = blinding.view_of(info).codes.get(entity.pk)
         return code if code is not None else entity.name
 
-    @kante.django_field(only=["description"], description="Withheld while blind")
-    def description(self, info: Info) -> str | None:
-        entity = cast(models.Entity, self)
-        coded = entity.pk in blinding.view_of(info).codes
-        return None if coded else entity.description
-
     @kante.django_field(only=["reference"], description="Withheld while blind")
     def reference(self, info: Info) -> str | None:
         entity = cast(models.Entity, self)

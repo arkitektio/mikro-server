@@ -415,7 +415,6 @@ class CreateEntityInput:
         default=None,
         description="Get-or-create identity: a URI (`mgi:animal/4411`) is global per organization, a plain key your app's",
     )
-    description: str | None = None
     attributes: strawberry.scalars.JSON | None = strawberry.field(
         default=None,
         description="Its values of what its kind declares: `{genotype: 'KO'}`",
@@ -436,19 +435,17 @@ def create_entity(info: Info, input: CreateEntityInput) -> types.Entity:
             part_of=input.part_of,
             frame=input.frame,
             reference=input.reference,
-            description=input.description,
             attributes=cast(dict, input.attributes or {}),
         )
     return cast(types.Entity, entity)
 
 
 @strawberry.input(
-    description="Rename or redescribe an entity, set its frame or attributes (its expiry, what it bears of its own: the columns its kind marks). What it is part of is said once, with `setPartOf`"
+    description="Rename an entity, set its frame or attributes (its expiry, what it bears of its own: the columns its kind marks). What it is part of is said once, with `setPartOf`"
 )
 class UpdateEntityInput:
     id: strawberry.ID
     name: str | None = None
-    description: str | None = None
     frame: strawberry.ID | None = None
     attributes: strawberry.scalars.JSON | None = strawberry.field(
         default=None,
@@ -471,8 +468,6 @@ def update_entity(info: Info, input: UpdateEntityInput) -> types.Entity:
         logic.set_attributes(entity, given)
     if input.name is not None:
         entity.name = input.name
-    if input.description is not None:
-        entity.description = input.description
     if input.frame is not None:
         entity.frame = get_for_org(core_models.CoordinateSystem, info, pk=input.frame)
     entity.save()

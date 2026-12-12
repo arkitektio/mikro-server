@@ -54,6 +54,7 @@ from entity import design_mutations as entity_design
 from entity import feature_options as entity_feature_options
 from entity import filters as entity_filters
 from entity import marking as entity_marking
+from entity import models as entity_models
 from entity import mutations as entity_mutations
 from entity import roots as entity_roots
 from entity import storage_mutations as entity_storage
@@ -176,11 +177,21 @@ def _moderates(info: Info) -> bool:
     return ADMIN in roles or CURATOR in roles
 
 
+def _commented(model: type[Model], id: object, info: Info) -> Model:
+    """What a comment is on; an entity's are withheld from a user blind to it, as its name is."""
+    from entity import blinding
+
+    found = get_for_org(model, info, id=id)
+    if (
+        isinstance(found, entity_models.Entity)
+        and found.pk in blinding.view_of(info).codes
+    ):
+        raise PermissionError("Comments on a blinded entity are withheld")
+    return found
+
+
 #: Comments on what declares them (`comments = Comments()`); curators and admins moderate.
-comment_api = comment_types.resolvers(
-    fetch=lambda model, id, info: get_for_org(model, info, id=id),
-    moderates=_moderates,
-)
+comment_api = comment_types.resolvers(fetch=_commented, moderates=_moderates)
 #: Whoever may comment: every member role.
 COMMENTERS = [ANNOTATOR, EDITOR, CURATOR]
 
