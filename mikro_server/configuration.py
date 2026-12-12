@@ -114,6 +114,10 @@ class Settings(ServiceSettings):
     datalayer: MikroDatalayerSettings = Field(
         description="S3 storage connection and buckets."
     )
+    owners_can_archive: bool = Field(
+        default=True,
+        description="Whether a project's owner may archive and unarchive it. Curators and admins always may.",
+    )
     embeddings: EmbeddingsSettings = Field(
         default_factory=EmbeddingsSettings,
         description="Semantic search: whether it is on, and its threshold.",

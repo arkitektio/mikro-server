@@ -365,7 +365,7 @@ async def test_a_feature_links_hold_cannot_be_dropped_or_narrowed_past_them(
 
 
 RECORD = """
-mutation R($input: RecordMeasurementInput!) { recordMeasurement(input: $input) { id measured { feature } } }
+mutation R($input: RecordEventInput!) { recordEvent(input: $input) { id measured { feature } } }
 """
 
 
@@ -386,6 +386,7 @@ async def test_a_new_measurement_says_which_feature_its_data_is_about(
         RECORD,
         {
             "input": {
+                "category": "MEASUREMENT",
                 "start": "2026-12-09T09:00:00Z",
                 "measured": [
                     {
@@ -397,7 +398,7 @@ async def test_a_new_measurement_says_which_feature_its_data_is_about(
             }
         },
     )
-    assert recorded["recordMeasurement"]["measured"] == [{"feature": "cortex"}]
+    assert recorded["recordEvent"]["measured"] == [{"feature": "cortex"}]
 
 
 OPTIONS = """

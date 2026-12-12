@@ -35,7 +35,7 @@ from django.utils import timezone
 from kante.types import Info
 
 from core.scoping import get_for_org
-from entity import blinding, models
+from entity import blinding, enums, models
 
 #: The biggest layout: enough for a 1536-well plate in a 10-level rack, small enough to list.
 MAX_SIDE = 1000
@@ -728,12 +728,22 @@ def move_storage(
 # --- placements ----------------------------------------------------------------------------
 
 
+def _moving_event(info: Info, event_id: str | None) -> models.Event | None:
+    """The event a move was part of: something done or that happened; a measurement only observes."""
+    if not event_id:
+        return None
+    event = get_for_org(models.Event, info, pk=event_id)
+    if event.category == enums.EventCategoryChoices.MEASUREMENT.value:
+        raise ValueError(f"Measurement {event.pk} only observes: it moves nothing")
+    return event
+
+
 def _close(
     info: Info,
     placement: models.Placement,
     *,
     note: str | None = None,
-    event: models.ProtocolEvent | None = None,
+    event: models.Event | None = None,
 ) -> models.Placement:
     placement.removed_at = timezone.now()
     placement.removed_by = _user(info)  # pyright: ignore[reportAttributeAccessIssue]
@@ -750,7 +760,7 @@ def _open(
     slot: Slot | None,
     *,
     note: str | None,
-    event: models.ProtocolEvent | None,
+    event: models.Event | None,
 ) -> models.Placement:
     row, column, level = slot if slot is not None else (None, None, None)
     return models.Placement.objects.create(
@@ -781,7 +791,7 @@ def place(
     """Put it there, closing where it was: a move is one call. Where it already is, nothing changes."""
     entity = get_for_org(models.Entity, info, pk=entity_id)
     storage = get_for_org(models.Storage, info, pk=storage_id)
-    event = get_for_org(models.ProtocolEvent, info, pk=event_id) if event_id else None
+    event = _moving_event(info, event_id)
     entity = _lock_entities([entity.pk])[entity.pk]
     storage = _lock_storages([storage.pk])[storage.pk]
     where = resolve_slot(storage, slot)
@@ -807,7 +817,7 @@ def remove(
 ) -> models.Placement:
     """Close its placement: used up, thrown away, sent off."""
     entity = get_for_org(models.Entity, info, pk=entity_id)
-    event = get_for_org(models.ProtocolEvent, info, pk=event_id) if event_id else None
+    event = _moving_event(info, event_id)
     entity = _lock_entities([entity.pk])[entity.pk]
     was = current_placement(entity)
     if was is None:

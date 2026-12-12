@@ -11,6 +11,7 @@ from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Q
 from django_choices_field import TextChoicesField
+from koherent.archive import Archivable
 from koherent.fields import ProvenanceField
 
 from core.made import Made
@@ -415,7 +416,7 @@ class Relation(Made):
         help_text="The target's feature it ends at; unset, the whole thing",
     )
     event = models.ForeignKey(
-        "ProtocolEvent",
+        "Event",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
@@ -576,7 +577,7 @@ class Placement(Made):
     slot_level = models.PositiveIntegerField(null=True, blank=True)
     note = models.TextField(null=True, blank=True)
     event = models.ForeignKey(
-        "ProtocolEvent",
+        "Event",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
@@ -594,7 +595,7 @@ class Placement(Made):
     )
     removal_note = models.TextField(null=True, blank=True)
     removal_event = models.ForeignKey(
-        "ProtocolEvent",
+        "Event",
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
@@ -890,8 +891,11 @@ class Mention(Made):
         )
 
 
-class Project(Described, Made):
-    """One piece of work, such as a study: the entities it covers. Their parts are in it too."""
+class Project(Archivable, Described, Made):
+    """One piece of work, such as a study: the entities it covers. Their parts are in it too.
+
+    Archived when the work is done: read-only, out of lists, until unarchived.
+    """
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     name = models.CharField(max_length=1000)
@@ -938,7 +942,9 @@ class Project(Described, Made):
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
-    class Meta(Described.Meta, Made.Meta):
+    provenance = ProvenanceField()
+
+    class Meta(Archivable.Meta, Described.Meta, Made.Meta):
         ordering = ["-created_at"]
         indexes = [_desc_gin("project_desc_gin")]
 
@@ -1057,23 +1063,28 @@ class ProjectBlinding(models.Model):
         ]
 
 
-class MeasurementEvent(Described, Made):
-    """One time data was acquired. Its MEASURES mentions say of what and where. Edited in place; its history keeps every version."""
+class Event(Described, Made):
+    """One thing that happened: a protocol done (PROCEDURE), data acquired (MEASUREMENT), or something no one did (OCCURRENCE). Edited in place; its history keeps every version."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    category = TextChoicesField(
+        choices_enum=enums.EventCategoryChoices,  # pyright: ignore[reportCallIssue]
+        default=enums.EventCategoryChoices.PROCEDURE,
+        help_text="A procedure, a measurement or an occurrence",
+    )
     name = models.CharField(
         max_length=1000,
         null=True,
         blank=True,
-        help_text="What it was: Head CT, Confocal",
+        help_text="What it was: Head CT, Death; unset, its protocol's name",
     )
     protocol = models.ForeignKey(
         "Protocol",
         on_delete=models.PROTECT,
         null=True,
         blank=True,
-        related_name="measurements",
-        help_text="The recipe it followed; its parameters are checked against it",
+        related_name="events",
+        help_text="The recipe it followed (a procedure always does, an occurrence never); its parameters are checked against it",
     )
     protocol_version = models.ForeignKey(
         "entity.HistoricalProtocol",
@@ -1098,20 +1109,36 @@ class MeasurementEvent(Described, Made):
     class Meta(Described.Meta, Made.Meta):
         ordering = ["start"]
         indexes = [
-            _desc_gin("measurement_event_desc_gin"),
-            models.Index(
-                fields=["organization", "start"], name="measurement_event_start_idx"
-            ),
+            _desc_gin("event_desc_gin"),
+            models.Index(fields=["organization", "start"], name="event_start_idx"),
+            models.Index(fields=["category", "start"], name="event_category_idx"),
         ]
         constraints = [
             models.CheckConstraint(
                 condition=Q(end__isnull=True) | Q(start__lte=models.F("end")),
-                name="measurement_event_starts_before_it_ends",
+                name="an_event_starts_before_it_ends",
+            ),
+            models.CheckConstraint(
+                condition=Q(category__in=enums.EventCategoryChoices.values),
+                name="an_event_is_a_procedure_measurement_or_occurrence",
+            ),
+            models.CheckConstraint(
+                condition=~Q(category="PROCEDURE") | Q(protocol__isnull=False),
+                name="a_procedure_follows_a_protocol",
+            ),
+            models.CheckConstraint(
+                condition=~Q(category="OCCURRENCE")
+                | (Q(protocol__isnull=True) & Q(name__isnull=False)),
+                name="an_occurrence_is_named_and_follows_none",
             ),
         ]
 
     def __str__(self) -> str:
-        return self.name or f"Measurement {self.pk}"
+        if self.name:
+            return self.name
+        if self.protocol_id is not None:  # pyright: ignore[reportAttributeAccessIssue]
+            return self.protocol.name  # pyright: ignore[reportOptionalMemberAccess]
+        return f"{str(self.category).title()} {self.pk}"
 
 
 class InstanceMention(Mention):
@@ -1123,7 +1150,7 @@ class InstanceMention(Mention):
     )
     entity_id: int
     event = models.ForeignKey(
-        MeasurementEvent,
+        Event,
         on_delete=models.PROTECT,
         null=True,
         blank=True,
@@ -1266,55 +1293,12 @@ class ProtocolMedia(models.Model):
         ]
 
 
-class ProtocolEvent(Described, Made):
-    """One time a protocol was done. Edited in place; its history keeps every version, a deleted one's too."""
-
-    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
-    protocol = models.ForeignKey(
-        Protocol, on_delete=models.PROTECT, related_name="events"
-    )
-    protocol_version = models.ForeignKey(
-        "entity.HistoricalProtocol",
-        on_delete=models.PROTECT,
-        null=True,
-        blank=True,
-        related_name="+",
-        help_text="The version of the protocol it followed, pinned when recorded",
-    )
-    start = models.DateTimeField(
-        null=True, blank=True, help_text="When it began; null when no one knows"
-    )
-    end = models.DateTimeField(null=True, blank=True)
-    parameters = models.JSONField(default=dict)
-    note = models.TextField(null=True, blank=True)
-    revision = models.PositiveIntegerField(
-        default=1, help_text="One up per edit: an edit names the revision it read"
-    )
-    created_at = models.DateTimeField(auto_now_add=True)
-    provenance = ProvenanceField()
-
-    class Meta(Described.Meta, Made.Meta):
-        ordering = ["start"]
-        indexes = [
-            _desc_gin("protocol_event_desc_gin"),
-            models.Index(
-                fields=["organization", "start"], name="protocol_event_start_idx"
-            ),
-        ]
-        constraints = [
-            models.CheckConstraint(
-                condition=Q(end__isnull=True) | Q(start__lte=models.F("end")),
-                name="protocol_event_starts_before_it_ends",
-            ),
-        ]
-
-
 class Participant(models.Model):
-    """An entity in a role of an event, with its own parameters (a reagent's volume)."""
+    """An entity in a role of a procedure or an occurrence (never a measurement), with its own parameters (a reagent's volume)."""
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     event = models.ForeignKey(
-        ProtocolEvent, on_delete=models.CASCADE, related_name="participants"
+        Event, on_delete=models.CASCADE, related_name="participants"
     )
     entity = models.ForeignKey(
         Entity, on_delete=models.PROTECT, related_name="participations"

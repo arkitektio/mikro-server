@@ -173,7 +173,7 @@ def create(
             f"{source.kind.label} does not relate by `{type_.label}`, each its own; add that behaviour to the kind first"
         )
     check_target_kind(type_, target.kind)
-    event = get_for_org(models.ProtocolEvent, info, pk=event_id) if event_id else None
+    event = get_for_org(models.Event, info, pk=event_id) if event_id else None
     found = dict(
         type=type_,
         source_feature=_feature(source, source_feature),

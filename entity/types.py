@@ -14,7 +14,7 @@ from core import types as core_types
 from core.logic.descriptor_filter import DescriptorOperator
 from core.scoping import get_for_org
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
-from core.types.auth import Client, Task, User
+from core.types.auth import Archive, Client, Task, User
 from core.types.lineage import MeasuredNode
 from core.utils import per_request
 from entity import (
@@ -738,7 +738,7 @@ class Entity(OrgScoped):
         ]
 
     @kante.django_field(
-        description="Its protocol events in time order, current versions only; `inherited` adds those of what it is part of"
+        description="Its participations in procedures and occurrences, in time order; `inherited` adds those of what it is part of"
     )
     def history(self, info: Info, inherited: bool = True) -> list["Participant"]:
         entity = cast(models.Entity, self)
@@ -757,31 +757,17 @@ class Entity(OrgScoped):
     )
     def measurements(
         self, info: Info, inherited: bool = True, parts: bool = False
-    ) -> list["MeasurementEvent"]:
+    ) -> list["Event"]:
         entity = cast(models.Entity, self)
         ids = {entity.pk}
         if inherited:
             ids |= logic.ancestor_ids([entity.pk])
         if parts:
             ids |= logic.descendant_ids([entity.pk])
-        heads = models.MeasurementEvent.objects.filter(
+        heads = models.Event.objects.filter(
             pk__in=logic.measurement_ids_of(ids)
         ).order_by("start", "pk")
-        return cast("list[MeasurementEvent]", list(heads))
-
-    @kante.django_field(
-        description="Days from the latest event of this protocol (any version) it or what it is part of underwent, to `at` (default now). Null if none"
-    )
-    def days_since(
-        self, info: Info, protocol: strawberry.ID, at: datetime.datetime | None = None
-    ) -> float | None:
-        entity = cast(models.Entity, self)
-        proto = models.Protocol.objects.get(
-            pk=protocol, organization=entity.organization
-        )
-        return logic.days_since(
-            entity.pk, proto, at or datetime.datetime.now(tz=datetime.UTC)
-        )
+        return cast("list[Event]", list(heads))
 
     @kante.django_field(
         description="Scalars about it: measuring it, or computed one hop from data that measures or marks it"
@@ -853,27 +839,14 @@ class InstanceMention(OrgScoped):
     @kante.django_field(
         description="(MEASURES) The measurement that acquired the data; null when never recorded"
     )
-    def measurement(self, info: Info) -> "MeasurementEvent | None":
-        return cast("MeasurementEvent | None", cast(models.InstanceMention, self).event)
+    def measurement(self, info: Info) -> "Event | None":
+        return cast("Event | None", cast(models.InstanceMention, self).event)
 
     @kante.django_field(
         description="When the measured data was taken: its measurement, else the anchor's acquisition window, else its dataset's start"
     )
     def acquired_at(self, info: Info) -> datetime.datetime | None:
         return logic.acquired_at(cast(models.InstanceMention, self))
-
-    @kante.django_field(
-        description="Days from the latest event of this protocol its entity (or what it is part of) underwent, to when this data was taken. Null if either is unknown"
-    )
-    def days_since(self, info: Info, protocol: strawberry.ID) -> float | None:
-        mention = cast(models.InstanceMention, self)
-        at = logic.acquired_at(mention)
-        if at is None:
-            return None
-        proto = models.Protocol.objects.get(
-            pk=protocol, organization=mention.organization
-        )
-        return logic.days_since(mention.entity.pk, proto, at)
 
 
 @kante.django_type(
@@ -1061,8 +1034,8 @@ class Protocol(OrgScoped):
             cast(MediaStore, link.store) for link in links.order_by("created_at", "id")
         ]
 
-    events: list["ProtocolEvent"] = kante.django_field(
-        description="Its events, every version followed"
+    events: list["Event"] = kante.django_field(
+        description="Its events (procedures and measurements), every version followed"
     )
 
     @kante.django_field(
@@ -1132,7 +1105,7 @@ class ParticipantChange:
 
 
 def _versions(
-    record: models.ProtocolEvent | models.MeasurementEvent,
+    record: models.Event,
     info: Info,
     withheld: bool = False,
 ) -> list[EventVersion]:
@@ -1143,15 +1116,21 @@ def _versions(
 
 
 @kante.django_type(
-    models.ProtocolEvent,
-    filters=filters.ProtocolEventFilter,
+    models.Event,
+    filters=filters.EventFilter,
     pagination=True,
-    ordering=order.ProtocolEventOrder,
-    description="One time a protocol was done. Edited in place: `versions` and `participantChanges` keep what it was",
+    ordering=order.EventOrder,
+    description="One thing that happened: a protocol done (PROCEDURE, with its participants), data acquired (MEASUREMENT, its `measured` data), or something no one did (OCCURRENCE: a birth, a death). Edited in place: `versions` and `participantChanges` keep what it was",
 )
-class ProtocolEvent(OrgScoped):
+class Event(OrgScoped):
     id: auto
-    protocol: Protocol
+    category: enums.EventCategory
+    name: str | None = kante.django_field(
+        description="What it was: Head CT, Death; null, its protocol's name"
+    )
+    protocol: Protocol | None = kante.django_field(
+        description="The recipe it followed: a procedure always has one, an occurrence never"
+    )
 
     @classmethod
     def get_queryset(cls, queryset: QuerySet, info: Info, **kwargs: object) -> QuerySet:
@@ -1160,11 +1139,12 @@ class ProtocolEvent(OrgScoped):
         return scoped.exclude(pk__in=blinding.view_of(info).hidden_events)
 
     @kante.django_field(
-        description="The version of its protocol it followed, pinned when it was recorded"
+        description="The version of its protocol it followed, pinned when it was recorded",
+        select_related=["protocol_version", "protocol"],
     )
-    def protocol_version(self, info: Info) -> ProtocolVersion:
-        event = cast(models.ProtocolEvent, self)
-        return cast(ProtocolVersion, _pinned(event.protocol_version, event.protocol))
+    def protocol_version(self, info: Info) -> ProtocolVersion | None:
+        event = cast(models.Event, self)
+        return _pinned(event.protocol_version, event.protocol)
 
     start: datetime.datetime | None = kante.django_field(
         description="When it began; null when no one knows"
@@ -1180,14 +1160,14 @@ class ProtocolEvent(OrgScoped):
         description="Every version, oldest first: who saved what, when; parameters empty for a user blind to what was used"
     )
     def versions(self, info: Info) -> list[EventVersion]:
-        event = cast(models.ProtocolEvent, self)
+        event = cast(models.Event, self)
         return _versions(event, info, event.pk in blinding.view_of(info).withheld)
 
     @kante.django_field(
         description="Each participant added, changed or taken off, oldest first; withheld roles left out for a user blind to them"
     )
     def participant_changes(self, info: Info) -> list[ParticipantChange]:
-        event = cast(models.ProtocolEvent, self)
+        event = cast(models.Event, self)
         view = blinding.view_of(info)
         rows = [
             row
@@ -1212,10 +1192,16 @@ class ProtocolEvent(OrgScoped):
         ]
 
     @kante.django_field(
-        description="Who took part, in which role; APPLIED roles withheld from a user blind to what was used"
+        description="Who took part, in which role (never in a measurement); APPLIED roles withheld from a user blind to what was used",
+        prefetch_related=[
+            Prefetch(
+                "participants",
+                queryset=models.Participant.objects.select_related("entity__kind"),
+            )
+        ],
     )
     def participants(self, info: Info) -> list["Participant"]:
-        event = cast(models.ProtocolEvent, self)
+        event = cast(models.Event, self)
         view = blinding.view_of(info)
         return cast(
             "list[Participant]",
@@ -1225,6 +1211,14 @@ class ProtocolEvent(OrgScoped):
                 if view.shows(event.pk, p.role)
             ],
         )
+
+    @kante.django_field(
+        description="(MEASUREMENT) The data it acquired, of what and where: its MEASURES mentions",
+        prefetch_related=["measured"],
+    )
+    def measured(self, info: Info) -> list[InstanceMention]:
+        mentions = cast(models.Event, self).measured.all()  # pyright: ignore[reportAttributeAccessIssue]
+        return cast(list[InstanceMention], list(mentions))
 
     creator: User | None
     created_through: Task | None
@@ -1238,7 +1232,7 @@ class ProtocolEvent(OrgScoped):
         description="Its parameter values, keyed as the protocol declares them; empty for a user blind to what was used"
     )
     def parameters(self, info: Info) -> JSON:
-        event = cast(models.ProtocolEvent, self)
+        event = cast(models.Event, self)
         withheld = event.pk in blinding.view_of(info).withheld
         return cast(JSON, {} if withheld else event.parameters)
 
@@ -1246,15 +1240,23 @@ class ProtocolEvent(OrgScoped):
         description="Whether you see it without what was used: you are blind to its protocol in a project"
     )
     def withheld(self, info: Info) -> bool:
-        return cast(models.ProtocolEvent, self).pk in blinding.view_of(info).withheld
+        return cast(models.Event, self).pk in blinding.view_of(info).withheld
 
 
 @kante.django_type(models.Participant, description="An entity in a role of an event")
 class Participant(OrgScoped):
     id: auto
-    event: ProtocolEvent
+    event: Event
     entity: Entity
     role: str
+
+    @kante.django_field(
+        description="How it took part: ACTED_ON, APPLIED or OUT (brought out by the event)",
+        only=["direction"],
+    )
+    def direction(self, info: Info) -> enums.RoleDirection | None:
+        stored = cast(models.Participant, self).direction
+        return enums.RoleDirection(stored) if stored else None
 
     @classmethod
     def get_queryset(cls, queryset: QuerySet, info: Info, **kwargs: object) -> QuerySet:
@@ -1626,6 +1628,9 @@ class Project(OrgScoped):
     description: str | None
     created_at: datetime.datetime
     creator: User | None
+    archive: Archive | None = kante.django_field(
+        description="The archiving holding it: who archived it, when and why. Null while it is active"
+    )
     entities: list[Entity] = kante.django_field(
         description="Its members, as added; `entities(filters: {project})` lists them with their parts"
     )
@@ -1847,62 +1852,6 @@ class Project(OrgScoped):
         ]
 
 
-@kante.django_type(
-    models.MeasurementEvent,
-    filters=filters.MeasurementEventFilter,
-    pagination=True,
-    ordering=order.MeasurementEventOrder,
-    description="One time data was acquired: when, following which protocol. Its MEASURES mentions say of what and where. Edited in place: `versions` keeps what it was",
-)
-class MeasurementEvent(OrgScoped):
-    id: auto
-    name: str | None
-    protocol: Protocol | None
-
-    @kante.django_field(
-        description="The version of its protocol it followed, pinned when it was recorded"
-    )
-    def protocol_version(self, info: Info) -> ProtocolVersion | None:
-        event = cast(models.MeasurementEvent, self)
-        return _pinned(event.protocol_version, event.protocol)
-
-    start: datetime.datetime | None = kante.django_field(
-        description="When it began; null when no one knows"
-    )
-    end: datetime.datetime | None
-    note: str | None
-    revision: int = kante.django_field(
-        description="One up per edit: send it with an edit, which is refused if it moved"
-    )
-    created_at: datetime.datetime
-    creator: User | None
-    created_through: Task | None
-    descriptors: JSON = kante.django_field(
-        resolver=resolve_descriptors,
-        only=["stored_descriptors"],
-        description=DESCRIPTORS_DESCRIPTION,
-    )
-
-    @kante.django_field(
-        description="Its parameter values, keyed as its protocol declares them"
-    )
-    def parameters(self, info: Info) -> JSON:
-        return self.parameters
-
-    @kante.django_field(
-        description="The data it acquired, of what and where: its MEASURES mentions"
-    )
-    def measured(self, info: Info) -> list[InstanceMention]:
-        mentions = models.InstanceMention.objects.filter(
-            event_id=cast(models.MeasurementEvent, self).pk
-        )
-        return cast(list[InstanceMention], list(mentions))
-
-    @kante.django_field(description="Every version, oldest first: who saved what, when")
-    def versions(self, info: Info) -> list[EventVersion]:
-        return _versions(cast(models.MeasurementEvent, self), info)
-
-
 # --- channel labelling (computed, never stored) ---------------------------------------------
 
 
@@ -1924,7 +1873,7 @@ class ShownKind:
     path: list[EntityKind] = strawberry.field(
         description="From the fluorophore or stain to the kind: it, then each reagent in the chain"
     )
-    events: list[ProtocolEvent] = strawberry.field(
+    events: list[Event] = strawberry.field(
         description="The events that put it there, oldest first"
     )
     asserted: bool = strawberry.field(
@@ -2063,8 +2012,8 @@ class Relation(OrgScoped):
     target_feature: str | None = kante.django_field(
         description="The target's feature it ends at; null, the whole thing"
     )
-    event: ProtocolEvent | None = kante.django_field(
-        description="The protocol event that shows it; null, it is asserted"
+    event: Event | None = kante.django_field(
+        description="The event that shows it; null, it is asserted"
     )
     created_at: datetime.datetime
     creator: User | None
@@ -2289,11 +2238,11 @@ class Placement(OrgScoped):
     removal_note: str | None = kante.django_field(
         description="Said when it was taken out: used up, thrown away"
     )
-    event: ProtocolEvent | None = kante.django_field(
-        description="The protocol event that put it there, if it was part of one"
+    event: Event | None = kante.django_field(
+        description="The event that put it there, if it was part of one"
     )
-    removal_event: ProtocolEvent | None = kante.django_field(
-        description="The protocol event that took it out or moved it on, if any"
+    removal_event: Event | None = kante.django_field(
+        description="The event that took it out or moved it on, if any"
     )
     creator_client: Client | None
     created_through: Task | None

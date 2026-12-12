@@ -13,7 +13,7 @@ from django.utils import timezone
 from kante.types import Info
 
 from core.utils import per_request
-from entity import models
+from entity import enums, models
 
 _CACHE = "_mikro_blinding_view"
 
@@ -150,8 +150,10 @@ def _compute(info: Info) -> View:
                 attributes[pk] = attributes.get(pk, frozenset()) | keys
         for spec in project.blind_to or []:
             protocols.add(str(spec["protocol"]))
-            events = models.ProtocolEvent.objects.filter(
-                protocol_id=spec["protocol"], participants__entity_id__in=list(subjects)
+            events = models.Event.objects.filter(
+                category=enums.EventCategoryChoices.PROCEDURE.value,
+                protocol_id=spec["protocol"],
+                participants__entity_id__in=list(subjects),
             ).values_list("pk", flat=True)
             if spec.get("hide") == "ALL":
                 hidden.update(events)

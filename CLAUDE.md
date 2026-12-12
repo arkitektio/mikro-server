@@ -190,10 +190,12 @@ any other container. It has no lens. Immutable: a correction `supersedes` it, wi
 The **`entity/` app** (core never imports it) holds things and what happened to them:
 `EntityKind` (flat), `Entity` (`part_of` tree), `InstanceMention` (MEASURES: anchor or scalar;
 MARKS: shape or instance-mask label), `ClassMention` (LABELS: anchor; CLASSIFIES: shape or
-semantic-mask label), and `Protocol` / `ProtocolEvent` / `Participant`. A protocol is edited in place
-(provenance history); events pin the version they followed. Events and measurements are edited in place (`revision` refuses a stale edit) with provenance history, or deleted; `underwent` inherits down `part_of`; `daysSince` is computed, never stored.
-Queries that start from data live there too, as mention filters and fields. Kinds carry a `category` (SUBJECT, SPECIMEN, STRUCTURE, REGION,
-REAGENT, OTHER); a `MeasurementEvent` is one acquisition, linked through MEASURES mentions (`event`, `region`). A `Project` holds
+semantic-mask label), and `Protocol` / `Event` / `Participant`. A protocol is edited in place
+(provenance history); events pin the version they followed. Events are edited in place (`revision` refuses a stale edit) with provenance history, or deleted; `underwent` inherits down `part_of`. Day distances (DIV, days post-injection) are the client's to compute.
+Queries that start from data live there too, as mention filters and fields. Kinds carry a `category` (SPECIMEN, STRUCTURE,
+REAGENT). **One `Event` model** with a `category`: PROCEDURE (a protocol done, participants), MEASUREMENT
+(data acquired, linked through MEASURES mentions; it only observes, so never participants) and OCCURRENCE
+(no protocol, a name, participants naming their own roles: a birth brings out pups). A `Project` holds
 entities (many-to-many); their parts are in it too (`entities(filters: {project})`, `projects(filters: {entity})`).
 
 **A structure is marked, never measured** (`entity/marking.py`): it lies in the sample the

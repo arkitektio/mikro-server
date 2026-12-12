@@ -451,7 +451,7 @@ class InstanceMentionFilter(IdsFilterMixin):
 
     @kante.filter_field(description="Only data acquired by this measurement")
     def measurement(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        event = get_for_org(models.MeasurementEvent, info, pk=value)
+        event = get_for_org(models.Event, info, pk=value)
         return Q(**{f"{prefix}event_id": event.pk})
 
     @kante.filter_field(description="Only mentions of entities of this kind (its key)")
@@ -600,8 +600,8 @@ class ProtocolFilter(IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}id__in": logic.playable_protocol_ids(info, str(value))})
 
 
-@kante.filter_type(models.ProtocolEvent)
-class ProtocolEventFilter(IdsFilterMixin, OwnedFilterMixin):
+@kante.filter_type(models.Event)
+class EventFilter(IdsFilterMixin, OwnedFilterMixin):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
         self,
@@ -610,9 +610,21 @@ class ProtocolEventFilter(IdsFilterMixin, OwnedFilterMixin):
         value: list[DescriptorConstraintInput],
         prefix: str,
     ) -> tuple[QuerySet, Q]:
-        return descriptor_filter.requires(models.ProtocolEvent, queryset, value, prefix)
+        return descriptor_filter.requires(models.Event, queryset, value, prefix)
 
     id: auto
+
+    @kante.filter_field(description="Only events of these categories")
+    def category(self, info: Info, value: list[enums.EventCategory], prefix: str) -> Q:
+        return Q(**{f"{prefix}category__in": [c.value for c in value]})
+
+    @kante.filter_field(
+        description="Search its name and its protocol's (case-insensitive substring)"
+    )
+    def search(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}name__icontains": value}) | Q(
+            **{f"{prefix}protocol__name__icontains": value}
+        )
 
     @kante.filter_field(description="Only events that started at or after this")
     def after(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
@@ -634,16 +646,24 @@ class ProtocolEventFilter(IdsFilterMixin, OwnedFilterMixin):
     def protocol_version(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}protocol_version_id": value})
 
-    @kante.filter_field(description="Only events this entity took part in")
+    @kante.filter_field(
+        description="Only events this entity took part in, and measurements of it or anything it is made of"
+    )
     def entity(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return Q(**{f"{prefix}participants__entity_id": value})
+        measured = logic.measurement_ids_of(logic.descendant_ids([int(value)]))
+        return Q(**{f"{prefix}participants__entity_id": value}) | Q(
+            **{f"{prefix}id__in": measured}
+        )
 
     @kante.filter_field(
-        description="Only events of a project's entities, their parts, and what its members are part of"
+        description="Only events of a project's entities, their parts, and what its members are part of; and measurements of its entities and their parts"
     )
     def project(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         project = get_for_org(models.Project, info, pk=value)
-        return Q(**{f"{prefix}id__in": logic.project_event_ids(project)})
+        measured = logic.measurement_ids_of(logic.project_entity_ids(project))
+        return Q(**{f"{prefix}id__in": logic.project_event_ids(project)}) | Q(
+            **{f"{prefix}id__in": measured}
+        )
 
 
 @kante.filter_type(models.Project)
@@ -661,6 +681,12 @@ class ProjectFilter(IdsFilterMixin, OwnedFilterMixin, PinnedFilterMixin):
     id: auto
     name: FilterLookup[str] | None
 
+    @kante.filter_field(
+        description="Archived projects (true) or active ones (false). Lists leave archived ones out unless asked"
+    )
+    def archived(self, info: Info, value: bool, prefix: str) -> Q:
+        return Q(**{f"{prefix}archive__isnull": not value})
+
     @kante.filter_field(description="Search by name (case-insensitive substring)")
     def search(self, info: Info, value: str, prefix: str) -> Q:
         return Q(**{f"{prefix}name__icontains": value})
@@ -673,56 +699,6 @@ class ProjectFilter(IdsFilterMixin, OwnedFilterMixin, PinnedFilterMixin):
             entities__in=ancestry.ancestors([int(value)])
         )
         return Q(**{f"{prefix}id__in": holding.values("id")})
-
-
-@kante.filter_type(models.MeasurementEvent)
-class MeasurementEventFilter(IdsFilterMixin, OwnedFilterMixin):
-    @kante.filter_field(description=REQUIRES_DESCRIPTION)
-    def requires(
-        self,
-        info: Info,
-        queryset: QuerySet,
-        value: list[DescriptorConstraintInput],
-        prefix: str,
-    ) -> tuple[QuerySet, Q]:
-        return descriptor_filter.requires(
-            models.MeasurementEvent, queryset, value, prefix
-        )
-
-    id: auto
-
-    @kante.filter_field(description="Search by name (case-insensitive substring)")
-    def search(self, info: Info, value: str, prefix: str) -> Q:
-        return Q(**{f"{prefix}name__icontains": value})
-
-    @kante.filter_field(description="Only measurements that started at or after this")
-    def after(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
-        return Q(**{f"{prefix}start__gte": value})
-
-    @kante.filter_field(description="Only measurements that started at or before this")
-    def before(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
-        return Q(**{f"{prefix}start__lte": value})
-
-    @kante.filter_field(
-        description="Only measurements following this protocol, whichever version"
-    )
-    def protocol(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return Q(**{f"{prefix}protocol_id": value})
-
-    @kante.filter_field(
-        description="Only current measurements of this entity or anything it is made of"
-    )
-    def entity(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        ids = logic.measurement_ids_of(logic.descendant_ids([int(value)]))
-        return Q(**{f"{prefix}id__in": ids})
-
-    @kante.filter_field(
-        description="Only current measurements of a project's entities and their parts"
-    )
-    def project(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        project = get_for_org(models.Project, info, pk=value)
-        ids = logic.measurement_ids_of(logic.project_entity_ids(project))
-        return Q(**{f"{prefix}id__in": ids})
 
 
 @kante.filter_type(models.RelationType)

@@ -32,7 +32,7 @@ UPDATE = "mutation U($input: UpdateEntityInput!) { updateEntity(input: $input) {
 PROTOCOL = (
     "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id } }"
 )
-EVENT = "mutation V($input: RecordProtocolEventInput!) { recordProtocolEvent(input: $input) { id } }"
+EVENT = "mutation V($input: RecordEventInput!) { recordEvent(input: $input) { id } }"
 INSTANCE = "mutation M($input: CreateInstanceMentionInput!) { createInstanceMention(input: $input) { id } }"
 LABELLING = """
 query R($d: ID!) {
@@ -345,7 +345,7 @@ async def test_the_migration_renames_only_the_implicit_role(
         """Two participations keyed `reagent`, as before the rename: one implicit, one declared."""
         out = []
         for protocol in (bare_id, own_id):
-            event = models.ProtocolEvent.objects.create(
+            event = models.Event.objects.create(
                 organization=ctx.request.organization,
                 protocol_id=protocol,
                 start="2026-12-01T09:00:00Z",

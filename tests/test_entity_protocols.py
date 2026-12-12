@@ -31,9 +31,11 @@ ANIMAL = {"kindKey": "Animal", "kindCategory": "SPECIMEN"}
 PROTOCOL = (
     "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id } }"
 )
-EVENT = "mutation V($input: RecordProtocolEventInput!) { recordProtocolEvent(input: $input) { id } }"
-UPDATE_EVENT = "mutation V($input: UpdateProtocolEventInput!) { updateProtocolEvent(input: $input) { id } }"
-DELETE_EVENT = "mutation D($id: ID!) { deleteProtocolEvent(input: {id: $id}) }"
+EVENT = "mutation V($input: RecordEventInput!) { recordEvent(input: $input) { id } }"
+UPDATE_EVENT = (
+    "mutation V($input: UpdateEventInput!) { updateEvent(input: $input) { id } }"
+)
+DELETE_EVENT = "mutation D($id: ID!) { deleteEvent(input: {id: $id}) }"
 UNDERWENT = """
 query U($p: ID!, $inherited: Boolean!) {
   entities(filters: {underwent: {protocol: $p, inherited: $inherited}}) { name }
@@ -90,7 +92,7 @@ async def test_a_protocol_is_inherited_down_part_of_until_its_event_is_deleted(
                 }
             },
         )
-    )["recordProtocolEvent"]["id"]
+    )["recordEvent"]["id"]
 
     names = lambda data: sorted(e["name"] for e in data["entities"])  # noqa: E731
     assert names(await run(ctx, UNDERWENT, {"p": inject, "inherited": True})) == [
@@ -113,10 +115,12 @@ async def test_a_protocol_is_inherited_down_part_of_until_its_event_is_deleted(
     assert names(await run(ctx, UNDERWENT, {"p": inject, "inherited": True})) == []
 
 
-TIMED = "mutation V($input: RecordProtocolEventInput!) { recordProtocolEvent(input: $input) { id start } }"
+TIMED = (
+    "mutation V($input: RecordEventInput!) { recordEvent(input: $input) { id start } }"
+)
 EDIT = """
-mutation V($input: UpdateProtocolEventInput!) {
-  updateProtocolEvent(input: $input) { id start note revision versions { change start note } }
+mutation V($input: UpdateEventInput!) {
+  updateEvent(input: $input) { id start note revision versions { change start note } }
 }
 """
 
@@ -149,19 +153,19 @@ async def test_an_event_is_edited_in_place_and_its_history_keeps_it(
                 }
             },
         )
-    )["recordProtocolEvent"]
+    )["recordEvent"]
     assert undated["start"] is None
     event = undated["id"]
     dated = (await edit({"id": event, "revision": 1, "start": "2024-12-24T09:00:00Z"}))[
-        "updateProtocolEvent"
+        "updateEvent"
     ]
     assert dated["id"] == event and dated["revision"] == 2
     assert "changed since you read it" in await refusal(
         ctx, EDIT, {"input": {"id": event, "revision": 1, "note": "faint"}}
     )
-    kept = (await edit({"id": event, "note": "faint"}))["updateProtocolEvent"]
+    kept = (await edit({"id": event, "note": "faint"}))["updateEvent"]
     assert kept["start"] == dated["start"]
-    cleared = (await edit({"id": event, "start": None}))["updateProtocolEvent"]
+    cleared = (await edit({"id": event, "start": None}))["updateEvent"]
     assert cleared["start"] is None
     assert [(v["change"], v["note"]) for v in cleared["versions"]] == [
         ("CREATED", None),
@@ -249,8 +253,8 @@ async def test_only_acquired_data_measures_and_only_a_specimen(
 
 
 MEASURE = """
-mutation R($input: RecordMeasurementInput!) {
-  recordMeasurement(input: $input) { id }
+mutation R($input: RecordEventInput!) {
+  recordEvent(input: $input) { id }
 }
 """
 MEASUREMENTS = """
@@ -289,6 +293,7 @@ async def test_data_reads_its_measurement_as_last_corrected(
             MEASURE,
             {
                 "input": {
+                    "category": "MEASUREMENT",
                     "name": "Confocal",
                     "start": "2026-11-04T10:00:00Z",
                     "measured": [
@@ -300,10 +305,10 @@ async def test_data_reads_its_measurement_as_last_corrected(
                 }
             },
         )
-    )["recordMeasurement"]
+    )["recordEvent"]
     await run(
         ctx,
-        "mutation U($input: UpdateMeasurementInput!) { updateMeasurement(input: $input) { id } }",
+        "mutation U($input: UpdateEventInput!) { updateEvent(input: $input) { id } }",
         {"input": {"id": recorded["id"], "start": "2026-11-05T10:00:00Z"}},
     )
 
@@ -370,7 +375,7 @@ async def test_an_event_reads_the_protocol_version_it_followed(
                 }
             },
         )
-    )["recordProtocolEvent"]["id"]
+    )["recordEvent"]["id"]
 
     await run(
         ctx,
@@ -389,13 +394,13 @@ async def test_an_event_reads_the_protocol_version_it_followed(
             UPDATE_EVENT,
             {"input": {"id": event, "parameters": {"volume": 2.0}}},
         )
-    )["updateProtocolEvent"]["id"]
+    )["updateEvent"]["id"]
 
     seen = await run(
         ctx,
         """query Q($p: ID!, $e: ID!) {
           protocol(id: $p) { versions { number change } }
-          protocolEvent(id: $e) { protocolVersion { number parameters { key } } }
+          event(id: $e) { protocolVersion { number parameters { key } } }
         }""",
         {"p": inject, "e": correction},
     )
@@ -403,7 +408,7 @@ async def test_an_event_reads_the_protocol_version_it_followed(
         {"number": 2, "change": "volume is dose"},
         {"number": 1, "change": None},
     ]
-    assert seen["protocolEvent"]["protocolVersion"] == {
+    assert seen["event"]["protocolVersion"] == {
         "number": 1,
         "parameters": [{"key": "volume"}],
     }
@@ -591,7 +596,7 @@ async def test_blind_to_used_withholds_every_applied_role(
             {"role": "virus", "entity": lot_id},
         ],
     }
-    event_id = (await run(owner, EVENT, {"input": event}))["recordProtocolEvent"]["id"]
+    event_id = (await run(owner, EVENT, {"input": event}))["recordEvent"]["id"]
     design = {
         "name": "Study",
         "entities": [mouse_id],
@@ -603,10 +608,10 @@ async def test_blind_to_used_withholds_every_applied_role(
         "mutation D($input: DesignProjectInput!) { designProject(input: $input) { id } }",
         {"input": design},
     )
-    read = "query R($id: ID!) { protocolEvent(id: $id) { withheld participants { role } } }"
-    seen = (await run(bot_context, read, {"id": event_id}))["protocolEvent"]
+    read = "query R($id: ID!) { event(id: $id) { withheld participants { role } } }"
+    seen = (await run(bot_context, read, {"id": event_id}))["event"]
     assert seen == {"withheld": True, "participants": [{"role": "subject"}]}
-    unblind = (await run(owner, read, {"id": event_id}))["protocolEvent"]
+    unblind = (await run(owner, read, {"id": event_id}))["event"]
     assert sorted(p["role"] for p in unblind["participants"]) == ["subject", "virus"]
 
 
@@ -1133,3 +1138,45 @@ async def test_an_entity_search_offers_what_a_role_admits(
     ]
     assert await names({"categories": ["REAGENT"]}) == ["PFA 4%", "anti-GFP lot 2"]
     assert len(await names({})) == 3
+
+
+async def test_an_occurrence_brings_out_entities_and_a_measurement_takes_no_participants(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    mother = (await run(ctx, ENTITY, {"input": {**ANIMAL, "name": "Dam 1"}}))[
+        "createEntity"
+    ]["id"]
+    animal = await kind_id(ctx, "Animal", "SPECIMEN")
+    birth = {
+        "category": "OCCURRENCE",
+        "name": "Birth",
+        "participants": [
+            {"role": "mother", "entity": mother},
+            {"role": "pup", "kind": animal, "name": "Pup 1"},
+        ],
+    }
+    await run(ctx, EVENT, {"input": birth})
+    seen = await run(
+        ctx,
+        "query { events(filters: {category: [OCCURRENCE]}) { name participants { role direction entity { name } } } }",
+        {},
+    )
+    (event,) = seen["events"]
+    assert event["name"] == "Birth"
+    assert sorted(
+        (p["role"], p["direction"], p["entity"]["name"]) for p in event["participants"]
+    ) == [("mother", "ACTED_ON", "Dam 1"), ("pup", "OUT", "Pup 1")]
+
+    observed = {
+        "category": "MEASUREMENT",
+        "participants": [{"role": "subject", "entity": mother}],
+    }
+    assert "only observes" in await refusal(ctx, EVENT, {"input": observed})
+    # A protocol's roles ask nothing of a measurement following it.
+    imaging = {
+        "name": "MRI",
+        "roles": [{"key": "subject", "kinds": [animal], "min": 1}],
+    }
+    recipe = (await run(ctx, PROTOCOL, {"input": imaging}))["createProtocol"]["id"]
+    await run(ctx, EVENT, {"input": {"category": "MEASUREMENT", "protocol": recipe}})

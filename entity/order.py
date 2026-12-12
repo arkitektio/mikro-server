@@ -120,14 +120,8 @@ class ProtocolOrder:
     created_at: auto
 
 
-@strawberry_django.order_type(models.ProtocolEvent)
-class ProtocolEventOrder:
-    start: auto
-    created_at: auto
-
-
-@strawberry_django.order_type(models.MeasurementEvent)
-class MeasurementEventOrder:
+@strawberry_django.order_type(models.Event)
+class EventOrder:
     start: auto
     created_at: auto
 

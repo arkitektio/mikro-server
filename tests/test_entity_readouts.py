@@ -25,7 +25,7 @@ PROJECT = (
 SCALAR = (
     "mutation S($input: ScalarInput!) { createScalarDataset(input: $input) { id } }"
 )
-RECORD = "mutation R($input: RecordMeasurementInput!) { recordMeasurement(input: $input) { id } }"
+RECORD = "mutation R($input: RecordEventInput!) { recordEvent(input: $input) { id } }"
 PROTOCOL = (
     "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id } }"
 )
@@ -88,6 +88,7 @@ async def measured_data(
         dataset=trace, organization=ctx.request.organization, coordinates={}
     )
     event = {
+        "category": "MEASUREMENT",
         "start": "2026-12-09T09:00:00Z",
         "measured": [
             {
@@ -99,7 +100,7 @@ async def measured_data(
     }
     if protocol:
         event["protocol"] = protocol
-    recorded = (await run(ctx, RECORD, {"input": event}))["recordMeasurement"]["id"]
+    recorded = (await run(ctx, RECORD, {"input": event}))["recordEvent"]["id"]
     return trace, recorded
 
 
@@ -253,7 +254,7 @@ async def test_only_current_records_are_read_and_a_protocol_narrows_them(
     await scalar(ctx, 50, "µm", kind="DATASET", dataset=str(trace.pk))
     await run(
         ctx,
-        "mutation D($id: ID!) { deleteMeasurement(input: {id: $id}) }",
+        "mutation D($id: ID!) { deleteEvent(input: {id: $id}) }",
         {"id": recorded},
     )
     # A protocol keeps only what measurements following it took.

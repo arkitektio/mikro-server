@@ -47,6 +47,7 @@ from core.types.coords import transformation_types
 from core.types.layers import layer_types
 from core.types.lenses import lens_types
 from embeddings.strawberry import scalar_map as embedding_scalars
+from entity import archive_mutations as entity_archive
 from entity import design_mutations as entity_design
 from entity import feature_options as entity_feature_options
 from entity import filters as entity_filters
@@ -94,6 +95,18 @@ class CreatedByCallerField(StrawberryDjangoField):
         return super().get_queryset(
             queryset.filter(creator=info.context.request.user), info, **kwargs
         )
+
+
+class ActiveListField(StrawberryDjangoField):
+    """A list field leaving archived rows out, unless its ``archived`` filter asks for them."""
+
+    def get_queryset(
+        self, queryset: QuerySet[Model], info: Info, **kwargs: Any
+    ) -> QuerySet[Model]:
+        asked = getattr(kwargs.get("filters"), "archived", strawberry.UNSET)
+        if asked in (None, strawberry.UNSET):
+            queryset = queryset.filter(archive__isnull=True)
+        return super().get_queryset(queryset, info, **kwargs)
 
 
 class AnnotationByIdField(StrawberryDjangoField):
@@ -340,20 +353,13 @@ class Query:
     )
     protocols: list[entity_types.Protocol] = field(description="List protocols")
     protocol: entity_types.Protocol = field(description="Get a protocol by ID")
-    protocol_events: list[entity_types.ProtocolEvent] = field(
-        description="List protocol events"
+    events: list[entity_types.Event] = field(
+        description="List events: procedures done, measurements taken, and what happened on its own"
     )
-    protocol_event: entity_types.ProtocolEvent = field(
-        description="Get a protocol event by ID"
-    )
-    measurement_events: list[entity_types.MeasurementEvent] = field(
-        description="List measurements: each time data was acquired, of what and where"
-    )
-    measurement_event: entity_types.MeasurementEvent = field(
-        description="Get a measurement by ID"
-    )
+    event: entity_types.Event = field(description="Get an event by ID")
     projects: list[entity_types.Project] = field(
-        description="List projects: pieces of work and the entities they cover"
+        description="List projects: pieces of work and the entities they cover. Archived ones only with the `archived` filter",
+        field_cls=ActiveListField,
     )
     project: entity_types.Project = field(description="Get a project by ID")
     kind_options = field(
@@ -1535,35 +1541,22 @@ class Mutation:
         resolver=entity_mutations.delete_protocol,
         description="Delete a protocol no event cites",
     )
-    record_protocol_event = mutation(
-        resolver=entity_mutations.record_protocol_event,
-        description="Record one time a protocol was done, its participants, and the entities it brought out",
+    record_event = mutation(
+        resolver=entity_mutations.record_event,
+        description="Record a procedure (its participants and the entities it brought out), a measurement (the data it acquired, and of what) or an occurrence",
     )
-    update_protocol_event = mutation(
-        resolver=entity_mutations.update_protocol_event,
+    update_event = mutation(
+        resolver=entity_mutations.update_event,
         description="Edit an event in place; its history keeps what it was",
     )
-    delete_protocol_event = mutation(
+    delete_event = mutation(
         scope=DELETE_OWN,
-        resolver=entity_mutations.delete_protocol_event,
-        description="Delete an event and its participations; its history keeps them",
+        resolver=entity_mutations.delete_event,
+        description="Delete an event, its participations and the mentions filing data under it; its history keeps them",
     )
     update_protocol = mutation(
         resolver=entity_mutations.update_protocol,
         description="Edit a protocol; the save is its next version, and recorded events keep theirs",
-    )
-    record_measurement = mutation(
-        resolver=entity_mutations.record_measurement,
-        description="Record one time data was acquired, and of what and where each piece of it was taken",
-    )
-    update_measurement = mutation(
-        resolver=entity_mutations.update_measurement,
-        description="Edit a measurement in place; its history keeps what it was",
-    )
-    delete_measurement = mutation(
-        scope=DELETE_OWN,
-        resolver=entity_mutations.delete_measurement,
-        description="Delete a measurement and the mentions filing data under it",
     )
     create_project = mutation(
         resolver=entity_mutations.create_project,
@@ -1604,6 +1597,16 @@ class Mutation:
     unblind_project = mutation(
         resolver=entity_design.unblind_project,
         description="Lift the blinding for some users, or for everyone; each lifting is recorded. Its owner only",
+    )
+    archive_project = mutation(
+        roles=[EDITOR, CURATOR],
+        resolver=entity_archive.archive_project,
+        description="Archive a project: read-only and out of lists until unarchived. Curators, admins and (unless this mikro says otherwise) its owner",
+    )
+    unarchive_project = mutation(
+        roles=[EDITOR, CURATOR],
+        resolver=entity_archive.unarchive_project,
+        description="Unarchive a project: writable and listed again; the archive keeps who did it",
     )
     delete_project = mutation(
         scope=DELETE_OWN,

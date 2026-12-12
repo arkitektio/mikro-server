@@ -33,9 +33,9 @@ UPDATE_ENTITY = (
 )
 SET_PART_OF = "mutation S($input: SetPartOfInput!) { setPartOf(input: $input) { id } }"
 DELETE_INSTANCE = "mutation D($id: ID!) { deleteInstanceMention(input: {id: $id}) }"
-MEASURE = "mutation M($input: RecordMeasurementInput!) { recordMeasurement(input: $input) { id } }"
-MOVE = "mutation M($input: UpdateMeasurementInput!) { updateMeasurement(input: $input) { id } }"
-DELETE_EVENT = "mutation D($id: ID!) { deleteProtocolEvent(input: {id: $id}) }"
+MEASURE = "mutation M($input: RecordEventInput!) { recordEvent(input: $input) { id } }"
+MOVE = "mutation M($input: UpdateEventInput!) { updateEvent(input: $input) { id } }"
+DELETE_EVENT = "mutation D($id: ID!) { deleteEvent(input: {id: $id}) }"
 ATTACH = "mutation A($input: CreateCoordinateAnchorInput!) { createCoordinateAnchor(input: $input) { id } }"
 FIND = "query F($filters: MeasuredArrayDatasetFilter) { measuredArrayDatasets(filters: $filters) { name } }"
 DESIGN = (
@@ -122,10 +122,11 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
         anchor=m_c0, state={"channel": {"excitation": 488_000, "emission": 520_000}}
     )
     record = {
+        "category": "MEASUREMENT",
         "start": "2026-12-01T09:00:00Z",
         "measured": [{"source": {"anchor": str(m_c0.pk)}, "entity": str(slice_.pk)}],
     }
-    first = (await run(ctx, MEASURE, {"input": record}))["recordMeasurement"]["id"]
+    first = (await run(ctx, MEASURE, {"input": record}))["recordEvent"]["id"]
     await oracle.holds("a measurement")
     assert (0, "SHOWS", "MAP2") in await shown(measured)
     await run(ctx, MOVE, {"input": {"id": first, "start": "2026-10-01T09:00:00Z"}})
@@ -168,7 +169,7 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     assert (0, "SHOWS", "MAP2") not in await shown(stack)
 
     # The staining deleted: AF488 is no longer in the sample, so c0's spectrum finds nothing.
-    staining = await models.ProtocolEvent.objects.aget()
+    staining = await models.Event.objects.aget(category="PROCEDURE")
     await run(ctx, DELETE_EVENT, {"id": str(staining.pk)})
     await oracle.holds("a deleted event")
     assert (0, "FLUOROPHORE", "AF488") not in await shown(stack)

@@ -13,7 +13,7 @@ from django.db.models import Q, QuerySet
 from kante.types import Info
 
 from core.scoping import get_for_org
-from entity import models
+from entity import enums, models
 from entity.logic import (
     admits,
     descendant_ids,
@@ -139,8 +139,10 @@ def matching(organization: int, rule: dict) -> set[int]:
                 holding, organization_id=organization
             ).values_list("pk", flat=True)
         )
-    events: QuerySet = models.ProtocolEvent.objects.filter(
-        organization_id=organization, protocol_id=rule["protocol"]
+    events: QuerySet = models.Event.objects.filter(
+        organization_id=organization,
+        category=enums.EventCategoryChoices.PROCEDURE.value,
+        protocol_id=rule["protocol"],
     )
     if (after := _when(rule.get("after"))) is not None:
         events = events.filter(start__gte=after)

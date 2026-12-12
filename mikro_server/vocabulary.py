@@ -307,11 +307,16 @@ ENTITY_DESCRIPTORS = [
     ),
 ]
 #: A protocol event: which protocol was done.
-PROTOCOL_EVENT_DESCRIPTORS = [
+EVENT_DESCRIPTORS = [
+    Descriptor(
+        key="@mikro/event_category",
+        type="STRING",
+        description="What it is: PROCEDURE, MEASUREMENT or OCCURRENCE",
+    ),
     Descriptor(
         key="@mikro/protocol",
         type="STRING",
-        description="The name of the protocol it is an event of",
+        description="The name of the protocol it followed, if any",
     ),
 ]
 #: A file as it was uploaded: what an importer is chosen by.

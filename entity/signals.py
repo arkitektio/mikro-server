@@ -105,16 +105,12 @@ def _participation(instance: Model) -> list[int]:
     )
 
 
-def _protocol_event(instance: Model) -> list[int]:
-    return channel_facts.of_events([instance.pk])
-
-
-def _measurement(instance: Model) -> list[int]:
-    return list(
-        models.InstanceMention.objects.filter(
-            event_id=instance.pk, anchor__dataset__isnull=False
-        ).values_list("anchor__dataset_id", flat=True)
-    )
+def _event(instance: Model) -> list[int]:
+    # What its participants reach, and (a measurement) the datasets it acquired.
+    measured = models.InstanceMention.objects.filter(
+        event_id=instance.pk, anchor__dataset__isnull=False
+    ).values_list("anchor__dataset_id", flat=True)
+    return sorted({*channel_facts.of_events([instance.pk]), *measured})
 
 
 def _behaviour(instance: Model) -> list[int]:
@@ -134,8 +130,7 @@ for _model, _reach in (
     (models.InstanceMention, _spoke),
     (models.ClassMention, _spoke),
     (models.Participant, _participation),
-    (models.ProtocolEvent, _protocol_event),
-    (models.MeasurementEvent, _measurement),
+    (models.Event, _event),
     (models.KindBehaviour, _behaviour),
 ):
     _connect(_model, _reach)

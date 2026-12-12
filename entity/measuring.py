@@ -1,4 +1,4 @@
-"""Measurements: acquired data of a specimen, always filed under a MeasurementEvent.
+"""Measurements: acquired data of a specimen, always filed under a MEASUREMENT event.
 
 Only SPECIMEN kinds are measured. A structure is inside one: it is MARKED in the data
 that measured its specimen, never measured itself. Analysis output (data with a derivation edge)
@@ -143,7 +143,7 @@ def _same_data(name: str, fields: dict) -> dict:
     return {"anchor": anchor}
 
 
-def event_for(info: Info, name: str, fields: dict) -> models.MeasurementEvent:
+def event_for(info: Info, name: str, fields: dict) -> models.Event:
     """The measurement acquired data is from: the one its other data is from, else a new one over its window."""
     sibling = (
         models.InstanceMention.objects.filter(verb=MEASURES, **_same_data(name, fields))
@@ -155,6 +155,10 @@ def event_for(info: Info, name: str, fields: dict) -> models.MeasurementEvent:
         return sibling.event
     start, end = window(name, fields)
     ctx = CreationContext.from_info(info)
-    return models.MeasurementEvent.objects.create(
-        organization=ctx.organization, start=start, end=end, creator=ctx.user
+    return models.Event.objects.create(
+        organization=ctx.organization,
+        category=enums.EventCategoryChoices.MEASUREMENT.value,
+        start=start,
+        end=end,
+        creator=ctx.user,
     )

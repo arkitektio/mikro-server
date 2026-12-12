@@ -7,8 +7,10 @@ import strawberry
 import strawberry_django
 from authentikate import models as amodels
 from kante.types import Info
+from koherent.models import Archive as ArchiveModel
 from koherent.models import ProvenanceEntryModel as ProvenanceEntryModel
 from koherent.models import Task as TaskModel
+from koherent.strawberry.types import kind_of
 from strawberry.scalars import JSON
 
 from core import filters, order
@@ -105,6 +107,10 @@ class HistoryKind(str, Enum):
     CREATE = "+"
     UPDATE = "~"
     DELETE = "-"
+    TRASH = "trash"
+    RESTORE = "restore"
+    ARCHIVE = "archive"
+    UNARCHIVE = "unarchive"
 
 
 #: What the JSON scalar can encode as-is. Anything else -- a datetime, a Decimal, a UUID, a
@@ -226,8 +232,8 @@ class ProvenanceEntry:
 
     @strawberry_django.field(description="The type of change that was made.")
     def kind(self, info: Info) -> HistoryKind:
-        """This method returns the type of change that was made."""
-        return self.history_type
+        """The change's kind; koherent's trashings and archivings are updates it names by their reason."""
+        return HistoryKind(kind_of(self.history_type, self.history_change_reason).value)  # type: ignore[attr-defined]
 
     @strawberry_django.field(description="The date of the change.")
     def date(self, info: Info) -> datetime.datetime:
@@ -271,6 +277,35 @@ class ProvenanceEntry:
             )
 
         return changes
+
+
+@strawberry_django.type(
+    ArchiveModel, description="Rows archived together: read-only until unarchived."
+)
+class Archive:
+    """An archiving, and its unarchiving once it ended."""
+
+    id: strawberry.ID
+    user: User | None = strawberry_django.field(description="Who archived it.")
+    client: Client | None = strawberry_django.field(
+        description="The app it was archived with."
+    )
+    reason: str = strawberry_django.field(description="Why it was archived.")
+    contents: JSON = strawberry_django.field(
+        description="How many rows of each model went with it: {'app.Model': 3}."
+    )
+    created_at: datetime.datetime = strawberry_django.field(
+        description="When it was archived."
+    )
+    unarchived_at: datetime.datetime | None = strawberry_django.field(
+        description="When it was unarchived; null while it holds."
+    )
+    unarchived_by: User | None = strawberry_django.field(
+        description="Who unarchived it."
+    )
+    unarchived_client: Client | None = strawberry_django.field(
+        description="The app it was unarchived with."
+    )
 
 
 @strawberry.type(

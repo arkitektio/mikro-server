@@ -49,7 +49,7 @@ class Shown:
     source: enums.ChannelEvidence
     via: models.EntityKind | None = None
     path: list[models.EntityKind] = dataclasses.field(default_factory=list)
-    events: list[models.ProtocolEvent] = dataclasses.field(default_factory=list)
+    events: list[models.Event] = dataclasses.field(default_factory=list)
     asserted: bool = False
 
 
@@ -328,8 +328,9 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
     acquired = max(times) if times else None
 
     context = logic.ancestor_ids(entities)
-    events = models.ProtocolEvent.objects.filter(
+    events = models.Event.objects.filter(
         organization_id=dataset.organization_id,
+        category=enums.EventCategoryChoices.PROCEDURE.value,
         participants__entity_id__in=context,
     ).distinct()
     if acquired is not None:  # an undated event may have come first: it counts

@@ -43,11 +43,7 @@ from core.descriptors import (
     transformation_descriptors,
 )
 from entity import models as entity_models
-from entity.descriptors import (
-    entity_descriptors,
-    measurement_event_descriptors,
-    protocol_event_descriptors,
-)
+from entity.descriptors import entity_descriptors, event_descriptors
 from grid import models as grid_models
 from grid.logic import grid as grid_logic
 from mikro_server.contract import contract
@@ -245,15 +241,8 @@ storage = service.structure(entity_models.Storage, "@mikro/storage")
 storagetype = service.structure(entity_models.StorageType, "@mikro/storagetype")
 placement = service.structure(entity_models.Placement, "@mikro/placement")
 project = service.structure(entity_models.Project, "@mikro/project")
-measurementevent = service.structure(
-    entity_models.MeasurementEvent,
-    "@mikro/measurementevent",
-    describe=measurement_event_descriptors,
-)
-protocolevent = service.structure(
-    entity_models.ProtocolEvent,
-    "@mikro/protocolevent",
-    describe=protocol_event_descriptors,
+event = service.structure(
+    entity_models.Event, "@mikro/event", describe=event_descriptors
 )
 # The coordinate graph, the links and schemas beside the data, and the stores under it. Per
 # concrete store kind, for the reason a lens is: `post_save` never fires for the base.
@@ -320,11 +309,10 @@ service.model_signal(animation, organization=org)
 service.model_signal(sparsedataset, organization=org)
 service.model_signal(scalardataset, organization=org)
 service.model_signal(entity, organization=org)
-service.model_signal(protocolevent, organization=org)
+service.model_signal(event, organization=org)
 service.model_signal(storage, organization=org)
 service.model_signal(storagetype, organization=org)
 service.model_signal(placement, organization=org)
-service.model_signal(measurementevent, organization=org)
 service.model_signal(entitykind, organization=org)
 service.model_signal(protocol, organization=org)
 service.model_signal(project, organization=org)

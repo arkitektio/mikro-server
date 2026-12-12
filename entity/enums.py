@@ -111,6 +111,30 @@ class KindCategoryChoices(models.TextChoices):
     )
 
 
+class EventCategoryChoices(models.TextChoices):
+    PROCEDURE = (
+        "PROCEDURE",
+        "A protocol done to its participants: a staining, a surgery",
+    )
+    MEASUREMENT = (
+        "MEASUREMENT",
+        "Data acquired: it only observes, so it has no participants; its MEASURES mentions say of what",
+    )
+    OCCURRENCE = (
+        "OCCURRENCE",
+        "Something that happened, done by no one: a birth, a death, a seizure",
+    )
+
+
+@strawberry.enum(
+    description="What an event is: a PROCEDURE (a protocol done), a MEASUREMENT (data acquired), an OCCURRENCE (it happened)"
+)
+class EventCategory(str, Enum):
+    PROCEDURE = "PROCEDURE"
+    MEASUREMENT = "MEASUREMENT"
+    OCCURRENCE = "OCCURRENCE"
+
+
 @strawberry.enum(
     description="What a kind's entities are: SPECIMEN (measured), STRUCTURE (found in a specimen), REAGENT (applied to one)"
 )

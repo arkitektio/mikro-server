@@ -113,6 +113,7 @@ CHANNEL_LAYERS = {
 
 
 DATALAYER = conf.datalayer.model_dump(exclude_none=True) if conf.datalayer else {}
+OWNERS_CAN_ARCHIVE = conf.owners_can_archive
 
 
 CSRF_TRUSTED_ORIGINS = conf.django.csrf_trusted_origins

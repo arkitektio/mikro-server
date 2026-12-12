@@ -15,7 +15,7 @@ ENTITY = "mutation E($input: CreateEntityInput!) { createEntity(input: $input) {
 PROTOCOL = (
     "mutation P($input: CreateProtocolInput!) { createProtocol(input: $input) { id } }"
 )
-EVENT = "mutation V($input: RecordProtocolEventInput!) { recordProtocolEvent(input: $input) { id } }"
+EVENT = "mutation V($input: RecordEventInput!) { recordEvent(input: $input) { id } }"
 INSTANCE = "mutation M($input: CreateInstanceMentionInput!) { createInstanceMention(input: $input) { id } }"
 CLASS = "mutation C($input: CreateClassMentionInput!) { createClassMention(input: $input) { id } }"
 READ = """

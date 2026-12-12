@@ -798,7 +798,7 @@ def create_instance_mention(
             "Name the thing by `entity`, or make it with `newEntity`: exactly one"
         )
     event = (
-        get_for_org(models.MeasurementEvent, info, pk=input.measurement)
+        get_for_org(models.Event, info, pk=input.measurement)
         if input.measurement
         else None
     )
@@ -1266,18 +1266,6 @@ def _kept[T](value: T, empty: T | None = None) -> T:
     return cast(T, empty) if value is None else value
 
 
-@strawberry.input(description="One time a protocol was done")
-class RecordProtocolEventInput:
-    protocol: strawberry.ID
-    start: datetime.datetime | None = strawberry.field(
-        default=None, description="When it began; left out, unknown"
-    )
-    end: datetime.datetime | None = None
-    parameters: strawberry.scalars.JSON | None = None
-    participants: list[ParticipantInput] | None = None
-    note: str | None = None
-
-
 def _participant_specs(items: list[ParticipantInput]) -> list[logic.ParticipantSpec]:
     return [
         logic.ParticipantSpec(
@@ -1292,67 +1280,6 @@ def _participant_specs(items: list[ParticipantInput]) -> list[logic.ParticipantS
         )
         for p in items
     ]
-
-
-def record_protocol_event(
-    info: Info, input: RecordProtocolEventInput
-) -> types.ProtocolEvent:
-    event = logic.record_event(
-        info,
-        protocol=input.protocol,
-        start=input.start,
-        end=input.end,
-        parameters=cast(dict | None, input.parameters),
-        participants=_participant_specs(input.participants or []),
-        note=input.note,
-    )
-    return cast(types.ProtocolEvent, event)
-
-
-@strawberry.input(
-    description="Edit an event: what it leaves out stays, null clears; `participants` replaces the list"
-)
-class UpdateProtocolEventInput:
-    id: strawberry.ID
-    revision: int | None = strawberry.field(
-        default=None,
-        description="The revision you read: refused if someone edited it since",
-    )
-    start: datetime.datetime | None = strawberry.UNSET
-    end: datetime.datetime | None = strawberry.UNSET
-    parameters: strawberry.scalars.JSON | None = strawberry.UNSET
-    participants: list[ParticipantInput] | None = strawberry.UNSET
-    note: str | None = strawberry.UNSET
-
-
-def update_protocol_event(
-    info: Info, input: UpdateProtocolEventInput
-) -> types.ProtocolEvent:
-    event = logic.update_event(
-        info,
-        input.id,
-        revision=input.revision,
-        start=_kept(input.start),
-        end=_kept(input.end),
-        parameters=cast(dict, _kept(input.parameters, {})),
-        participants=logic.KEEP
-        if input.participants is strawberry.UNSET
-        else _participant_specs(input.participants or []),
-        note=_kept(input.note),
-    )
-    return cast(types.ProtocolEvent, event)
-
-
-@strawberry.input(description="Delete an event; its history keeps it")
-class DeleteProtocolEventInput:
-    id: strawberry.ID
-
-
-def delete_protocol_event(info: Info, input: DeleteProtocolEventInput) -> strawberry.ID:
-    event = get_for_org(models.ProtocolEvent, info, pk=input.id)
-    assert_app_may_delete(info, event)
-    logic.delete_event(info, input.id)
-    return input.id
 
 
 # --- projects -------------------------------------------------------------------------------
@@ -1536,37 +1463,51 @@ class MeasuredInput:
     )
 
 
-@strawberry.input(description="One time data was acquired")
-class RecordMeasurementInput:
-    start: datetime.datetime | None = strawberry.field(
-        default=None,
-        description="When it began (default: its data's acquisition window; else unknown)",
-    )
-    end: datetime.datetime | None = strawberry.UNSET
-    name: str | None = strawberry.field(
-        default=None,
-        description="What it was: Head CT, Confocal (default: its protocol's name)",
+# --- events ---------------------------------------------------------------------------------
+
+
+@strawberry.input(
+    description="One thing that happened: a procedure (`protocol`, `participants`), a measurement (`measured`), or an occurrence (`name`, `participants`)"
+)
+class RecordEventInput:
+    category: enums.EventCategory = strawberry.field(
+        default=enums.EventCategory.PROCEDURE,
+        description="PROCEDURE (default), MEASUREMENT or OCCURRENCE",
     )
     protocol: strawberry.ID | None = strawberry.field(
         default=None,
-        description="The recipe it followed; `parameters` are checked against it",
+        description="The recipe it followed: required for a procedure, refused for an occurrence; `parameters` are checked against it",
     )
+    name: str | None = strawberry.field(
+        default=None,
+        description="What it was: Head CT, Death (required for an occurrence; else its protocol's name)",
+    )
+    start: datetime.datetime | None = strawberry.field(
+        default=None,
+        description="When it began; left out, a measurement spans its data's acquisition windows, anything else is unknown",
+    )
+    end: datetime.datetime | None = strawberry.UNSET
     parameters: strawberry.scalars.JSON | None = None
+    participants: list[ParticipantInput] | None = strawberry.field(
+        default=None,
+        description="Who took part (never in a measurement). An occurrence's participants name their own roles: OUT when new (a litter), else ACTED_ON",
+    )
+    measured: list[MeasuredInput] | None = strawberry.field(
+        default=None, description="(MEASUREMENT) The data it acquired, and of what"
+    )
     note: str | None = None
-    measured: list[MeasuredInput] | None = None
 
 
-def record_measurement(
-    info: Info, input: RecordMeasurementInput
-) -> types.MeasurementEvent:
-    event = logic.record_measurement(
+def record_event(info: Info, input: RecordEventInput) -> types.Event:
+    event = logic.record_event(
         info,
+        category=input.category.value,
+        protocol=input.protocol,
+        name=input.name,
         start=input.start,
         end=_kept(input.end),
-        name=input.name,
-        protocol=input.protocol,
         parameters=cast(dict | None, input.parameters),
-        note=input.note,
+        participants=_participant_specs(input.participants or []),
         measured=[
             logic.MeasuredSpec(
                 source=item.source.spec(),
@@ -1575,14 +1516,15 @@ def record_measurement(
             )
             for item in input.measured or []
         ],
+        note=input.note,
     )
-    return cast(types.MeasurementEvent, event)
+    return cast(types.Event, event)
 
 
 @strawberry.input(
-    description="Edit a measurement: what it leaves out stays, null clears; its data stays filed under it"
+    description="Edit an event: what it leaves out stays, null clears; `participants` replaces the list; a measurement's data stays filed under it"
 )
-class UpdateMeasurementInput:
+class UpdateEventInput:
     id: strawberry.ID
     revision: int | None = strawberry.field(
         default=None,
@@ -1593,16 +1535,15 @@ class UpdateMeasurementInput:
     name: str | None = strawberry.UNSET
     protocol: strawberry.ID | None = strawberry.field(
         default=strawberry.UNSET,
-        description="Another recipe, followed as it is today; null, none",
+        description="(MEASUREMENT) another recipe, followed as it is today; null, none",
     )
     parameters: strawberry.scalars.JSON | None = strawberry.UNSET
+    participants: list[ParticipantInput] | None = strawberry.UNSET
     note: str | None = strawberry.UNSET
 
 
-def update_measurement(
-    info: Info, input: UpdateMeasurementInput
-) -> types.MeasurementEvent:
-    event = logic.update_measurement(
+def update_event(info: Info, input: UpdateEventInput) -> types.Event:
+    event = logic.update_event(
         info,
         input.id,
         revision=input.revision,
@@ -1611,20 +1552,23 @@ def update_measurement(
         name=_kept(input.name),
         protocol=_kept(input.protocol),
         parameters=cast(dict, _kept(input.parameters, {})),
+        participants=logic.KEEP
+        if input.participants is strawberry.UNSET
+        else _participant_specs(input.participants or []),
         note=_kept(input.note),
     )
-    return cast(types.MeasurementEvent, event)
+    return cast(types.Event, event)
 
 
 @strawberry.input(
-    description="Delete a measurement and the mentions filing data under it; its history keeps it"
+    description="Delete an event, its participations and the mentions filing data under it; its history keeps it"
 )
-class DeleteMeasurementInput:
+class DeleteEventInput:
     id: strawberry.ID
 
 
-def delete_measurement(info: Info, input: DeleteMeasurementInput) -> strawberry.ID:
-    event = get_for_org(models.MeasurementEvent, info, pk=input.id)
+def delete_event(info: Info, input: DeleteEventInput) -> strawberry.ID:
+    event = get_for_org(models.Event, info, pk=input.id)
     assert_app_may_delete(info, event)
-    logic.delete_measurement(info, input.id)
+    logic.delete_event(info, input.id)
     return input.id

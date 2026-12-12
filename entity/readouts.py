@@ -275,7 +275,7 @@ def _protocols(event_ids: Iterable[int]) -> dict[int, str | None]:
     """Each measurement's protocol id."""
     return {
         pk: str(protocol) if protocol else None
-        for pk, protocol in models.MeasurementEvent.objects.filter(
+        for pk, protocol in models.Event.objects.filter(
             pk__in=set(event_ids)
         ).values_list("pk", "protocol_id")
     }

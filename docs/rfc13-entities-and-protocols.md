@@ -18,7 +18,7 @@ Data points at things and kinds through **mentions**, which have a fixed set of 
 | this channel shows that kind | `ClassMention` LABELS | stack_01 `{c: 1}` → MAP2 |
 | here is one of that kind | `ClassMention` CLASSIFIES | label 2 of a semantic mask → Nucleus; ROI #9 → Dendrite |
 | one number about something | `ScalarDataset`, derived by lineage | Mouse 7's weight; Cell 12's AIS length, derived from ROI #4 |
-| something was done to things | `ProtocolEvent` + `Participant` | AAV injection: Mouse 7 as subject, lot 2291 as reagent (1 µl) |
+| something was done to things | `Event` (PROCEDURE) + `Participant` | AAV injection: Mouse 7 as subject, lot 2291 as reagent (1 µl) |
 
 Plus `part_of` between entities (Cell 12 → Slice 3 → Mouse 7).
 
@@ -41,7 +41,7 @@ Rules:
 ## Placement
 
 - **`entity/`**, a new Django app beside `chart/`, holds EntityKind, Entity, both mentions, Protocol,
-  ProtocolEvent and Participant. Core never imports it; its models point into core.
+  Event and Participant. Core never imports it; its models point into core.
 - **`ScalarDataset`** is a container kind, so it lives in **core**, beside the array, table and sparse datasets.
 - **`metric/`** is removed (see below). Only its tables' drop migration stays.
 
@@ -183,16 +183,20 @@ independent/dependent: a project's groups (its rules) are the independent variab
 pick by what was applied or by the subject's attributes; measurements are the dependent ones.
 Migration `entity/0015` split the former `IN`, history rows included.
 
-### `ProtocolEvent` and `Participant`
+### `Event` and `Participant`
 
-- `ProtocolEvent`: `protocol` (PROTECT), `start`, `end` (nullable, `start <= end`), `parameters`
-  (validated against the protocol), `note`. When an app performs it, `created_through` is its task.
-  Edited in place (`updateProtocolEvent`, `revision` refuses a stale edit) or deleted; a provenance
-  history keeps every version, and the participants' too. A user blind to what it used cannot edit it.
+- `Event`: `category`, `name`, `protocol` (PROTECT; a PROCEDURE has one, an OCCURRENCE none), `start`,
+  `end` (nullable, `start <= end`), `parameters` (validated against the protocol), `note`. When an app
+  performs it, `created_through` is its task. `recordEvent`, edited in place (`updateEvent`, `revision`
+  refuses a stale edit) or deleted (`deleteEvent`); a provenance history keeps every version, and the
+  participants' too. A user blind to what it used cannot edit it.
+- A MEASUREMENT has no participants: it only observes. A contrast agent given first is a PROCEDURE.
+- An OCCURRENCE (a birth, a death) has a name and no protocol; its participants name their own roles,
+  OUT when new (a litter), else ACTED_ON, and carry no parameters.
 - `Participant`: `event` (CASCADE), `entity` (PROTECT), `role`, `parameters` (validated against its role's:
   the reagent's volume, the slice's thickness). `unique(event, entity, role)`.
-- `recordProtocolEvent(outputs: [{kind, name, role, partOf}])` creates OUT entities in the same transaction.
-- Hosted as `@mikro/protocolevent`.
+- `recordEvent(participants: [{role, kind, name, partOf}])` creates OUT entities in the same transaction.
+- Hosted as `@mikro/event`.
 
 ### Behaviours that give entities a field
 
@@ -220,12 +224,12 @@ A category is a shelf label for pickers; what the data means goes through role
 directions and behaviours. It is read only as a default: a role admitting only reagents is APPLIED unless
 it says otherwise, and the implicit `applied` role is offered (`playableBy`) to REAGENT kinds.
 
-A `MeasurementEvent` is one time data was acquired (a Head CT, a confocal session): `start`/`end`, an
-optional `protocol` as recipe whose parameters it is checked against, `note`. Edited and deleted like a
-`ProtocolEvent`, with history. Of what is on its MEASURES mentions, each carrying the `event`;
-where in an animal is a specimen `part_of` it, or an atlas claim. `recordMeasurement` writes the
-event and its mentions at once; an edit leaves them in place, a delete takes them with it.
-`Entity.measurements(inherited, parts)` and `measurementEvents(filters: {entity|project})` list them. Instrument state stays on the dataset's anchor.
+A MEASUREMENT event is one time data was acquired (a Head CT, a confocal session): `start`/`end`, an
+optional `protocol` as recipe whose parameters it is checked against, `note`. Of what is on its MEASURES
+mentions, each carrying the `event`; where in an animal is a specimen `part_of` it, or an atlas claim.
+`recordEvent(category: MEASUREMENT, measured:)` writes the event and its mentions at once; an edit leaves
+them in place, a delete takes them with it. `Entity.measurements(inherited, parts)` and
+`events(filters: {category: [MEASUREMENT], entity|project})` list them. Instrument state stays on the dataset's anchor.
 
 ## Projects
 
@@ -233,7 +237,7 @@ A `Project` (name, description) is one piece of work, such as a study. Entities 
 (`addToProject`, many-to-many: an animal can be in two studies); what they are made of comes along,
 as protocol history does. `entities(filters: {project: {project, inherited}})` lists them,
 `projects(filters: {entity})` finds the projects holding an entity or anything it is part of.
-Events (`protocolEvents(filters: {project})`) cover its entities, their parts, and what its members
+Events (`events(filters: {project})`) cover its entities, their parts, and what its members
 are part of; mentions and `Project.scalars` cover its entities and their parts. Deleting a project
 keeps its entities.
 
@@ -274,15 +278,13 @@ kind already naming an entry.
 - `underwent: {protocol, role, after, before, inherited: true}`. Any version of the protocol counts;
   deleted events don't. `inherited` counts an ancestor's events: Cell 12 was
   injected because Mouse 7 was.
-- `Entity.history(inherited)`, `Entity.mentions(verb)`, `Entity.parts`, `Entity.scalars(key)`,
-  `Entity.daysSince(protocol, at)`.
+- `Entity.history(inherited)`, `Entity.mentions(verb)`, `Entity.parts`, `Entity.scalars(key)`.
 - `EntityKind.mentions(verb)`: every channel stained for MAP2, every shape classified as Nucleus.
 - From data: `instanceMentions` / `classMentions(filters: {verb, entity|kind, dataset, tableDataset, sparseDataset, anchor, annotation, annotationCollection, scalar, underwent})`.
   Core never imports `entity/`, so data-side queries live on the mentions, not on the datasets.
-- `InstanceMention.acquiredAt` (the anchor's acquisition window, else its dataset's) and
-  `InstanceMention.daysSince(protocol)`: days post-injection at imaging. **Computed, never stored**:
-  a corrected plating date moves every DIV.
-- `protocolEvents(filters: {protocol (whole family), entity, after, before, current})`.
+- `InstanceMention.acquiredAt` (the anchor's acquisition window, else its dataset's). Days
+  post-injection at imaging is the client's to compute from it and the event's `start`.
+- `events(filters: {category, protocol (whole family), entity, after, before})`.
 
 ## Deletes
 
@@ -295,7 +297,7 @@ kind already naming an entry.
 ## Client (`packages/mikro`)
 
 New documents and a regen. The new structures are `@mikro/entity`, `@mikro/entitykind`,
-`@mikro/protocol`, `@mikro/protocolevent` and `@mikro/scalardataset`. Helpers (proposed):
+`@mikro/protocol`, `@mikro/event` and `@mikro/scalardataset`. Helpers (proposed):
 
 ```python
 mouse = Entity.get_or_create(kind="Animal", reference="mgi:animal/4411", name="Mouse 7")
