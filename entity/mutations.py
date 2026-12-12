@@ -24,6 +24,7 @@ from entity import (
     marking,
     measuring,
     models,
+    planning,
     readouts,
     relations,
     symbols,
@@ -1387,6 +1388,166 @@ def _participant_specs(items: list[ParticipantInput]) -> list[logic.ParticipantS
     ]
 
 
+@strawberry.input(
+    description="Who or what a plan will involve: an entity that exists, or `count` of a kind still to be made"
+)
+class PlannedParticipantInput:
+    role: str = strawberry.field(
+        description="Its role in the protocol; a planned measurement's targets: `target`"
+    )
+    entity: strawberry.ID | None = None
+    kind: strawberry.ID | None = None
+    count: int = 1
+
+
+def _planned(items: list[PlannedParticipantInput]) -> tuple:
+    return tuple(
+        planning.PlannedParticipantSpec(
+            role=p.role,
+            entity=p.entity,
+            kind=str(p.kind) if p.kind else None,
+            count=p.count,
+        )
+        for p in items
+    )
+
+
+def _days(value: float | None) -> datetime.timedelta | None:
+    return None if value is None else datetime.timedelta(days=value)
+
+
+@strawberry.input(
+    description="Plan an event: when (`start`, or `afterPlan` / `afterEvent` + `offsetDays`), what, on which setup, by whom. `everyDays` + `count` plans a repeat"
+)
+class CreatePlannedEventInput:
+    category: enums.EventCategory = enums.EventCategory.PROCEDURE
+    protocol: strawberry.ID | None = strawberry.field(
+        default=None, description="A procedure's: the recipe it will follow"
+    )
+    name: str | None = None
+    start: datetime.datetime | None = None
+    end: datetime.datetime | None = None
+    parameters: strawberry.scalars.JSON | None = None
+    setup: strawberry.ID | None = None
+    assignee: strawberry.ID | None = None
+    project: strawberry.ID | None = None
+    note: str | None = None
+    participants: list[PlannedParticipantInput] | None = None
+    after_plan: strawberry.ID | None = None
+    after_event: strawberry.ID | None = None
+    offset_days: float | None = strawberry.field(
+        default=None,
+        description="Days after what it follows: P60 is 60 after the birth",
+    )
+    every_days: float | None = strawberry.field(
+        default=None, description="A repeat: days between its plans"
+    )
+    count: int = strawberry.field(default=1, description="A repeat: how many plans")
+
+
+def create_planned_event(
+    info: Info, input: CreatePlannedEventInput
+) -> list[types.PlannedEvent]:
+    plans = planning.create_plans(
+        info,
+        planning.PlanSpec(
+            category=input.category.value,
+            protocol=input.protocol,
+            name=input.name,
+            start=input.start,
+            end=input.end,
+            parameters=cast(dict, input.parameters or {}),
+            setup=input.setup,
+            assignee=input.assignee,
+            project=input.project,
+            note=input.note,
+            participants=_planned(input.participants or []),
+            after_plan=input.after_plan,
+            after_event=input.after_event,
+            offset=_days(input.offset_days),
+        ),
+        every=_days(input.every_days),
+        count=input.count,
+    )
+    return cast(list[types.PlannedEvent], plans)
+
+
+@strawberry.input(
+    description="Edit an open plan: what it leaves out stays; moving it moves the plans after it"
+)
+class UpdatePlannedEventInput:
+    id: strawberry.ID
+    name: str | None = strawberry.UNSET
+    start: datetime.datetime | None = strawberry.UNSET
+    end: datetime.datetime | None = strawberry.UNSET
+    parameters: strawberry.scalars.JSON | None = strawberry.UNSET
+    setup: strawberry.ID | None = strawberry.UNSET
+    assignee: strawberry.ID | None = strawberry.UNSET
+    note: str | None = strawberry.UNSET
+    offset_days: float | None = strawberry.UNSET
+    participants: list[PlannedParticipantInput] | None = strawberry.UNSET
+    after_plan: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="Follow another plan from now on; null, follow nothing",
+    )
+
+
+def update_planned_event(
+    info: Info, input: UpdatePlannedEventInput
+) -> types.PlannedEvent:
+    with transaction.atomic():
+        if input.after_plan is not strawberry.UNSET:
+            planning.set_after(info, input.id, input.after_plan)
+        plan = planning.update_plan(
+            info,
+            input.id,
+            name=_kept(input.name),
+            start=_kept(input.start),
+            end=_kept(input.end),
+            parameters=cast(dict, _kept(input.parameters, {})),
+            setup=_kept(input.setup),
+            assignee=_kept(input.assignee),
+            note=_kept(input.note),
+            offset=logic.KEEP
+            if input.offset_days is strawberry.UNSET
+            else _days(input.offset_days),
+            participants=logic.KEEP
+            if input.participants is strawberry.UNSET
+            else _planned(input.participants or []),
+        )
+    return cast(types.PlannedEvent, plan)
+
+
+@strawberry.input(
+    description="Skip or cancel a plan (with why), or open it again. Done is recording its event with `plan`"
+)
+class SetPlannedEventStatusInput:
+    id: strawberry.ID
+    status: enums.PlanStatus
+    reason: str | None = None
+
+
+def set_planned_event_status(
+    info: Info, input: SetPlannedEventStatusInput
+) -> types.PlannedEvent:
+    plan = planning.set_status(info, input.id, input.status.value, input.reason)
+    return cast(types.PlannedEvent, plan)
+
+
+@strawberry.input(
+    description="Delete a plan; the plans after it keep their times and follow nothing"
+)
+class DeletePlannedEventInput:
+    id: strawberry.ID
+
+
+def delete_planned_event(info: Info, input: DeletePlannedEventInput) -> strawberry.ID:
+    plan = get_for_org(models.PlannedEvent, info, pk=input.id)
+    assert_app_may_delete(info, plan)
+    planning.delete_plan(info, input.id)
+    return input.id
+
+
 @strawberry.input(description="An amount: a number in a unit")
 class AmountInput:
     value: float
@@ -1643,6 +1804,10 @@ class RecordEventInput:
         default=None, description="(MEASUREMENT) The data it acquired, and of what"
     )
     note: str | None = None
+    plan: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The plan it does: linked, set DONE, and the plans after it moved to its time",
+    )
     setup: strawberry.ID | None = strawberry.field(
         default=None,
         description="The machine it happened on (a setup). Left out, a measurement takes the one its data's instrument is a revision of; another is refused",
@@ -1669,6 +1834,7 @@ def record_event(info: Info, input: RecordEventInput) -> types.Event:
         ],
         note=input.note,
         setup=input.setup,
+        plan=input.plan,
     )
     return cast(types.Event, event)
 

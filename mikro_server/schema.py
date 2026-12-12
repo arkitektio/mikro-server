@@ -419,6 +419,10 @@ class Query:
         description="List events: procedures done, measurements taken, and what happened on its own"
     )
     event: entity_types.Event = field(description="Get an event by ID")
+    planned_events: list[entity_types.PlannedEvent] = field(
+        description="The lab calendar: plans, soonest first unless ordered otherwise"
+    )
+    planned_event: entity_types.PlannedEvent = field(description="Get a plan by ID")
     projects: list[entity_types.Project] = field(
         description="List projects: pieces of work and the entities they cover. Archived ones only with the `archived` filter",
         field_cls=ActiveListField,
@@ -1671,6 +1675,23 @@ class Mutation:
         scope=DELETE_OWN,
         resolver=entity_mutations.delete_event,
         description="Delete an event, its participations and the mentions filing data under it; its history keeps them",
+    )
+    create_planned_event = mutation(
+        resolver=entity_mutations.create_planned_event,
+        description="Plan an event on the lab calendar, or a repeat of them",
+    )
+    update_planned_event = mutation(
+        resolver=entity_mutations.update_planned_event,
+        description="Edit an open plan; the plans after it move with it",
+    )
+    set_planned_event_status = mutation(
+        resolver=entity_mutations.set_planned_event_status,
+        description="Skip, cancel or reopen a plan",
+    )
+    delete_planned_event = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_planned_event,
+        description="Delete a plan",
     )
     record_stock_check = mutation(
         resolver=entity_mutations.record_stock_check,

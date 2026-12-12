@@ -6,13 +6,14 @@ import kante
 import strawberry
 from arkitekt_datalayer.types import MediaStore
 from django.db.models import Prefetch, Q, QuerySet
+from django.utils import timezone
 from kante.types import Info
 from strawberry import auto
 from strawberry.scalars import JSON
 
 from core import types as core_types
 from core.logic.descriptor_filter import DescriptorOperator
-from core.scoping import get_for_org
+from core.scoping import for_org, get_for_org
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Archive, Client, Task, User
 from core.types.lineage import MeasuredNode
@@ -29,6 +30,7 @@ from entity import (
     measuring,
     models,
     order,
+    planning,
     readouts,
     relations,
     stock,
@@ -853,6 +855,16 @@ class Entity(OrgScoped):
         return cast("list[StockCheck]", list(rows))
 
     @kante.django_field(
+        description="What is planned for it, still to do, soonest first: the next thing to happen to it"
+    )
+    def planned(self, info: Info) -> list["PlannedEvent"]:
+        rows = PlannedEvent.visible(info).filter(
+            participants__entity=cast(models.Entity, self),
+            status=planning.PLANNED,
+        )
+        return cast("list[PlannedEvent]", list(rows.distinct().order_by("start")))
+
+    @kante.django_field(
         description="Its participations in procedures and occurrences, in time order; `inherited` adds those of what it is part of"
     )
     def history(self, info: Info, inherited: bool = True) -> list["Participant"]:
@@ -1418,6 +1430,95 @@ class StockCheck(OrgScoped):
     note: str | None
     creator: User | None
     created_at: datetime.datetime
+
+
+@kante.django_type(
+    models.PlannedParticipant,
+    description="What a plan will involve: an entity, or a count of a kind still to be made",
+)
+class PlannedParticipant(OrgScoped):
+    id: auto
+    role: str
+    entity: Entity | None = kante.django_field(description="One that exists")
+    kind: EntityKind | None = kante.django_field(
+        description="Of what still to be made: 4 slices"
+    )
+    count: int
+
+
+@kante.django_type(
+    models.PlannedEvent,
+    filters=filters.PlannedEventFilter,
+    pagination=True,
+    ordering=order.PlannedEventOrder,
+    description="An event still to happen, on the lab calendar. Recording an event with `plan` does it",
+)
+class PlannedEvent(OrgScoped):
+    id: auto
+    category: enums.EventCategory
+    status: enums.PlanStatus
+    name: str | None
+    protocol: Protocol | None
+    start: datetime.datetime
+    end: datetime.datetime | None
+    parameters: JSON = kante.django_field(
+        description="Values its event will start from"
+    )
+    setup: core_types.Setup | None = kante.django_field(
+        description="The machine it is booked on"
+    )
+    assignee: User | None = kante.django_field(description="Who will do it")
+    project: "Project | None"
+    note: str | None
+    reason: str | None = kante.django_field(
+        description="Why it was skipped or cancelled"
+    )
+    event: Event | None = kante.django_field(description="The event that did it")
+    after_plan: "PlannedEvent | None" = kante.django_field(
+        description="The plan it follows: it starts `offsetDays` after that one (its event, once done)"
+    )
+    after_event: Event | None = kante.django_field(
+        description="The event it follows: it starts `offsetDays` after"
+    )
+    series: strawberry.ID | None = kante.django_field(
+        description="Shared by the plans of one repeat"
+    )
+    participants: list[PlannedParticipant]
+    created_at: datetime.datetime
+
+    @staticmethod
+    def visible(info: Info) -> QuerySet:
+        """An org's plans, without those of protocols the user is blind to."""
+        hidden = blinding.view_of(info).protocols
+        return for_org(models.PlannedEvent, info).exclude(protocol_id__in=hidden)
+
+    @classmethod
+    def get_queryset(cls, queryset: QuerySet, info: Info, **kwargs: object) -> QuerySet:
+        hidden = blinding.view_of(info).protocols
+        scoped = super().get_queryset(queryset, info, **kwargs)
+        return scoped.exclude(protocol_id__in=hidden)
+
+    @kante.django_field(description="Days after what it follows it starts")
+    def offset_days(self, info: Info) -> float | None:
+        offset = cast(models.PlannedEvent, self).offset
+        return None if offset is None else offset.total_seconds() / 86400
+
+    @kante.django_field(description="Still to do, and its time is past")
+    def overdue(self, info: Info) -> bool:
+        return planning.overdue(cast(models.PlannedEvent, self), timezone.now())
+
+    @kante.django_field(
+        description="Other open plans booked on its setup at an overlapping time (one without an end books an hour): a warning, not a refusal"
+    )
+    def conflicts(self, info: Info) -> list["PlannedEvent"]:
+        rows = planning.conflicts(cast(models.PlannedEvent, self))
+        hidden = blinding.view_of(info).protocols
+        return cast("list[PlannedEvent]", list(rows.exclude(protocol_id__in=hidden)))
+
+    @kante.django_field(description="The open plans that follow it")
+    def followers(self, info: Info) -> list["PlannedEvent"]:
+        rows = cast(models.PlannedEvent, self).followers.all()  # pyright: ignore[reportAttributeAccessIssue]
+        return cast("list[PlannedEvent]", list(rows))
 
 
 @kante.django_type(models.Participant, description="An entity in a role of an event")

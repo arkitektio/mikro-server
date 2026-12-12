@@ -135,6 +135,23 @@ class EventCategoryChoices(models.TextChoices):
 @strawberry.enum(
     description="What an event is: a PROCEDURE (a protocol done), a MEASUREMENT (data acquired), an OCCURRENCE (it happened)"
 )
+class PlanStatusChoices(models.TextChoices):
+    PLANNED = "PLANNED", "Still to do"
+    DONE = "DONE", "Done: its event is recorded"
+    SKIPPED = "SKIPPED", "Not done this time; the plans after it stand"
+    CANCELLED = "CANCELLED", "Not done, and not going to be"
+
+
+@strawberry.enum(
+    description="Where a plan stands: PLANNED, DONE (its event recorded), SKIPPED or CANCELLED"
+)
+class PlanStatus(str, Enum):
+    PLANNED = "PLANNED"
+    DONE = "DONE"
+    SKIPPED = "SKIPPED"
+    CANCELLED = "CANCELLED"
+
+
 class EventCategory(str, Enum):
     PROCEDURE = "PROCEDURE"
     MEASUREMENT = "MEASUREMENT"

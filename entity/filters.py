@@ -4,6 +4,7 @@ import kante
 import strawberry
 import strawberry_django
 from django.db.models import Exists, OuterRef, Q, QuerySet
+from django.utils import timezone
 from kante.types import Info
 from strawberry import auto
 from strawberry_django.filters import FilterLookup
@@ -619,6 +620,60 @@ class ProtocolFilter(IdsFilterMixin, OwnedFilterMixin):
     )
     def playable_by(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}id__in": logic.playable_protocol_ids(info, str(value))})
+
+
+@kante.filter_type(models.PlannedEvent)
+class PlannedEventFilter(IdsFilterMixin):
+    id: auto
+    series: auto
+
+    @kante.filter_field(description="Only plans still running at or after this time")
+    def from_(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
+        return Q(**{f"{prefix}end__gte": value}) | Q(
+            **{f"{prefix}end__isnull": True, f"{prefix}start__gte": value}
+        )
+
+    @kante.filter_field(description="Only plans starting before this time")
+    def to(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
+        return Q(**{f"{prefix}start__lt": value})
+
+    @kante.filter_field(description="Only plans in these states")
+    def status(self, info: Info, value: list[enums.PlanStatus], prefix: str) -> Q:
+        return Q(**{f"{prefix}status__in": [s.value for s in value]})
+
+    @kante.filter_field(description="Only plans of these categories")
+    def category(self, info: Info, value: list[enums.EventCategory], prefix: str) -> Q:
+        return Q(**{f"{prefix}category__in": [c.value for c in value]})
+
+    @kante.filter_field(description="Only plans assigned to these users")
+    def assignees(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
+        return Q(**{f"{prefix}assignee_id__in": value})
+
+    @kante.filter_field(description="Only plans booked on these setups")
+    def setups(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
+        return Q(**{f"{prefix}setup_id__in": value})
+
+    @kante.filter_field(description="Only plans of these projects")
+    def projects(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
+        return Q(**{f"{prefix}project_id__in": value})
+
+    @kante.filter_field(description="Only plans following these protocols")
+    def protocols(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
+        return Q(**{f"{prefix}protocol_id__in": value})
+
+    @kante.filter_field(description="Only plans involving one of these entities")
+    def entities(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
+        plans = models.PlannedParticipant.objects.filter(entity_id__in=value)
+        return Q(**{f"{prefix}pk__in": plans.values("plan_id")})
+
+    @kante.filter_field(
+        description="true: only plans still to do whose time is past; false: the others"
+    )
+    def overdue(self, info: Info, value: bool, prefix: str) -> Q:
+        from entity import planning
+
+        late = planning.overdue_q(timezone.now(), prefix)
+        return late if value else ~late
 
 
 @kante.filter_type(models.Event)

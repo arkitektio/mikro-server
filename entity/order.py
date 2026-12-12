@@ -126,6 +126,12 @@ class EventOrder:
     created_at: auto
 
 
+@strawberry_django.order_type(models.PlannedEvent)
+class PlannedEventOrder:
+    start: auto
+    created_at: auto
+
+
 @strawberry_django.order_type(models.Project)
 class ProjectOrder:
     name: auto

@@ -1405,6 +1405,140 @@ class StockCheck(Trashable):
         ordering = ["at", "pk"]
 
 
+class PlannedEvent(Trashable):
+    """An event still to happen: the lab calendar. Never an event: doing it records one, linked back."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    category = TextChoicesField(
+        choices_enum=enums.EventCategoryChoices,  # pyright: ignore[reportCallIssue]
+        default=enums.EventCategoryChoices.PROCEDURE,
+    )
+    protocol = models.ForeignKey(
+        Protocol,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="plans",
+        help_text="The recipe it will follow, as it is when done",
+    )
+    name = models.CharField(max_length=1000, null=True, blank=True)
+    start = models.DateTimeField(help_text="When it should begin")
+    end = models.DateTimeField(null=True, blank=True)
+    parameters = models.JSONField(
+        default=dict, help_text="Values the event will start from"
+    )
+    setup = models.ForeignKey(
+        "core.Setup",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="plans",
+        help_text="The machine it is booked on",
+    )
+    assignee = models.ForeignKey(
+        get_user_model(),
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="assigned_plans",
+    )
+    project = models.ForeignKey(
+        Project,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="plans",
+    )
+    note = models.TextField(null=True, blank=True)
+    status = TextChoicesField(
+        choices_enum=enums.PlanStatusChoices,  # pyright: ignore[reportCallIssue]
+        default=enums.PlanStatusChoices.PLANNED,
+    )
+    reason = models.TextField(
+        null=True, blank=True, help_text="Why it was skipped or cancelled"
+    )
+    event = models.ForeignKey(
+        Event,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="plans",
+        help_text="The event that did it",
+    )
+    after_plan = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="followers",
+        help_text="The plan it follows: its start is that one's (its event's, once done) plus `offset`",
+    )
+    after_event = models.ForeignKey(
+        Event,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="followers",
+        help_text="The event it follows: its start is that one's plus `offset`",
+    )
+    offset = models.DurationField(null=True, blank=True)
+    series = models.UUIDField(
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Shared by the plans of a repeat",
+    )
+    creator = models.ForeignKey(
+        get_user_model(), on_delete=models.SET_NULL, null=True, blank=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    provenance = ProvenanceField()
+
+    comments = Comments()
+
+    class Meta(Trashable.Meta):
+        ordering = ["start", "pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(after_plan__isnull=True) | Q(after_event__isnull=True),
+                name="a_plan_follows_one_thing",
+            ),
+            UniqueLive("event", name="one_plan_per_event"),
+        ]
+
+
+class PlannedParticipant(Trashable):
+    """What a plan will involve: an entity that exists, or `count` of a kind still to be made."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    plan = models.ForeignKey(
+        PlannedEvent, on_delete=models.CASCADE, related_name="participants"
+    )
+    role = models.CharField(
+        max_length=200, help_text="Its role; a planned measurement's targets, `target`"
+    )
+    entity = models.ForeignKey(
+        Entity,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="planned_participations",
+    )
+    kind = models.ForeignKey(
+        EntityKind, on_delete=models.CASCADE, null=True, blank=True, related_name="+"
+    )
+    count = models.PositiveIntegerField(default=1)
+    provenance = ProvenanceField()
+
+    class Meta(Trashable.Meta):
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(entity__isnull=False) | Q(kind__isnull=False),
+                name="a_planned_participant_is_an_entity_or_a_kind",
+            )
+        ]
+
+
 class ParticipantSource(Trashable):
     """That one participant of an event was made from another of the same event: a slice from its brain, a pup from its parents."""
 

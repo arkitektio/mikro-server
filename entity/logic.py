@@ -1501,6 +1501,7 @@ def record_event(
     measured: Sequence["MeasuredSpec"] = (),
     note: str | None = None,
     setup: str | None = None,
+    plan: str | None = None,
 ) -> models.Event:
     """One event, and its participants (OUT entities named by kind are made with it) or, a measurement, its data.
 
@@ -1557,6 +1558,10 @@ def record_event(
             )
         if measured:
             _check_setup(event)
+        if plan is not None:
+            from entity import planning
+
+            planning.fulfil(info, plan, event)
     return event
 
 
@@ -1693,6 +1698,9 @@ def delete_event(info: Info, event: str) -> None:
     with channel_facts.batched(), transaction.atomic():
         # Trashed ones too: they point at it.
         models.InstanceMention.all_objects.filter(event=found).delete()
+        from entity import planning
+
+        planning.reopen_for(found)
         found.delete()
 
 
