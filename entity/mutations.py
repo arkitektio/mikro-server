@@ -1995,6 +1995,10 @@ class UpdateEventInput:
         default=strawberry.UNSET,
         description="The machine it happened on; null, none. A measurement's must be its data's",
     )
+    plan: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The plan it did, linked afterwards: an uploaded measurement that was planned",
+    )
 
 
 def update_event(info: Info, input: UpdateEventInput) -> types.Event:
@@ -2012,6 +2016,7 @@ def update_event(info: Info, input: UpdateEventInput) -> types.Event:
         else _participant_specs(input.participants or []),
         note=_kept(input.note),
         setup=_kept(input.setup),
+        plan=input.plan,
     )
     return cast(types.Event, event)
 

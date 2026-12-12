@@ -337,6 +337,18 @@ def fulfil(info: Info, plan_id: str, event: models.Event) -> None:
     reflow(plan)
 
 
+def event_moved(event: models.Event) -> None:
+    """An event's time corrected: the open plans after it, or after the plan it did, move with it."""
+    for plan in models.PlannedEvent.objects.filter(event=event):
+        reflow(plan)
+    for follower in models.PlannedEvent.objects.filter(
+        after_event=event, status=PLANNED
+    ):
+        _timed(follower)
+        follower.save(update_fields=["start", "end"])
+        reflow(follower)
+
+
 def reopen_for(event: models.Event) -> None:
     """An event deleted: the plan it did is still to do."""
     models.PlannedEvent.objects.filter(event=event).update(event=None, status=PLANNED)

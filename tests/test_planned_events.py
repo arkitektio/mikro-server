@@ -93,6 +93,13 @@ async def test_plans_follow_a_birth_and_move_when_one_is_done_late(
     assert moved["start"].startswith("2027-03-05T09:00")
     assert "not still to do" in await refused(ctx, EVENT, {"input": done})
 
+    # Its time corrected afterwards: the plan after it moves again.
+    fix = "mutation U($input: UpdateEventInput!) { updateEvent(input: $input) { id } }"
+    moved_back = {"id": event_id, "start": "2027-03-03T09:00:00Z"}
+    await run(ctx, fix, {"input": moved_back})
+    moved = (await run(ctx, READ, {"id": next_day["id"]}))["plannedEvent"]
+    assert moved["start"].startswith("2027-03-04T09:00")
+
     # Its event deleted, the plan is still to do.
     await run(ctx, DELETE, {"input": {"id": event_id}})
     read = (await run(ctx, READ, {"id": at_p60["id"]}))["plannedEvent"]

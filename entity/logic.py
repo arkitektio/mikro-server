@@ -1598,6 +1598,7 @@ def update_event(
     participants: Sequence[ParticipantSpec] = KEEP,
     note: str | None = KEEP,
     setup: str | None = KEEP,
+    plan: str | None = None,
 ) -> models.Event:
     """Edit an event in place; what is left out (``KEEP``) stays.
 
@@ -1651,6 +1652,12 @@ def update_event(
         found.save()
         if setup is not KEEP and found.category == MEASUREMENT:
             _check_setup(found)
+        from entity import planning
+
+        if plan is not None:
+            planning.fulfil(info, plan, found)
+        if start is not KEEP:
+            planning.event_moved(found)
         # After the event: its participants' history rows follow the version they belong to.
         if participants is not KEEP and found.category != MEASUREMENT:
             roles, values = _checked_participants(found.protocol, version, participants)

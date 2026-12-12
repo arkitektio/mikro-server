@@ -1474,9 +1474,6 @@ class PlannedEvent(OrgScoped):
         description="Why it was skipped or cancelled"
     )
     event: Event | None = kante.django_field(description="The event that did it")
-    after_plan: "PlannedEvent | None" = kante.django_field(
-        description="The plan it follows: it starts `offsetDays` after that one (its event, once done)"
-    )
     after_event: Event | None = kante.django_field(
         description="The event it follows: it starts `offsetDays` after"
     )
@@ -1498,6 +1495,17 @@ class PlannedEvent(OrgScoped):
         scoped = super().get_queryset(queryset, info, **kwargs)
         return scoped.exclude(protocol_id__in=hidden)
 
+    @kante.django_field(
+        description="The plan it follows: it starts `offsetDays` after that one (its event, once done); null for a user blind to its protocol"
+    )
+    def after_plan(self, info: Info) -> "PlannedEvent | None":
+        before = cast(models.PlannedEvent, self).after_plan_id  # pyright: ignore[reportAttributeAccessIssue]
+        if before is None:
+            return None
+        return cast(
+            "PlannedEvent | None", PlannedEvent.visible(info).filter(pk=before).first()
+        )
+
     @kante.django_field(description="Days after what it follows it starts")
     def offset_days(self, info: Info) -> float | None:
         offset = cast(models.PlannedEvent, self).offset
@@ -1517,7 +1525,9 @@ class PlannedEvent(OrgScoped):
 
     @kante.django_field(description="The open plans that follow it")
     def followers(self, info: Info) -> list["PlannedEvent"]:
-        rows = cast(models.PlannedEvent, self).followers.all()  # pyright: ignore[reportAttributeAccessIssue]
+        rows = PlannedEvent.visible(info).filter(
+            after_plan=cast(models.PlannedEvent, self)
+        )
         return cast("list[PlannedEvent]", list(rows))
 
 

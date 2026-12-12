@@ -89,10 +89,11 @@ origin?
 - `createPlannedEvent`: one plan, or a repeat (`everyDays` + `count`, one series).
   `updatePlannedEvent` (including `afterPlan`, with a cycle refused), `setPlannedEventStatus`,
   `deletePlannedEvent` (the plans after it keep their times).
-- **Doing a plan:** `recordEvent(input: {plan})`, in the same transaction:
+- **Doing a plan:** `recordEvent(input: {plan})`, or `updateEvent(input: {plan})` for an event
+  recorded without it (an uploaded measurement). In the same transaction:
   - it checks the plan is still to do and of the same category;
   - it sets DONE and moves the plans after it.
-  - Deleting that event reopens the plan.
+  - Correcting that event's `start` moves them again. Deleting it reopens the plan.
   - A planned measurement's participants are targets: the client fills `measured`, and the event
     gets no participants.
 - **Reads:**
