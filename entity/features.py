@@ -19,7 +19,7 @@ from arkitekt_service.service.requires import Json
 from django.db.models import Count, Model, Q
 
 from core import models as core_models
-from entity import enums, models
+from entity import enums, models, symbols
 
 GENERAL = enums.GENERAL_FEATURE
 FEATURE_KEY = re.compile(enums.FEATURE_KEY_PATTERN)
@@ -145,8 +145,20 @@ def _links(kind: models.EntityKind, key: str) -> tuple[Q, Q]:
     return Q(entity__kind=kind, feature=key), Q(kind=kind, feature=key)
 
 
+def _symbol(given: str | dict | None, held: dict | None) -> dict | None:
+    """A feature's symbol as stored (source, hash, tree); a source it already has is not parsed again."""
+    source = given.get("source") if isinstance(given, dict) else given
+    if not source:
+        return None
+    if held and held.get("source") == source:
+        return held
+    tree, digest = symbols.parse(source)
+    return {"source": source, "hash": digest, "tree": tree}
+
+
 def set_kind_features(kind: models.EntityKind, features: list[dict]) -> None:
     """Declare a kind's features. One still named by a link stays, and the links a feature holds keep fitting it."""
+    held = {f["key"]: f.get("symbol") for f in kind.features or []}
     normalized = [
         {
             "key": f["key"],
@@ -167,6 +179,7 @@ def set_kind_features(kind: models.EntityKind, features: list[dict]) -> None:
                 }
                 for linkable in f.get("linkables") or []
             ],
+            "symbol": _symbol(f.get("symbol"), held.get(f["key"])),
         }
         for f in features
     ]

@@ -139,6 +139,9 @@ class KindFeature:
     linkables: list[FeatureLinkable] = strawberry.field(
         description="What may be it; empty takes anything. Data about the feature needs none of these"
     )
+    symbol: "KindSymbol | None" = strawberry.field(
+        default=None, description="What it is drawn as; null: drawn by its name"
+    )
 
     @strawberry.field(description="The feature it is part of, by key")
     def parent(self) -> str | None:
@@ -147,6 +150,14 @@ class KindFeature:
     @strawberry.field(description="Whether it is the implicit whole thing")
     def general(self) -> bool:
         return self.key == features.GENERAL
+
+
+def _feature_symbol(stored: dict | None) -> "KindSymbol | None":
+    if not stored:
+        return None
+    return KindSymbol(
+        source=stored["source"], hash=stored["hash"], component_tree=stored["tree"]
+    )
 
 
 def kind_features(kind: models.EntityKind) -> list[KindFeature]:
@@ -170,6 +181,7 @@ def kind_features(kind: models.EntityKind) -> list[KindFeature]:
                 )
                 for linkable in f.get("linkables") or []
             ],
+            symbol=_feature_symbol(f.get("symbol")),
         )
         for f in features.declared(kind)
     ]

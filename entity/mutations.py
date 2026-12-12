@@ -930,6 +930,10 @@ class KindFeatureInput:
     linkables: list[FeatureLinkableInput] | None = strawberry.field(
         default=None, description="What may be it; none takes anything"
     )
+    symbol: str | None = strawberry.field(
+        default=None,
+        description='What it is drawn as: a logo blok in BSX (`<Blok context="logo">`), as a kind\'s symbol. Left out, it has none',
+    )
 
 
 @strawberry.input(
@@ -1076,6 +1080,7 @@ def _feature(f: KindFeatureInput) -> dict:
             }
             for linkable in f.linkables or []
         ],
+        "symbol": f.symbol,
     }
 
 
