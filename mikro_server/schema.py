@@ -275,7 +275,7 @@ class Query:
 
     comments_for: list[comment_types.Comment] = field(
         resolver=comment_api.comments_for,
-        description="The threads on an object (an entity, kind, event, protocol, project or dataset), oldest first: comments answering none, each with its replies. `resolved` keeps open (false) or resolved (true) ones",
+        description="The threads on an object (an entity, kind, event, protocol, project, dataset, annotation or collection), oldest first: comments answering none, each with its replies. `resolved` keeps open (false) or resolved (true) ones",
     )
     mentioning_me: list[comment_types.Comment] = field(
         resolver=comment_api.mentioning_me,

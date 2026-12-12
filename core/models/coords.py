@@ -59,6 +59,7 @@ and the on-disk shape are deliberately not the same document.
 
 from typing import TYPE_CHECKING
 
+from arkitekt_service.comments.fields import Comments
 from arkitekt_service.service.described import Described
 from authentikate.models import Organization
 from django.contrib.auth import get_user_model
@@ -780,6 +781,8 @@ class MeshCollection(Described, MadeWith, Assigned):
 
     provenance = ProvenanceField()
 
+    comments = Comments()
+
     class Meta:
         """Meta options for the mesh collection."""
 
@@ -903,6 +906,8 @@ class NetworkCollection(Described, MadeWith, Assigned):
     )
 
     provenance = ProvenanceField()
+
+    comments = Comments()
 
     class Meta(Described.Meta, MadeWith.Meta, Assigned.Meta):
         """Meta options for the network collection."""

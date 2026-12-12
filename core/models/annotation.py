@@ -14,6 +14,7 @@ the shape.
 import uuid
 from typing import TYPE_CHECKING
 
+from arkitekt_service.comments.fields import Comments
 from arkitekt_service.service.described import Described
 from authentikate.models import Organization
 from django.contrib.auth import get_user_model
@@ -165,6 +166,8 @@ class AnnotationCollection(Described, MadeWith):
         help_text="The assigner of the creating task, denormalized for fast filtering",
     )
     provenance = ProvenanceField()
+
+    comments = Comments()
 
     class Meta(Described.Meta, MadeWith.Meta):
         """Meta options for the annotation collection."""
@@ -340,6 +343,8 @@ class Annotation(Described, MadeWith):
     )
 
     provenance = ProvenanceField()
+
+    comments = Comments()
 
     class Meta(Described.Meta, MadeWith.Meta):
         """Meta options for the annotation: the two search indexes.
