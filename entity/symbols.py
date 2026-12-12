@@ -38,3 +38,12 @@ def set_symbol(kind: models.EntityKind, source: str | None) -> None:
     tree, digest = parse(source) if source else (None, None)
     kind.symbol, kind.symbol_tree, kind.symbol_hash = source or None, tree, digest
     kind.save(update_fields=["symbol", "symbol_tree", "symbol_hash"])
+
+
+def set_protocol_symbol(protocol: models.Protocol, source: str | None) -> None:
+    """Draw `protocol` with `source`; None takes it away. Written past its history: a look is no version."""
+    tree, digest = parse(source) if source else (None, None)
+    values = dict(symbol=source or None, symbol_tree=tree, symbol_hash=digest)
+    models.Protocol.objects.filter(pk=protocol.pk).update(**values)
+    for name, value in values.items():
+        setattr(protocol, name, value)

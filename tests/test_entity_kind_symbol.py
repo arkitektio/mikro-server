@@ -31,3 +31,32 @@ async def test_a_kind_is_drawn_by_its_symbol(
 
     cleared = await run(ctx, SET, {"id": mouse, "symbol": None})
     assert cleared["updateEntityKind"]["symbol"] is None
+
+
+async def test_a_protocol_is_drawn_by_its_symbol_without_a_new_version(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    made = await run(
+        ctx,
+        "mutation C($input: CreateProtocolInput!) { createProtocol(input: $input) { id symbol { hash } version { number } } }",
+        {"input": {"name": "Perfusion", "symbol": LOGO.format("brand-soft")}},
+    )
+    protocol = made["createProtocol"]
+    assert protocol["symbol"]["hash"].startswith("sha256:")
+    assert protocol["version"]["number"] == 1
+
+    update = "mutation U($input: UpdateProtocolInput!) { updateProtocol(input: $input) { symbol { hash } version { number } } }"
+    redrawn = await run(
+        ctx, update, {"input": {"id": protocol["id"], "symbol": LOGO.format("brand")}}
+    )
+    assert redrawn["updateProtocol"]["symbol"]["hash"] != protocol["symbol"]["hash"]
+    assert redrawn["updateProtocol"]["version"]["number"] == 1, "a look is no version"
+    with pytest.raises(AssertionError):
+        await run(
+            ctx,
+            update,
+            {"input": {"id": protocol["id"], "symbol": LOGO.format("#ff0000")}},
+        )
+    cleared = await run(ctx, update, {"input": {"id": protocol["id"], "symbol": ""}})
+    assert cleared["updateProtocol"]["symbol"] is None

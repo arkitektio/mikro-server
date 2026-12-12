@@ -1235,6 +1235,7 @@ class CreateProtocolInputModel(BaseModel):
     roles: list[RoleModel] | None = None
     parameters: list[ParameterModel] | None = None
     action: str | None = None
+    symbol: str | None = None
 
 
 @kante.pydantic_input(
@@ -1287,27 +1288,30 @@ class CreateProtocolInput:
     action: str | None = strawberry.field(
         default=None, description="The rekuest action that performs it, if an app does"
     )
+    symbol: str | None = strawberry.field(
+        default=None,
+        description='What it is drawn as: a LOGO blok in BSX (`<Blok context="logo">`), as a kind\'s symbol',
+    )
 
 
 def create_protocol(info: Info, input: CreateProtocolInput) -> types.Protocol:
     model = input.to_pydantic()
-    return cast(
-        types.Protocol,
-        logic.create_protocol(
-            info,
-            name=model.name,
-            description=model.description,
-            document=model.document,
-            roles=[
-                r.model_dump(mode="json", exclude_none=True) for r in model.roles or []
-            ],
-            parameters=[
-                p.model_dump(mode="json", exclude_none=True)
-                for p in model.parameters or []
-            ],
-            action=model.action,
-        ),
+    if model.symbol:
+        symbols.parse(model.symbol)  # refused before anything is made
+    protocol = logic.create_protocol(
+        info,
+        name=model.name,
+        description=model.description,
+        document=model.document,
+        roles=[r.model_dump(mode="json", exclude_none=True) for r in model.roles or []],
+        parameters=[
+            p.model_dump(mode="json", exclude_none=True) for p in model.parameters or []
+        ],
+        action=model.action,
     )
+    if model.symbol:
+        symbols.set_protocol_symbol(protocol, model.symbol)
+    return cast(types.Protocol, protocol)
 
 
 @strawberry.input(description="Delete a protocol no event cites")
@@ -1843,6 +1847,7 @@ class UpdateProtocolInputModel(BaseModel):
     parameters: list[ParameterModel] | None = None
     action: str | None = None
     change: str | None = None
+    symbol: str | None = None
 
 
 @prose_errors
@@ -1860,6 +1865,10 @@ class UpdateProtocolInput:
     action: str | None = None
     change: str | None = strawberry.field(
         default=None, description="What changed, in a few words: kept with the version"
+    )
+    symbol: str | None = strawberry.field(
+        default=None,
+        description='What it is drawn as: a LOGO blok in BSX; "" takes it away. A look, so no new version',
     )
 
 
@@ -1884,6 +1893,8 @@ def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
         action=model.action,
         change=model.change,
     )
+    if model.symbol is not None:
+        symbols.set_protocol_symbol(protocol, model.symbol or None)
     return cast(types.Protocol, protocol)
 
 

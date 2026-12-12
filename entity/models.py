@@ -1308,9 +1308,26 @@ class Protocol(Described, Made):
         blank=True,
         help_text="The rekuest action that performs it, if an app does",
     )
+    symbol = models.TextField(
+        null=True,
+        blank=True,
+        help_text="What it is drawn as: a LOGO blok in BSX. A look, no version of it",
+    )
+    symbol_tree = models.JSONField(
+        null=True, blank=True, help_text="Its symbol parsed: a list of roots"
+    )
+    symbol_hash = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        help_text="`sha256:` of what its symbol draws",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
-    provenance = ProvenanceField()
+    # The symbol is how it looks, not what it says: no version of it.
+    provenance = ProvenanceField(
+        excluded_fields=["symbol", "symbol_tree", "symbol_hash"]
+    )
 
     comments = Comments()
 

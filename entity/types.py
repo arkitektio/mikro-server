@@ -382,7 +382,7 @@ class KindBehaviour:
     )
 
 
-@strawberry.type(description="What a kind is drawn as: a LOGO blok")
+@strawberry.type(description="What a kind or a protocol is drawn as: a LOGO blok")
 class KindSymbol:
     source: str = strawberry.field(description="The blok in BSX")
     hash: str = strawberry.field(
@@ -1137,6 +1137,20 @@ class Protocol(OrgScoped):
     id: auto
     name: str
     description: str | None
+
+    @kante.django_field(
+        description="What it is drawn as, as a kind is; null: drawn by its name",
+        only=["symbol", "symbol_tree", "symbol_hash"],
+    )
+    def symbol(self, root: models.Protocol, info: Info) -> KindSymbol | None:
+        if not root.symbol:
+            return None
+        return KindSymbol(
+            source=root.symbol,
+            hash=cast(str, root.symbol_hash),
+            component_tree=root.symbol_tree,
+        )
+
     document: JSON | None = kante.django_field(
         description="The written procedure: a rich-text document (Plate nodes); `description` holds its text"
     )
