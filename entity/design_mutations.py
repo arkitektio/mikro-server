@@ -81,7 +81,7 @@ class BlindToInput:
     protocol: strawberry.ID
     hide: enums.BlindHide = enums.BlindHide.USED
     roles: list[str] | None = strawberry.field(
-        default=None, description="Roles withheld besides the APPLIED ones (USED)"
+        default=None, description="Roles withheld besides the IN ones (USED)"
     )
 
 

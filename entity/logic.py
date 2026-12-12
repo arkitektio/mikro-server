@@ -6,7 +6,7 @@ import json
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from django.db import IntegrityError, transaction
 from django.db.models import Case, DateField, Exists, OuterRef, Q, QuerySet, Value, When
@@ -24,6 +24,9 @@ from entity import ancestry, containment, enums, features, measuring, models, re
 from entity import tags as kind_tags
 from kanne_server.registry import get_registry
 from kanne_server.scalars import normalize_compact_units, parse_unit
+
+if TYPE_CHECKING:
+    from entity.blinding import View
 
 #: A kind key: one word.
 KIND_KEY = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
@@ -1241,6 +1244,26 @@ def _check_declarations(info: Info, roles: list[dict], parameters: list[dict]) -
             raise ValueError(
                 f"Role `{role['key']}` takes at most {role['max']} but at least {role['min']}"
             )
+    declared = roles_of(roles)
+    for role in roles:
+        sources = role.get("made_from") or []
+        if not sources:
+            role.pop("made_from", None)
+            continue
+        if role["direction"] == "IN":
+            raise ValueError(
+                f"Role `{role['key']}` is IN: only an OUT or THROUGH role is made from others"
+            )
+        for key in sources:
+            source = declared.get(key)
+            if source is None or key == role["key"]:
+                raise ValueError(
+                    f"Role `{role['key']}` is made from `{key}`, which is no other role of the protocol"
+                )
+            if source["direction"] == "OUT":
+                raise ValueError(
+                    f"Role `{role['key']}` is made from `{key}`, an OUT role: made from what went in or through"
+                )
 
 
 def _comparable(value: object) -> object:
@@ -1381,6 +1404,10 @@ class ParticipantSpec:
     name: str | None = None
     part_of: str | None = None
     reference: str | None = None
+    #: What other participants of the same call name it by in `made_from`; unset, its entity's id.
+    key: str | None = None
+    #: (OUT, THROUGH) the participants it was made from, by key: overrides its role's `made_from`.
+    made_from: tuple[str, ...] | None = None
 
 
 PROCEDURE = enums.EventCategoryChoices.PROCEDURE.value
@@ -1461,8 +1488,11 @@ def record_event(
             note=note,
             creator=ctx.user,
         )
-        for spec, own in zip(participants, values, strict=True):
+        made = [
             _participate(info, ctx, event, roles, spec, own)
+            for spec, own in zip(participants, values, strict=True)
+        ]
+        _link_sources(event, roles, list(zip(participants, made, strict=True)))
         for item in measured:
             create_instance_mention(
                 info,
@@ -1539,6 +1569,7 @@ def update_event(
             roles, values = _checked_participants(found.protocol, version, participants)
             held = {(p.role, p.entity_id): p for p in found.participants.all()}  # pyright: ignore[reportAttributeAccessIssue]
             kept: set[int] = set()
+            pairs: list[tuple[ParticipantSpec, models.Participant]] = []
             for spec, own in zip(participants, values, strict=True):
                 same = (
                     held.get((spec.role, int(spec.entity)))
@@ -1546,15 +1577,20 @@ def update_event(
                     else None
                 )
                 if same is None:
-                    _participate(info, ctx, found, roles, spec, own)
+                    pairs.append(
+                        (spec, _participate(info, ctx, found, roles, spec, own))
+                    )
                     continue
                 kept.add(same.pk)
+                pairs.append((spec, same))
                 if same.parameters != own:
                     same.parameters = own
                     same.save(update_fields=["parameters"])
             for gone in held.values():
                 if gone.pk not in kept:
                     gone.delete()
+            models.ParticipantSource.objects.filter(participant__event=found).delete()
+            _link_sources(found, roles, pairs)
     return found
 
 
@@ -1590,10 +1626,10 @@ def _checked_parameters(
 
 
 def _occurrence_roles(participants: Sequence[ParticipantSpec]) -> dict[str, dict]:
-    """An occurrence's roles, as its participants name them: OUT for what it brought out (a litter), else ACTED_ON."""
+    """An occurrence's roles, as its participants name them: OUT for what it brought out (a litter), else THROUGH."""
     roles: dict[str, dict] = {}
     for spec in participants:
-        direction = "ACTED_ON" if spec.entity is not None else "OUT"
+        direction = "THROUGH" if spec.entity is not None else "OUT"
         role = roles.setdefault(
             spec.role, {"key": spec.role, "direction": direction, "kinds": []}
         )
@@ -1636,6 +1672,10 @@ def _checked_participants(
         if new and role["direction"] != "OUT":
             raise ValueError(
                 f"Only an OUT role brings out a new entity; `{spec.role}` is {role['direction']}"
+            )
+        if spec.made_from is not None and role["direction"] == "IN":
+            raise ValueError(
+                f"Only an OUT or THROUGH participant is made from others; `{spec.role}` is IN"
             )
         values.append(
             checked_values(
@@ -1714,11 +1754,70 @@ def _participate(
     )
 
 
+def _link_sources(
+    event: models.Event,
+    roles: dict[str, dict],
+    pairs: list[tuple[ParticipantSpec, models.Participant]],
+) -> None:
+    """What each OUT and THROUGH participant was made from: its own `made_from`, else its role's.
+
+    An occurrence's roles declare none: what it brought out was made from what went through it
+    (a litter from its parents).
+    """
+    by_key: dict[str, models.Participant] = {}
+    by_role: dict[str, list[models.Participant]] = {}
+    for spec, made in pairs:
+        by_key[spec.key or str(made.entity_id)] = made  # pyright: ignore[reportAttributeAccessIssue]
+        by_role.setdefault(made.role, []).append(made)
+    links: list[models.ParticipantSource] = []
+    for spec, made in pairs:
+        role = roles[made.role]
+        if role["direction"] == "IN":
+            continue
+        if spec.made_from is not None:
+            unknown = sorted(set(spec.made_from) - set(by_key))
+            if unknown:
+                raise ValueError(
+                    f"`madeFrom` names no participant of this event: {', '.join(unknown)} (a participant's `key`, else its entity's id)"
+                )
+            sources = [by_key[key] for key in spec.made_from]
+        elif event.protocol_id is not None:  # pyright: ignore[reportAttributeAccessIssue]
+            sources = [
+                p for key in role.get("made_from") or [] for p in by_role.get(key, [])
+            ]
+        elif role["direction"] == "OUT":
+            sources = _of_direction(by_role, roles, "THROUGH")
+        else:
+            sources = []
+        links += [
+            models.ParticipantSource(
+                organization_id=made.organization_id,  # pyright: ignore[reportAttributeAccessIssue]
+                participant=made,
+                source=source,
+            )
+            for source in dict.fromkeys(sources)
+            if source.pk != made.pk
+        ]
+    models.ParticipantSource.objects.bulk_create(links)
+
+
+def _of_direction(
+    by_role: dict[str, list[models.Participant]], roles: dict[str, dict], direction: str
+) -> list[models.Participant]:
+    """The participants of every role of one direction."""
+    return [
+        p
+        for key, made in by_role.items()
+        if roles[key]["direction"] == direction
+        for p in made
+    ]
+
+
 #: Every protocol takes what was applied, as much as was used, of any kind (a cell line too):
 #: in this role, unless it declares its own `applied`.
 IMPLICIT_ROLE = {
     "key": "applied",
-    "direction": "APPLIED",
+    "direction": "IN",
     "kinds": [],
     "categories": [],
     "min": 0,
@@ -1734,21 +1833,19 @@ def roles_of(declared: list[dict]) -> dict[str, dict]:
 
 
 def inferred_direction(role: dict, kind_categories: list[str]) -> str:
-    """A role saying no direction: APPLIED when everything it admits is a reagent, ACTED_ON otherwise.
+    """A role saying no direction: IN when everything it admits is a reagent, THROUGH otherwise.
 
-    ``kind_categories`` are the categories of the kinds it names. A role admitting anything is ACTED_ON.
+    ``kind_categories`` are the categories of the kinds it names. A role admitting anything is THROUGH.
     """
     admitted = [*(role.get("categories") or []), *kind_categories]
     reagent = enums.KindCategoryChoices.REAGENT.value
-    return "APPLIED" if admitted and all(c == reagent for c in admitted) else "ACTED_ON"
+    return "IN" if admitted and all(c == reagent for c in admitted) else "THROUGH"
 
 
 def applied_roles(declared: list[dict]) -> frozenset[str]:
-    """The keys of a protocol's APPLIED roles, the implicit `applied` included unless redeclared."""
+    """The keys of a protocol's IN roles (what was put in), the implicit `applied` included unless redeclared."""
     return frozenset(
-        key
-        for key, role in roles_of(declared).items()
-        if role["direction"] == "APPLIED"
+        key for key, role in roles_of(declared).items() if role["direction"] == "IN"
     )
 
 
@@ -1775,7 +1872,7 @@ def fill_directions() -> int:
 
 
 def applied_roles_by_event(events: Iterable[int]) -> dict[int, frozenset[str]]:
-    """Each event's APPLIED role keys, read from the protocol version it followed; none without one."""
+    """Each event's IN role keys, read from the protocol version it followed; none without one."""
     rows = models.Event.objects.filter(pk__in=list(events)).values_list(
         "pk", "protocol_id", "protocol_version__roles", "protocol__roles"
     )
@@ -1831,7 +1928,7 @@ def underwent_entity_ids(
 ) -> QuerySet:
     """The ids of the entities that underwent a protocol (any version; omitted, any event), or are part of one that did: a subquery.
 
-    ``applied`` keeps the events that applied (an APPLIED role) one of these entities; ``before`` is strict.
+    ``applied`` keeps the events that took in (an IN role) one of these entities; ``before`` is strict.
     """
     events = for_org(models.Event, info)
     if protocol is not None:
@@ -1844,7 +1941,7 @@ def underwent_entity_ids(
         events = events.filter(
             Exists(
                 models.Participant.objects.filter(
-                    event=OuterRef("pk"), direction="APPLIED", entity_id__in=applied
+                    event=OuterRef("pk"), direction="IN", entity_id__in=applied
                 )
             )
         )
@@ -1853,6 +1950,35 @@ def underwent_entity_ids(
         participations = participations.filter(role=role)
     ids = participations.values("entity_id")
     return ancestry.descendants(ids) if inherited else ids
+
+
+def made_links(entity: models.Entity, view: "View", *, up: bool) -> list[models.Entity]:
+    """The entities ``entity`` was made from (``up``) or that were made from it, one hop, as ``view`` may see them."""
+    mine, other = ("participant", "source") if up else ("source", "participant")
+    rows = models.ParticipantSource.objects.filter(
+        **{f"{mine}__entity": entity}
+    ).values_list(f"{other}__entity_id", f"{other}__event_id", f"{other}__role")
+    ids = [pk for pk, event, role in rows if view.shows(event, role)]
+    found = models.Entity.objects.in_bulk(ids)
+    return [found[pk] for pk in dict.fromkeys(ids) if pk in found]
+
+
+def made_closure(ids: Iterable[int], *, up: bool, depth: int = 50) -> set[int]:
+    """Every entity ``ids`` were made from (``up``), or made from them, transitively; ``ids`` left out."""
+    mine, other = ("participant", "source") if up else ("source", "participant")
+    seen: set[int] = set()
+    frontier = set(ids)
+    for _ in range(depth):
+        if not frontier:
+            break
+        reached = set(
+            models.ParticipantSource.objects.filter(
+                **{f"{mine}__entity_id__in": frontier}
+            ).values_list(f"{other}__entity_id", flat=True)
+        )
+        frontier = reached - seen - set(ids)
+        seen |= frontier
+    return seen
 
 
 def history(

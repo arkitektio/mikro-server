@@ -1289,7 +1289,7 @@ class Protocol(Described, Made):
     )
     roles = models.JSONField(
         default=list,
-        help_text="[{key, direction: ACTED_ON|APPLIED|OUT, kinds, categories, min, max, parameters}]; a role's parameters each of its participants carries",
+        help_text="[{key, direction: IN|THROUGH|OUT, kinds, categories, min, max, parameters, made_from}]; a role's parameters each of its participants carries",
     )
     parameters = models.JSONField(
         default=list, help_text="[{key, type, unit, choices}]"
@@ -1354,7 +1354,7 @@ class Participant(Trashable):
         max_length=20,
         null=True,
         blank=True,
-        help_text="How its role takes part (ACTED_ON, APPLIED, OUT), as the version the event followed declared it: stored, since both are fixed, so a filter reads it in SQL",
+        help_text="How its role takes part (IN, THROUGH, OUT), as the version the event followed declared it: stored, since both are fixed, so a filter reads it in SQL",
     )
     parameters = models.JSONField(default=dict)
     provenance = ProvenanceField()
@@ -1367,4 +1367,26 @@ class Participant(Trashable):
             models.Index(
                 fields=["direction", "entity"], name="participant_direction_idx"
             )
+        ]
+
+
+class ParticipantSource(Trashable):
+    """That one participant of an event was made from another of the same event: a slice from its brain, a pup from its parents."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    participant = models.ForeignKey(
+        Participant, on_delete=models.CASCADE, related_name="sources"
+    )
+    source = models.ForeignKey(
+        Participant, on_delete=models.CASCADE, related_name="made"
+    )
+    provenance = ProvenanceField()
+
+    class Meta(Trashable.Meta):
+        constraints = [
+            UniqueLive("participant", "source", name="one_source_each"),
+            models.CheckConstraint(
+                condition=~Q(participant=models.F("source")),
+                name="a_participant_is_not_made_from_itself",
+            ),
         ]

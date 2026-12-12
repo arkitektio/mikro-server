@@ -818,6 +818,28 @@ class Entity(OrgScoped):
         ]
 
     @kante.django_field(
+        description="The entities it was made from, one event's hop: a slice's brain, a pup's parents, a slide's sections and medium"
+    )
+    def made_from(self, info: Info) -> list["Entity"]:
+        return cast(
+            "list[Entity]",
+            logic.made_links(
+                cast(models.Entity, self), blinding.view_of(info), up=True
+            ),
+        )
+
+    @kante.django_field(
+        description="The entities made from it, one event's hop: a brain's slices, a pair's pups, a slide its sections are on"
+    )
+    def made_into(self, info: Info) -> list["Entity"]:
+        return cast(
+            "list[Entity]",
+            logic.made_links(
+                cast(models.Entity, self), blinding.view_of(info), up=False
+            ),
+        )
+
+    @kante.django_field(
         description="Its participations in procedures and occurrences, in time order; `inherited` adds those of what it is part of"
     )
     def history(self, info: Info, inherited: bool = True) -> list["Participant"]:
@@ -982,6 +1004,10 @@ class ProtocolRole:
         default=False,
         description="Every protocol has it without declaring it: `applied`, what was applied, of any kind",
     )
+    made_from: list[str] = strawberry.field(
+        default_factory=list,
+        description="(OUT, THROUGH) the roles it is made from, by key",
+    )
 
 
 def _roles(specs: list[dict]) -> list[ProtocolRole]:
@@ -1002,6 +1028,7 @@ def _roles(specs: list[dict]) -> list[ProtocolRole]:
             max=r.get("max"),
             parameters=_parameters(r.get("parameters") or []),
             implicit=r is logic.IMPLICIT_ROLE,
+            made_from=list(r.get("made_from") or []),
         )
         for r in roles
     ]
@@ -1272,7 +1299,7 @@ class Event(OrgScoped):
         ]
 
     @kante.django_field(
-        description="Who took part, in which role (never in a measurement); APPLIED roles withheld from a user blind to what was used",
+        description="Who took part, in which role (never in a measurement); IN roles withheld from a user blind to what was used",
         prefetch_related=[
             Prefetch(
                 "participants",
@@ -1331,7 +1358,7 @@ class Participant(OrgScoped):
     role: str
 
     @kante.django_field(
-        description="How it took part: ACTED_ON, APPLIED or OUT (brought out by the event)",
+        description="How it took part: IN, THROUGH or OUT (made by the event)",
         only=["direction"],
     )
     def direction(self, info: Info) -> enums.RoleDirection | None:
@@ -1353,6 +1380,32 @@ class Participant(OrgScoped):
         participant = cast(models.Participant, self)
         withheld = participant.event_id in blinding.view_of(info).withheld  # pyright: ignore[reportAttributeAccessIssue]
         return cast(JSON, {} if withheld else participant.parameters)
+
+    @kante.django_field(
+        description="(OUT, THROUGH) the participants of its event it was made from: a slice's brain, a pup's parents"
+    )
+    def made_from(self, info: Info) -> list["Participant"]:
+        rows = cast(models.Participant, self).sources.select_related("source")  # pyright: ignore[reportAttributeAccessIssue]
+        view = blinding.view_of(info)
+        return cast(
+            "list[Participant]",
+            [r.source for r in rows if view.shows(r.source.event_id, r.source.role)],
+        )
+
+    @kante.django_field(
+        description="The participants of its event made from it: a brain's slices, the parents' pups"
+    )
+    def made_into(self, info: Info) -> list["Participant"]:
+        rows = cast(models.Participant, self).made.select_related("participant")  # pyright: ignore[reportAttributeAccessIssue]
+        view = blinding.view_of(info)
+        return cast(
+            "list[Participant]",
+            [
+                r.participant
+                for r in rows
+                if view.shows(r.participant.event_id, r.participant.role)
+            ],
+        )
 
 
 @strawberry.type(

@@ -9,8 +9,9 @@ depth, ``fanout`` or ``limit``) says so in ``has_more``.
 
 import dataclasses
 import datetime
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from enum import Enum
+from typing import Any
 
 import kante
 import strawberry
@@ -52,13 +53,14 @@ class EntityGraphNodeKind(str, Enum):
 
 
 @strawberry.enum(
-    description="What an entity graph edge says: PART_OF (part to whole), RELATION (source to target), PARTICIPATES (entity to event), MENTIONS (entity to the data about it)"
+    description="What an entity graph edge says: PART_OF (part to whole), RELATION (source to target), PARTICIPATES (entity to event), MENTIONS (entity to the data about it), MADE_FROM (what an event made to what it was made from: a slice to its brain, a pup to its parents). Leave PARTICIPATES out for things alone, made from things, without their events"
 )
 class EntityGraphEdgeKind(str, Enum):
     PART_OF = "PART_OF"
     RELATION = "RELATION"
     PARTICIPATES = "PARTICIPATES"
     MENTIONS = "MENTIONS"
+    MADE_FROM = "MADE_FROM"
 
 
 @strawberry.input(description="What an entity graph starts from")
@@ -132,7 +134,11 @@ class EntityGraphEdge:
         description="(MENTIONS) MEASURES or MARKS"
     )
     event: strawberry.ID | None = strawberry.field(
-        description="(RELATION) The event that shows it; (MENTIONS) the measurement that acquired it"
+        description="(RELATION) The event that shows it; (MENTIONS) the measurement that acquired it; (MADE_FROM) the event that made it"
+    )
+    source_role: str | None = strawberry.field(
+        default=None,
+        description="(MADE_FROM) the role of what it was made from; `role` is the made thing's",
     )
 
 
@@ -216,10 +222,10 @@ class _Walk:
         by_key = {(n.kind, n.pk): n for n in frontier}
         cut: set[tuple[str, int]] = set()
 
-        def capped(rows: Iterable, column: str, kind: str) -> Iterable:
+        def capped(rows: Iterable, kind: str, key: Callable[[Any], int]) -> Iterable:
             for row in rows:
                 if row.row_n > self.fanout:
-                    cut.add((kind, getattr(row, column)))
+                    cut.add((kind, key(row)))
                     continue
                 yield row
 
@@ -240,7 +246,7 @@ class _Walk:
                 "part_of_id",
                 self.fanout,
             ).only("pk", "part_of_id")
-            for part in capped(parts, "part_of_id", ENTITY):
+            for part in capped(parts, ENTITY, lambda r: r.part_of_id):
                 edge = _Edge(
                     f"partof:{part.pk}",
                     EntityGraphEdgeKind.PART_OF,
@@ -262,7 +268,7 @@ class _Walk:
                 rows = _capped(
                     shown.filter(**{f"{column}__in": entities}), column, self.fanout
                 ).select_related("type")
-                for relation in capped(rows, column, ENTITY):
+                for relation in capped(rows, ENTITY, lambda r, c=column: getattr(r, c)):
                     edge = _Edge(
                         f"relation:{relation.pk}",
                         EntityGraphEdgeKind.RELATION,
@@ -293,7 +299,7 @@ class _Walk:
                     participants.filter(**{f"{column}__in": ids}), column, self.fanout
                 )
                 kind = ENTITY if column == "entity_id" else EVENT
-                for p in capped(rows, column, kind):
+                for p in capped(rows, kind, lambda r, c=column: getattr(r, c)):
                     if not self.view.shows(p.event_id, p.role):
                         continue
                     edge = _Edge(
@@ -317,6 +323,55 @@ class _Walk:
                             (by_key[(EVENT, p.event_id)], (ENTITY, p.entity_id), edge)
                         )
 
+        if entities and EntityGraphEdgeKind.MADE_FROM in self.include:
+            links = models.ParticipantSource.objects.filter(organization=org)
+            for column in ("participant__entity_id", "source__entity_id"):
+                rows = _capped(
+                    links.filter(**{f"{column}__in": entities}), column, self.fanout
+                ).select_related("participant", "source")
+                for link in capped(
+                    rows,
+                    ENTITY,
+                    lambda r, c=column: (
+                        r.participant.entity_id
+                        if c.startswith("participant")
+                        else r.source.entity_id
+                    ),
+                ):
+                    made, source = link.participant, link.source
+                    if not (
+                        self.view.shows(made.event_id, made.role)
+                        and self.view.shows(source.event_id, source.role)
+                    ):
+                        continue
+                    edge = _Edge(
+                        f"made:{link.pk}",
+                        EntityGraphEdgeKind.MADE_FROM,
+                        (ENTITY, made.entity_id),
+                        (ENTITY, source.entity_id),
+                        dict(
+                            role=made.role,
+                            source_role=source.role,
+                            event=strawberry.ID(str(made.event_id)),
+                        ),
+                    )
+                    if column == "participant__entity_id":
+                        found.append(
+                            (
+                                by_key[(ENTITY, made.entity_id)],
+                                (ENTITY, source.entity_id),
+                                edge,
+                            )
+                        )
+                    else:
+                        found.append(
+                            (
+                                by_key[(ENTITY, source.entity_id)],
+                                (ENTITY, made.entity_id),
+                                edge,
+                            )
+                        )
+
         if entities and EntityGraphEdgeKind.MENTIONS in self.include:
             rows = _capped(
                 models.InstanceMention.objects.filter(
@@ -325,7 +380,7 @@ class _Walk:
                 "entity_id",
                 self.fanout,
             ).select_related("anchor", "segmentation")
-            for mention in capped(rows, "entity_id", ENTITY):
+            for mention in capped(rows, ENTITY, lambda r: r.entity_id):
                 data = source_of(mention)
                 if data is None:
                     continue
@@ -458,6 +513,7 @@ _DETAIL = (
     "direction",
     "verb",
     "event",
+    "source_role",
 )
 
 

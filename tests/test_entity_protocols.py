@@ -518,7 +518,7 @@ ROLES = "query R($id: ID!) { protocol(id: $id) { roles { key direction implicit 
 
 
 async def _injection(ctx: HttpContext) -> tuple[str, str, str]:
-    """An injection protocol, a mouse and a virus lot: the mouse ACTED_ON, the virus APPLIED (inferred)."""
+    """An injection protocol, a mouse and a virus lot: the mouse THROUGH, the virus IN (inferred)."""
     await run(ctx, KIND, {"input": MOUSE})
     await run(ctx, KIND, {"input": {"key": "AAV", "category": "REAGENT"}})
     protocol = {
@@ -548,10 +548,10 @@ async def test_a_role_without_a_direction_is_applied_when_it_admits_only_reagent
     proto, _, _ = await _injection(ctx)
     roles = (await run(ctx, ROLES, {"id": proto}))["protocol"]["roles"]
     assert roles == [
-        {"key": "subject", "direction": "ACTED_ON", "implicit": False},
-        {"key": "virus", "direction": "APPLIED", "implicit": False},
+        {"key": "subject", "direction": "THROUGH", "implicit": False},
+        {"key": "virus", "direction": "IN", "implicit": False},
         {"key": "slices", "direction": "OUT", "implicit": False},
-        {"key": "applied", "direction": "APPLIED", "implicit": True},
+        {"key": "applied", "direction": "IN", "implicit": True},
     ]
     # Said explicitly, a direction is kept: a cell line can be applied (a transplant).
     update = """
@@ -560,11 +560,11 @@ async def test_a_role_without_a_direction_is_applied_when_it_admits_only_reagent
     turned = {
         "key": "subject",
         "kinds": [await kind_id(ctx, "Mouse", "SPECIMEN")],
-        "direction": "APPLIED",
+        "direction": "IN",
     }
     await run(ctx, update, {"input": {"id": proto, "roles": [turned]}})
     roles = (await run(ctx, ROLES, {"id": proto}))["protocol"]["roles"]
-    assert roles[0] == {"key": "subject", "direction": "APPLIED", "implicit": False}
+    assert roles[0] == {"key": "subject", "direction": "IN", "implicit": False}
 
 
 async def test_only_an_out_role_makes_a_new_entity(
@@ -580,7 +580,7 @@ async def test_only_an_out_role_makes_a_new_entity(
             {"role": "virus", "kindKey": "AAV", "name": "Lot 9"},
         ],
     }
-    assert "`virus` is APPLIED" in await errors(ctx, EVENT, {"input": event})
+    assert "`virus` is IN" in await errors(ctx, EVENT, {"input": event})
 
 
 async def test_blind_to_used_withholds_every_applied_role(
@@ -749,7 +749,7 @@ async def test_the_migration_names_stored_kinds_by_id(
         protocol = models.Protocol.objects.create(
             organization=org,
             name="Old",
-            roles=[{"key": "subject", "direction": "ACTED_ON", "kinds": ["Mouse"]}],
+            roles=[{"key": "subject", "direction": "THROUGH", "kinds": ["Mouse"]}],
         )
         rule = {"protocol": str(protocol.pk), "with": {"kind": "Mouse"}}
         project = models.Project.objects.create(
@@ -1028,7 +1028,7 @@ async def test_a_role_admits_every_kind_carrying_its_tag(
                     "roles": [
                         {
                             "key": "antibody",
-                            "direction": "APPLIED",
+                            "direction": "IN",
                             "tags": ["Antibody"],
                             "min": 1,
                         }
@@ -1166,7 +1166,7 @@ async def test_an_occurrence_brings_out_entities_and_a_measurement_takes_no_part
     assert event["name"] == "Birth"
     assert sorted(
         (p["role"], p["direction"], p["entity"]["name"]) for p in event["participants"]
-    ) == [("mother", "ACTED_ON", "Dam 1"), ("pup", "OUT", "Pup 1")]
+    ) == [("mother", "THROUGH", "Dam 1"), ("pup", "OUT", "Pup 1")]
 
     observed = {
         "category": "MEASUREMENT",

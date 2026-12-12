@@ -200,11 +200,11 @@ class ChannelFactRoleChoices(models.TextChoices):
 
 
 @strawberry.enum(
-    description="How a role takes part: ACTED_ON (the event happens to it and it carries on: the mouse injected, the slice stained), APPLIED (put in or used up: the virus lot, the antibody, the fixative), OUT (made by the event: the slices cut)"
+    description="How a role takes part: IN (taken in: the antibody, the fixative, the brains pooled, the egg; a helper when nothing is made from it), THROUGH (the subject, which carries on: the mouse injected, the slice stained, the patient operated on), OUT (made by the event: the slices cut, the pups)"
 )
 class RoleDirection(str, Enum):
-    ACTED_ON = "ACTED_ON"
-    APPLIED = "APPLIED"
+    IN = "IN"
+    THROUGH = "THROUGH"
     OUT = "OUT"
 
 

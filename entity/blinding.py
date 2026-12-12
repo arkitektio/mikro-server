@@ -158,7 +158,7 @@ def _compute(info: Info) -> View:
             if spec.get("hide") == "ALL":
                 hidden.update(events)
                 continue
-            # Withheld under USED whatever the project says: the APPLIED roles of the version it followed.
+            # Withheld under USED whatever the project says: the IN roles of the version it followed.
             listed = frozenset(spec.get("roles") or [])
             for pk, applied in applied_roles_by_event(events).items():
                 withheld[pk] = withheld.get(pk, frozenset()) | applied | listed

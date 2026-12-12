@@ -1217,6 +1217,7 @@ class RoleModel(BaseModel):
     min: int = Field(default=0, ge=0)
     max: int | None = Field(default=None, ge=0)
     parameters: list[ParameterModel] | None = None
+    made_from: list[str] | None = None
 
 
 class CreateProtocolInputModel(BaseModel):
@@ -1230,13 +1231,13 @@ class CreateProtocolInputModel(BaseModel):
 
 @kante.pydantic_input(
     RoleModel,
-    description="A role events fill: what is acted on (ACTED_ON), applied (APPLIED) or comes out (OUT), of which kinds, how many",
+    description="A role events fill: what goes in (IN), what goes through and carries on (THROUGH) or comes out (OUT), of which kinds, how many, and (OUT, THROUGH) made from which roles",
 )
 class RoleInput:
     key: str
     direction: enums.RoleDirection | None = strawberry.field(
         default=None,
-        description="Omitted: APPLIED when everything it admits is a reagent (its categories and its kinds'), ACTED_ON otherwise",
+        description="Omitted: IN when everything it admits is a reagent (its categories and its kinds'), THROUGH otherwise",
     )
     kinds: list[strawberry.ID] | None = strawberry.field(
         default=None,
@@ -1254,6 +1255,10 @@ class RoleInput:
     max: int | None = None
     parameters: list[ParameterInput] | None = strawberry.field(
         default=None, description="What each of its participants carries (a volume)"
+    )
+    made_from: list[str] | None = strawberry.field(
+        default=None,
+        description="(OUT, THROUGH) the roles it is made from, by key: a slice from `brain`, a stained section from `primary` and `secondary`. An IN role no role is made from is a helper (a buffer, an enzyme)",
     )
 
 
@@ -1335,6 +1340,14 @@ class ParticipantInput:
     name: str | None = None
     part_of: strawberry.ID | None = None
     reference: str | None = None
+    key: str | None = strawberry.field(
+        default=None,
+        description="What `madeFrom` of the other participants names it by; unset, its entity's id. Give one to a new (OUT) participant to name it",
+    )
+    made_from: list[str] | None = strawberry.field(
+        default=None,
+        description="(OUT, THROUGH) the participants of this event it was made from, by key, instead of what its role says: the slices of two brains cut at once, the pups of an occurrence",
+    )
 
 
 def _kept[T](value: T, empty: T | None = None) -> T:
@@ -1355,6 +1368,8 @@ def _participant_specs(items: list[ParticipantInput]) -> list[logic.ParticipantS
             name=p.name,
             part_of=p.part_of,
             reference=p.reference,
+            key=p.key,
+            made_from=tuple(p.made_from) if p.made_from is not None else None,
         )
         for p in items
     ]
@@ -1568,7 +1583,7 @@ class RecordEventInput:
     parameters: strawberry.scalars.JSON | None = None
     participants: list[ParticipantInput] | None = strawberry.field(
         default=None,
-        description="Who took part (never in a measurement). An occurrence's participants name their own roles: OUT when new (a litter), else ACTED_ON",
+        description="Who took part (never in a measurement). An occurrence's participants name their own roles: OUT when new (a litter), else THROUGH; what it brought out is made from what went through it unless `madeFrom` says otherwise",
     )
     measured: list[MeasuredInput] | None = strawberry.field(
         default=None, description="(MEASUREMENT) The data it acquired, and of what"

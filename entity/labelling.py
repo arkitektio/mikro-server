@@ -336,7 +336,7 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
     if acquired is not None:  # an undated event may have come first: it counts
         events = events.filter(Q(start__lte=acquired) | Q(start__isnull=True))
     event_by_id = {e.pk: e for e in events}
-    # What was put onto the sample: its events' APPLIED participants, never the sample itself.
+    # What was put onto the sample: its events' IN participants, never the sample itself.
     applied_roles = logic.applied_roles_by_event(event_by_id)
     applied: dict[int, set[int]] = defaultdict(set)
     applied_entities: set[int] = set()

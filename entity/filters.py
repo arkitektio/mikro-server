@@ -40,7 +40,7 @@ class UnderwentInput:
     )
     applied: "EntityFilter | None" = strawberry.field(
         default=None,
-        description="Only events that applied (an APPLIED role) an entity matching this: a lot of a kind carrying Alexa 488",
+        description="Only events that took in (an IN role) an entity matching this: a lot of a kind carrying Alexa 488",
     )
     inherited: bool = strawberry.field(
         default=True,
@@ -119,6 +119,13 @@ class InProjectInput:
     inherited: bool = strawberry.field(
         default=True,
         description="Count what its members are made of: a mouse's slices and cells",
+    )
+
+
+def get_for_org_ids(info: Info, ids: list[strawberry.ID]) -> list[int]:
+    """The ids of these entities that are the organization's."""
+    return list(
+        for_org(models.Entity, info).filter(pk__in=ids).values_list("pk", flat=True)
     )
 
 
@@ -368,6 +375,20 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}kind__category__in": [c.value for c in value]})
 
     @kante.filter_field(
+        description="Only what was made from these entities (their ids), event after event: the slices of a mouse's brain, the slides they went onto, a pair's grandchildren. Not the entities themselves"
+    )
+    def descended_from(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
+        roots = get_for_org_ids(info, value)
+        return Q(**{f"{prefix}id__in": list(logic.made_closure(roots, up=False))})
+
+    @kante.filter_field(
+        description="Only what these entities (their ids) were made from, event after event: a slide's sections, their brains, the mice. Not the entities themselves"
+    )
+    def ancestors_of(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
+        roots = get_for_org_ids(info, value)
+        return Q(**{f"{prefix}id__in": list(logic.made_closure(roots, up=True))})
+
+    @kante.filter_field(
         description="Only the parts of this entity, transitively (not the entity itself)"
     )
     def part_of(self, info: Info, value: PartOfInput, prefix: str) -> Q:
@@ -594,7 +615,7 @@ class ProtocolFilter(IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}roles__contains": [{"categories": [value.value]}]})
 
     @kante.filter_field(
-        description="Only protocols this entity can take part in: a declared role (ACTED_ON or APPLIED) admits its kind; the implicit `applied` role counts for REAGENT kinds"
+        description="Only protocols this entity can take part in: a declared role (IN or THROUGH) admits its kind; the implicit `applied` role counts for REAGENT kinds"
     )
     def playable_by(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}id__in": logic.playable_protocol_ids(info, str(value))})
