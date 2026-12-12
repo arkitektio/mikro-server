@@ -1524,8 +1524,8 @@ class Lens:
         description="What this lens selects over: an array by slices, or a table, a sparse dataset, a mesh, a network or an annotation collection by windows"
     )
     def kind(self, info: Info) -> enums.LensKind:
-        """The container kind, from the row's concrete model."""
-        return enums.LensKind(type(self).KIND)
+        """The container kind, from the row's own kind column."""
+        return enums.LensKind(self.kind)
 
     @kante.django_field(
         select_related=["coordinate_system"], description=_LENS_SYSTEM_DESCRIPTION
@@ -3112,7 +3112,7 @@ class Annotation:
         ),
     )
     def traced_on(self, info: Info) -> Optional["Lens"]:
-        """The traced-on lens as its concrete kind (the FK descriptor hands back the polymorphic base)."""
+        """The traced-on lens as its kind, scoped to the request's organization."""
         if self.traced_on_id is None:
             return None
         return for_org(models.Lens, info).filter(pk=self.traced_on_id).first()

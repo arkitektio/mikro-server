@@ -1222,7 +1222,7 @@ def lens_ids_within(lens: "models.Lens") -> list[int]:
     on the selections (:func:`core.logic.coords.lens_within`, :func:`core.logic.coords.windows_within`),
     since a lens is one row per selection and keeps no tree.
     """
-    lens = lens.get_real_instance()
+    lens = lens._real()
     if isinstance(lens, models.ArrayLens):
         dataset = lens.dataset
         shape, names = dataset.shape_list, dataset.axis_names

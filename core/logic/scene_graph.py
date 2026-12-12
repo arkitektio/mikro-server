@@ -216,9 +216,9 @@ LAYER_SOURCE_AXIS_PREFETCH = (
 #: The relations the placement logic reads off a layer in Python. `Layer` is one table
 #: discriminated by `kind`, so a single select_related covers every layer kind.
 #:
-#: The lens is deliberately *not* here: a `select_related` through a polymorphic FK hands back
-#: the base row, and the placement logic needs the kind. It arrives through the prefetch above,
-#: which goes through the polymorphic manager and hands back the kind.
+#: The lens is deliberately *not* here: a `select_related` through the lens FK hands back the
+#: base row, and the placement logic needs the kind. It arrives through the prefetch above,
+#: which goes through the lens manager and hands back the kind.
 LAYER_PLACEMENT_RELATIONS = ("scene__world",)
 
 

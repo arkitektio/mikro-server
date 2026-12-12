@@ -17,7 +17,7 @@ from core.logic import placement
 _LOADER_KEY = "chart_graphs"
 
 #: The relations the placement logic reads off a layer in Python.
-# The lens arrives through the prefetch below: a select_related through a polymorphic FK hands
+# The lens arrives through the prefetch below: a select_related through the lens FK hands
 # back the base row, and the placement logic needs the kind.
 LAYER_PLACEMENT_RELATIONS = ("chart__world",)
 

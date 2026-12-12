@@ -3404,14 +3404,6 @@
                 }
             },
             {
-                "code": "reportIncompatibleVariableOverride",
-                "range": {
-                    "startColumn": 6,
-                    "endColumn": 10,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportAttributeAccessIssue",
                 "range": {
                     "startColumn": 16,

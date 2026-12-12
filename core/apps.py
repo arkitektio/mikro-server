@@ -28,6 +28,11 @@ class CoreConfig(AppConfig):
         # into the guards, through the same calls any other composition's app makes.
         from core import models
         from core.logic import compositions, pickers
+
+        # A layer's lens, a shape's traced-on lens: read through a FK to the base, as its kind.
+        from core.models.array_dataset import lens_fks_as_kinds
+
+        lens_fks_as_kinds()
         from core.logic import coordinate_system as coordinate_system_logic
 
         compositions.register_composition(

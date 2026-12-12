@@ -79,7 +79,7 @@ _CONTAINERS = (
 
 def _container_of(lens: models.Lens) -> object:
     """The container a lens selects from: the lens's whole, and what puts it in a collaboration."""
-    real = lens.get_real_instance() if hasattr(lens, "get_real_instance") else lens
+    real = lens._real()
     return next(
         (
             getattr(real, name)
@@ -256,7 +256,7 @@ protocolevent = service.structure(
     describe=protocol_event_descriptors,
 )
 # The coordinate graph, the links and schemas beside the data, and the stores under it. Per
-# concrete store kind, for the reason a lens is: `post_save` never fires for the polymorphic base.
+# concrete store kind, for the reason a lens is: `post_save` never fires for the base.
 coordinatesystem = service.structure(
     models.CoordinateSystem,
     "@mikro/coordinatesystem",
@@ -291,7 +291,7 @@ sparsestore = service.structure(datalayer_models.SparseStore, "@mikro/sparsestor
 org = organization_of()
 
 service.model_signal(arraydataset, organization=org)
-# Per concrete kind: `post_save` never fires for the polymorphic base. A whole lens is
+# Per concrete kind: `post_save` never fires for the base. A whole lens is
 # announced with its container (it is the handle an action is given for it); a crop or a
 # window on its own, with `@mikro/is_whole` false.
 service.model_signal(arraylens, organization=org)

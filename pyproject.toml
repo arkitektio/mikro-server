@@ -30,7 +30,6 @@ dependencies = [
     "numpy>=1.24.0",
     "pandas>=2.3.3",
     "pyjwt>=2.12.1",
-    "django-polymorphic>=4.11.2",
     "kante>=2.4.4",
     "whitenoise>=6.6",
     "pint>=0.25.3",

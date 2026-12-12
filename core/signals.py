@@ -344,6 +344,6 @@ def _lens_rooms(lens: models.Lens) -> list[str]:
 
 
 # Per concrete kind: `post_save` fires with the concrete class as sender and never for the
-# polymorphic base, so a relay connected on `Lens` would hear nothing.
+# base, so a relay connected on `Lens` would hear nothing.
 for _kind in models.Lens.KIND_BY_CONTAINER.values():
     _relay_rows(_kind, channels.lens_channel, _lens_rooms)

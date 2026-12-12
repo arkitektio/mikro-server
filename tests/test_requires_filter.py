@@ -451,7 +451,7 @@ async def test_an_equality_constraint_is_answerable_from_the_descriptor_index(
 
         queryset, condition = descriptor_filter.requires(
             models.Lens,
-            models.Lens.objects.non_polymorphic(),
+            models.Lens.objects.all(),
             [
                 descriptor_filter.DescriptorConstraintInput(
                     key=N_SPACE,

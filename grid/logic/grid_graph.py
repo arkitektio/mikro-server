@@ -12,7 +12,7 @@ from grid.logic import grid as grid_logic
 _LOADER_KEY = "grid_graphs"
 
 #: The relations the placement logic reads off a layer in Python. The lens arrives through the
-#: prefetch below: a select_related through a polymorphic FK hands back the base row.
+#: prefetch below: a select_related through the lens FK hands back the base row.
 LAYER_PLACEMENT_RELATIONS = ("grid__world",)
 
 #: The axes of every space a layer can name as its source.

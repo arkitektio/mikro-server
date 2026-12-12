@@ -10,11 +10,10 @@ from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Q
 from django.db.models.fields.json import KeyTransform
+from django.db.models.fields.related_descriptors import ForwardManyToOneDescriptor
+from django.db.models.query import ModelIterable
 from django_choices_field import TextChoicesField
 from koherent.fields import ProvenanceField
-from polymorphic.managers import PolymorphicManager
-from polymorphic.models import PolymorphicModel
-from polymorphic.query import PolymorphicQuerySet
 
 from core import base_models, enums
 from core.derived import DerivedDateTimeField
@@ -1055,7 +1054,7 @@ def _source_relations(kind: "type[Lens]") -> tuple[list[str], list[str]]:
 def load_lens_sources(lenses: "Iterable[Lens]") -> None:
     """Batch-load, per kind, what every lens' readers walk: its container, that container's system and axes, and for an array lens its arrays.
 
-    A lens is reached across a polymorphic foreign key, and Django's nested `prefetch_related`
+    A lens is reached across a foreign key to the base, and Django's nested `prefetch_related`
     cannot follow a mix of kinds into their own tables (`lens__dataset` is a field of one kind
     only). So the kinds are grouped, each is fetched once with its own chain selected, and the
     loaded relations are copied onto the instances the caller holds. Flat in the number of
@@ -1069,8 +1068,7 @@ def load_lens_sources(lenses: "Iterable[Lens]") -> None:
     for kind, held in by_kind.items():
         select, prefetch = _source_relations(kind)
         for loaded in (
-            kind.objects.non_polymorphic()
-            .filter(pk__in=held)
+            kind.objects.filter(pk__in=held)
             .select_related(*select)
             .prefetch_related(*prefetch)
         ):
@@ -1102,10 +1100,64 @@ def selection_label(selection: list) -> str:
     return ", ".join(parts)
 
 
-class LensQuerySet(PolymorphicQuerySet):
-    """The polymorphic queryset, with an opt-in to load every row's container chain in a batch."""
+def as_kinds(rows: "list[Lens]", annotations: Iterable[str] = ()) -> "list[Lens]":
+    """``rows`` with every base row replaced by its kind's row, in order: one query per kind.
+
+    What a base row was loaded with -- its select_related relations, its annotations -- is
+    carried over to the kind's row.
+    """
+    by_kind: dict[str, dict[int, Lens]] = {}
+    for row in rows:
+        if type(row) is Lens:
+            by_kind.setdefault(row.kind, {})[row.pk] = row
+    if not by_kind:
+        return rows
+    names = list(annotations)
+    real: dict[int, Lens] = {}
+    for kind, held in by_kind.items():
+        for found in Lens.model_of(kind).objects.filter(pk__in=held):
+            base = held[found.pk]
+            found._state.fields_cache.update(base._state.fields_cache)
+            for name in names:
+                setattr(found, name, getattr(base, name))
+            real[found.pk] = found
+    return [real.get(row.pk, row) if type(row) is Lens else row for row in rows]
+
+
+class LensIterable(ModelIterable):
+    """Rows of the base come back as their kind, a chunk at a time (``iterator()`` too)."""
+
+    CHUNK = 100
+
+    def __iter__(self):  # noqa: ANN204 -- Django's iterable protocol
+        rows = super().__iter__()
+        if self.queryset.model is not Lens:
+            yield from rows
+            return
+        annotations = list(self.queryset.query.annotations)
+        chunk: list[Lens] = []
+        for row in rows:
+            chunk.append(row)
+            if len(chunk) == self.CHUNK:
+                yield from as_kinds(chunk, annotations)
+                chunk = []
+        yield from as_kinds(chunk, annotations)
+
+
+class LensQuerySet(models.QuerySet):
+    """Lenses as their kinds, with an opt-in to load every row's container chain in a batch."""
 
     _load_sources: bool = False
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._iterable_class = LensIterable
+
+    def delete(self) -> tuple[int, dict[str, int]]:
+        """Delete through the base rows: the collector files a batch under its first row's model, so mixed kinds must not reach it."""
+        plain = self._chain()  # type: ignore[attr-defined] -- QuerySet's, unstubbed
+        plain._iterable_class = ModelIterable
+        return models.QuerySet.delete(plain)
 
     def with_sources(self) -> "LensQuerySet":
         """Load each row's container, its system and axes (and an array's arrays) once the rows are fetched."""
@@ -1114,7 +1166,7 @@ class LensQuerySet(PolymorphicQuerySet):
         return clone
 
     def _clone(self) -> "LensQuerySet":
-        clone = super()._clone()
+        clone: LensQuerySet = super()._clone()  # type: ignore[attr-defined] -- QuerySet's, unstubbed
         clone._load_sources = self._load_sources
         return clone
 
@@ -1125,7 +1177,7 @@ class LensQuerySet(PolymorphicQuerySet):
             self._load_sources = False
 
 
-class Lens(PolymorphicModel, Described, MadeWith):  # pyright: ignore[reportIncompatibleMethodOverride]
+class Lens(Described, MadeWith):
     """A selection over a container that lives in a coordinate system. Nothing else.
 
     **One row per selection.** A lens is a deterministic function of what it selects: the
@@ -1158,7 +1210,15 @@ class Lens(PolymorphicModel, Described, MadeWith):  # pyright: ignore[reportInco
     from inputs that never change.
     """
 
-    objects = PolymorphicManager.from_queryset(LensQuerySet)()
+    #: Rows of the base come back as their kind, here and through every FK to the base
+    #: (:func:`lens_fks_as_kinds`). The base manager stays plain: deletes collect base rows.
+    objects = models.Manager.from_queryset(LensQuerySet)()
+
+    kind = models.CharField(
+        max_length=20,
+        editable=False,
+        help_text="Which kind's table holds the rest of it: a LensKind value, set on save",
+    )
 
     # Denormalized from the container, so a list across every kind scopes in one hop.
     organization = models.ForeignKey(
@@ -1260,7 +1320,7 @@ class Lens(PolymorphicModel, Described, MadeWith):  # pyright: ignore[reportInco
         ),
     )
 
-    class Meta(PolymorphicModel.Meta, Described.Meta, MadeWith.Meta):
+    class Meta(Described.Meta, MadeWith.Meta):
         indexes = [
             GinIndex(fields=["stored_spec"], name="lens_spec_gin"),
             # `jsonb_path_ops`: containment is the only operator a `requires` equality compiles to.
@@ -1270,9 +1330,7 @@ class Lens(PolymorphicModel, Described, MadeWith):  # pyright: ignore[reportInco
                 opclasses=["jsonb_path_ops"],
             ),
             # Where every lens picker starts: one organization's lenses of one kind.
-            models.Index(
-                fields=["organization", "polymorphic_ctype"], name="lens_org_kind_idx"
-            ),
+            models.Index(fields=["organization", "kind"], name="lens_org_kind_idx"),
         ]
 
     #: The concrete kinds, by the container model each selects over. Filled in as each
@@ -1313,15 +1371,28 @@ class Lens(PolymorphicModel, Described, MadeWith):  # pyright: ignore[reportInco
     #: The `LensKind` value a subclass answers. Set per subclass.
     KIND: str = ""
 
+    @classmethod
+    def model_of(cls, kind: str) -> "type[Lens]":
+        """The lens model of a `LensKind` value."""
+        return next(
+            model for model in cls.KIND_BY_CONTAINER.values() if model.KIND == kind
+        )
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Record the kind the row is of."""
+        if not self.kind:
+            self.kind = type(self).KIND
+        super().save(*args, **kwargs)
+
     def _real(self) -> "Lens":
         """This row as its kind.
 
-        A row reached through a `select_related` across the polymorphic FK arrives as the base;
+        A row reached through a `select_related` across a lens FK arrives as the base;
         everything else (a manager, a prefetch, a plain FK access) arrives as the kind. The base
         answers for its kind by fetching it once, so no reader has to know which path it took.
         """
         if type(self) is Lens:
-            return self.get_real_instance()
+            return Lens.model_of(self.kind).objects.get(pk=self.pk)
         return self
 
     @property
@@ -1442,6 +1513,27 @@ def anchors_in_windows(
             in_range &= Q(**{f"coordinates__{window.axis}__lte": window.max})
         anchors = anchors.filter(axis_is_global | in_range)
     return anchors
+
+
+class LensKindDescriptor(ForwardManyToOneDescriptor):
+    """A forward FK to the base `Lens` that hands the lens back as its kind (prefetches too)."""
+
+    def get_queryset(self, **hints: Any) -> models.QuerySet:  # noqa: ANN401 -- Django's hints
+        return Lens.objects.db_manager(hints=hints).all()
+
+
+def lens_fks_as_kinds() -> None:
+    """Make every forward FK to the base `Lens` hand back the kind. Called once the apps are ready."""
+    from django.apps import apps
+
+    for model in apps.get_models():
+        for field in model._meta.concrete_fields:  # type: ignore[attr-defined]
+            if (
+                field.is_relation
+                and field.related_model is Lens
+                and not field.remote_field.parent_link
+            ):
+                setattr(model, field.name, LensKindDescriptor(field))
 
 
 class WindowedLens(models.Model):

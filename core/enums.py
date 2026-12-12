@@ -668,7 +668,7 @@ _describe(
     description="What a lens selects over: an array (by index slices, re-indexing into a space of its own), or a table, a sparse dataset, a mesh collection, a network collection, an annotation collection or a fixture (by value windows, in the container's own space)."
 )
 class LensKind(str, Enum):
-    """The container kind a lens is a selection over. Derived from the row's concrete model, never stored."""
+    """The container kind a lens is a selection over; a lens row stores it as its `kind`."""
 
     ARRAY = "ARRAY"
     TABLE = "TABLE"

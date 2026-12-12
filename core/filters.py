@@ -29,7 +29,6 @@ from enum import Enum
 
 import kante
 from arkitekt_service.collaborations.filters import SharingFilterMixin
-from django.contrib.contenttypes.models import ContentType
 from django.db.models import (
     BooleanField,
     Count,
@@ -1287,7 +1286,7 @@ def _lens_spec_q(kind: "type[models.Lens]", value: "Sequence[Enum]", prefix: str
         return Q()
     return Q(
         **{
-            f"{prefix}polymorphic_ctype": ContentType.objects.get_for_model(kind),
+            f"{prefix}kind": kind.KIND,
             f"{prefix}stored_spec__contains": [member.value for member in value],
         }
     )
@@ -1334,16 +1333,9 @@ class LensFilter(
         description="Filter by the kind of container the lens selects over"
     )
     def kind(self, info: Info, value: enums.LensKind, prefix: str) -> Q:
-        # By the row's content type -- the column every polymorphic row carries, indexed with
-        # its FK -- rather than by a join into the kind's table.
-        model = next(
-            model
-            for model in models.Lens.KIND_BY_CONTAINER.values()
-            if model.KIND == value.value
-        )
-        return Q(
-            **{f"{prefix}polymorphic_ctype": ContentType.objects.get_for_model(model)}
-        )
+        # By the base row's own kind column, indexed with its organization, rather than by a
+        # join into the kind's table.
+        return Q((f"{prefix}kind", value.value))
 
     @kante.filter_field(
         description="Filter by whether the lens is a crop: false keeps the lenses over the whole field (a channel, a frame, the whole dataset) and drops those narrowing a SPACE axis; true keeps only the crops. Every lens that is not an array lens counts as uncropped"
