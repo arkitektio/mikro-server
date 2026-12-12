@@ -3,6 +3,7 @@
 Points into core; core never imports this app.
 """
 
+from arkitekt_service.comments.fields import Comments
 from arkitekt_service.service.described import Described
 from authentikate.models import Organization
 from django.contrib.auth import get_user_model
@@ -109,6 +110,8 @@ class EntityKind(Trashable, Described, Made):
     created_at = models.DateTimeField(auto_now_add=True)
 
     provenance = ProvenanceField()
+
+    comments = Comments()
 
     class Meta(Trashable.Meta, Described.Meta, Made.Meta):
         ordering = ["key"]
@@ -720,6 +723,8 @@ class Entity(Trashable, Described, Made):
 
     provenance = ProvenanceField()
 
+    comments = Comments()
+
     class Meta(Trashable.Meta, Described.Meta, Made.Meta):
         ordering = ["-created_at"]
         indexes = [
@@ -976,6 +981,8 @@ class Project(Archivable, Described, Made):
 
     provenance = ProvenanceField()
 
+    comments = Comments()
+
     class Meta(Archivable.Meta, Described.Meta, Made.Meta):
         ordering = ["-created_at"]
         indexes = [_desc_gin("project_desc_gin")]
@@ -1138,6 +1145,8 @@ class Event(Described, Made):
     created_at = models.DateTimeField(auto_now_add=True)
     provenance = ProvenanceField()
 
+    comments = Comments()
+
     class Meta(Described.Meta, Made.Meta):
         ordering = ["start"]
         indexes = [
@@ -1295,6 +1304,8 @@ class Protocol(Described, Made):
     created_at = models.DateTimeField(auto_now_add=True)
 
     provenance = ProvenanceField()
+
+    comments = Comments()
 
     class Meta(Described.Meta, Made.Meta):
         ordering = ["-created_at"]

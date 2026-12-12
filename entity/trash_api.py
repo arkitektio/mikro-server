@@ -69,7 +69,7 @@ def _trashes(info: Info) -> QuerySet[Trash]:
         return Trash.objects.none()
     return Trash.objects.filter(
         organization=info.context.request.organization,
-        root_type__app_label="entity",
+        root_type__app_label__in=["entity", "arkitekt_comments"],
     )
 
 

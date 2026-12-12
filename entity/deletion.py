@@ -7,6 +7,8 @@ mention, a participation or a relation along (a kind: a thing of it or a class m
 
 import dataclasses
 
+from arkitekt_service.comments.models import Comment
+from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
 from django.db.models import Q
 from kante.types import Info
@@ -87,7 +89,15 @@ def _counts(ids: list[int]) -> list[tuple[str, int]]:
             ).count(),
         ),
         ("placement", models.Placement.objects.filter(entity_id__in=ids).count()),
+        ("comment", _comments(models.Entity, ids)),
     ]
+
+
+def _comments(model: type, ids: list[int]) -> int:
+    return Comment.objects.filter(
+        content_type=ContentType.objects.get_for_model(model),
+        object_id__in=[str(i) for i in ids],
+    ).count()
 
 
 def _foreign(info: Info, rows: list) -> list[Blocker]:
@@ -141,6 +151,7 @@ def of_kind(info: Info, kind: models.EntityKind) -> Flight:
         *_counts(ids),
         ("behaviour", models.KindBehaviour.objects.filter(kind=kind).count()),
         ("identifier", models.KindIdentifier.objects.filter(kind=kind).count()),
+        ("kind comment", _comments(models.EntityKind, [kind.pk])),
     ]
     blockers = [
         *(

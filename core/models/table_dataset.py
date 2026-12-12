@@ -19,6 +19,7 @@ came from is UNMAPPABLE. That degenerate case is exactly the old FeatureCollecti
 from typing import TYPE_CHECKING
 
 from arkitekt_datalayer.models import ParquetStore
+from arkitekt_service.comments.fields import Comments
 from arkitekt_service.service.described import Described
 from authentikate.models import Organization
 from django.contrib.auth import get_user_model
@@ -147,6 +148,8 @@ class TableDataset(EmbeddedDescriptionMixin, Described, MadeWith):
             "enum members through the `spec` property."
         ),
     )
+
+    comments = Comments()
 
     class Meta(EmbeddedDescriptionMixin.Meta, Described.Meta, MadeWith.Meta):
         """Meta options for the table dataset."""

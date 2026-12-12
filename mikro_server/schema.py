@@ -8,6 +8,7 @@ import strawberry
 import strawberry_django
 from arkitekt_datalayer.datalayer import load_config
 from arkitekt_service.collaborations import graphql as collaboration_types
+from arkitekt_service.comments import graphql as comment_types
 from arkitekt_service.graphql import (
     CollaborationGate,
     TelemetryExtension,
@@ -170,6 +171,20 @@ collaboration_api = collaboration_types.resolvers(
 )
 
 
+def _moderates(info: Info) -> bool:
+    roles = getattr(info.context.request.membership, "roles", None) or []
+    return ADMIN in roles or CURATOR in roles
+
+
+#: Comments on what declares them (`comments = Comments()`); curators and admins moderate.
+comment_api = comment_types.resolvers(
+    fetch=lambda model, id, info: get_for_org(model, info, id=id),
+    moderates=_moderates,
+)
+#: Whoever may comment: every member role.
+COMMENTERS = [ANNOTATOR, EDITOR, CURATOR]
+
+
 def upload_mutation(**kwargs: Any) -> strawberry.mutation:
     """A mutation that hands out (or finishes) upload credentials: gated by ``datalayer.upload_roles``.
 
@@ -258,6 +273,14 @@ class Query:
         ),
     )
 
+    comments_for: list[comment_types.Comment] = field(
+        resolver=comment_api.comments_for,
+        description="The threads on an object (an entity, kind, event, protocol, project or dataset), oldest first: comments answering none, each with its replies. `resolved` keeps open (false) or resolved (true) ones",
+    )
+    mentioning_me: list[comment_types.Comment] = field(
+        resolver=comment_api.mentioning_me,
+        description="The comments mentioning the caller, newest first",
+    )
     collaborations: list[collaboration_types.Collaboration] = field(
         resolver=collaboration_api.collaborations,
         description="List the organization's collaborations: what a guest granted one sees of it (a guest: the collaborations granted to them)",
@@ -891,6 +914,26 @@ class Query:
 
 @strawberry.type
 class Mutation:
+    create_comment = mutation(
+        roles=COMMENTERS,
+        resolver=comment_api.create_comment,
+        description="Comment on an object, or answer a comment on it: paragraphs and quotes of text, links, and mentions of people and objects",
+    )
+    update_comment = mutation(
+        roles=COMMENTERS,
+        resolver=comment_api.update_comment,
+        description="Change a comment's body: its author's (curators and admins: anyone's)",
+    )
+    resolve_comment = mutation(
+        roles=COMMENTERS,
+        resolver=comment_api.resolve_comment,
+        description="Resolve a comment, or reopen it (`resolved: false`)",
+    )
+    delete_comment = mutation(
+        roles=COMMENTERS,
+        resolver=comment_api.delete_comment,
+        description="Trash a comment with its replies: its author's (curators and admins: anyone's); restorable until purged",
+    )
     add_to_collaboration = mutation(
         scope="mikro_share",
         resolver=collaboration_api.add_to_collaboration,

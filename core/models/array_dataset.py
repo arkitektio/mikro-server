@@ -3,6 +3,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any
 
 from arkitekt_datalayer.models import MediaStore, ZarrStore
+from arkitekt_service.comments.fields import Comments
 from arkitekt_service.service.described import Described
 from authentikate.models import Organization
 from django.contrib.auth import get_user_model
@@ -169,6 +170,8 @@ class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith):
             "while the intrinsic system does not exist yet."
         ),
     )
+
+    comments = Comments()
 
     class Meta(EmbeddedDescriptionMixin.Meta, Described.Meta, MadeWith.Meta):
         indexes = [
