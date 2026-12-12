@@ -6,6 +6,7 @@ import strawberry
 from arkitekt_datalayer import storage
 from django.db import transaction
 from django.db.models import ProtectedError
+from django.utils import timezone
 from kante.types import Info
 from pydantic import BaseModel, Field
 
@@ -28,6 +29,7 @@ from entity import (
     symbols,
     types,
 )
+from entity import stock as stock_logic
 from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
 from kanne_server import scalars as kanne_scalars
@@ -129,7 +131,11 @@ class EachOwnInput:
     type: enums.BehaviourType
     attribute: str | None = strawberry.field(
         default=None,
-        description="The column it marks: PEAKS for FLUORESCES, STAIN for STAINS, KINDS for BINDS and BEARS, DATE for EXPIRES. Omitted: `peaks`, `stain`, `binds`, `bears` or `expires_on`, declared if the kind has none. Not for RELATES",
+        description="The column it marks: PEAKS for FLUORESCES, STAIN for STAINS, KINDS for BINDS and BEARS, DATE for EXPIRES, FLOAT for QUANTIFIED. Omitted: `peaks`, `stain`, `binds`, `bears`, `expires_on` or `amount`, declared if the kind has none. Not for RELATES",
+    )
+    unit: str | None = strawberry.field(
+        default=None,
+        description="QUANTIFIED: what it is counted in (µl, mg, count), when its column has no unit yet",
     )
     relation: strawberry.ID | None = strawberry.field(
         default=None,
@@ -257,6 +263,7 @@ def _behaviour(b: BehaviourInput) -> dict:
         "each": True,
         "attribute": b.each.attribute,
         "relation": b.each.relation,
+        "unit": b.each.unit,
     }
 
 
@@ -1328,6 +1335,10 @@ def delete_protocol(info: Info, input: DeleteProtocolInput) -> strawberry.ID:
 )
 class ParticipantInput:
     role: str
+    amount: "AmountInput | None" = strawberry.field(
+        default=None,
+        description="(a QUANTIFIED kind) how much it used, in any unit of its dimension: 20 µl of a 1 ml stock",
+    )
     entity: strawberry.ID | None = None
     parameters: strawberry.scalars.JSON | None = None
     kind: strawberry.ID | None = strawberry.field(
@@ -1370,9 +1381,52 @@ def _participant_specs(items: list[ParticipantInput]) -> list[logic.ParticipantS
             reference=p.reference,
             key=p.key,
             made_from=tuple(p.made_from) if p.made_from is not None else None,
+            amount=(p.amount.value, p.amount.unit) if p.amount else None,
         )
         for p in items
     ]
+
+
+@strawberry.input(description="An amount: a number in a unit")
+class AmountInput:
+    value: float
+    unit: str = strawberry.field(description="µl, mg, count")
+
+
+@strawberry.input(
+    description="What someone found of a counted entity: later uses draw from it"
+)
+class RecordStockCheckInput:
+    entity: strawberry.ID
+    amount: AmountInput
+    at: datetime.datetime | None = strawberry.field(
+        default=None, description="When it was looked at; unset, now"
+    )
+    note: str | None = None
+
+
+def record_stock_check(info: Info, input: RecordStockCheckInput) -> types.StockCheck:
+    entity = get_for_org(models.Entity, info, pk=input.entity)
+    check = stock_logic.record_check(
+        entity,
+        (input.amount.value, input.amount.unit),
+        at=input.at or timezone.now(),
+        note=input.note,
+        creator=CreationContext.from_info(info).user,
+    )
+    return cast(types.StockCheck, check)
+
+
+@strawberry.input(description="Delete a stock check: the estimate falls back")
+class DeleteStockCheckInput:
+    id: strawberry.ID
+
+
+def delete_stock_check(info: Info, input: DeleteStockCheckInput) -> strawberry.ID:
+    check = get_for_org(models.StockCheck, info, pk=input.id)
+    assert_app_may_delete(info, check)
+    check.delete()
+    return input.id
 
 
 # --- projects -------------------------------------------------------------------------------

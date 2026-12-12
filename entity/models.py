@@ -1365,6 +1365,11 @@ class Participant(Trashable):
         help_text="How its role takes part (IN, THROUGH, OUT), as the version the event followed declared it: stored, since both are fixed, so a filter reads it in SQL",
     )
     parameters = models.JSONField(default=dict)
+    amount = models.FloatField(
+        null=True,
+        blank=True,
+        help_text="(a QUANTIFIED kind) how much it used, in its kind's unit; null, not counted",
+    )
     provenance = ProvenanceField()
 
     class Meta(Trashable.Meta):
@@ -1376,6 +1381,28 @@ class Participant(Trashable):
                 fields=["direction", "entity"], name="participant_direction_idx"
             )
         ]
+
+
+class StockCheck(Trashable):
+    """How much of a QUANTIFIED entity someone found there, at a time: the baseline its leftover is estimated from."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    entity = models.ForeignKey(
+        Entity, on_delete=models.CASCADE, related_name="stock_checks"
+    )
+    amount = models.FloatField(help_text="What was there, in its kind's unit")
+    at = models.DateTimeField(help_text="When it was looked at")
+    note = models.TextField(null=True, blank=True)
+    creator = models.ForeignKey(
+        get_user_model(), on_delete=models.SET_NULL, null=True, blank=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    provenance = ProvenanceField()
+
+    comments = Comments()
+
+    class Meta(Trashable.Meta):
+        ordering = ["at", "pk"]
 
 
 class ParticipantSource(Trashable):

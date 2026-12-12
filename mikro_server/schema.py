@@ -1672,6 +1672,15 @@ class Mutation:
         resolver=entity_mutations.delete_event,
         description="Delete an event, its participations and the mentions filing data under it; its history keeps them",
     )
+    record_stock_check = mutation(
+        resolver=entity_mutations.record_stock_check,
+        description="Record how much of a counted entity is there: its stock estimate starts again from it",
+    )
+    delete_stock_check = mutation(
+        scope=DELETE_OWN,
+        resolver=entity_mutations.delete_stock_check,
+        description="Delete a stock check",
+    )
     update_protocol = mutation(
         resolver=entity_mutations.update_protocol,
         description="Edit a protocol; the save is its next version, and recorded events keep theirs",

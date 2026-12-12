@@ -59,6 +59,10 @@ class BehaviourTypeChoices(models.TextChoices):
         "ORDERABLE",
         "Orderable: from a vendor, under a catalogue number, in a pack size; one per vendor",
     )
+    QUANTIFIED = (
+        "QUANTIFIED",
+        "Counted: each one (a lot, an aliquot) starts with its own amount, in the kind's unit; uses draw from it",
+    )
 
 
 #: What a behaviour different for each entity marks: the type of the column holding each one's own value.
@@ -68,6 +72,7 @@ COLUMN_TYPES = {
     "BINDS": "KINDS",
     "BEARS": "KINDS",
     "EXPIRES": "DATE",
+    "QUANTIFIED": "FLOAT",
 }
 #: The column it declares when none is named.
 DEFAULT_COLUMNS = {
@@ -76,6 +81,7 @@ DEFAULT_COLUMNS = {
     "BINDS": "binds",
     "BEARS": "bears",
     "EXPIRES": "expires_on",
+    "QUANTIFIED": "amount",
 }
 
 
@@ -145,7 +151,7 @@ class KindCategory(str, Enum):
 
 
 @strawberry.enum(
-    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP), EXPIRES (a day), RELATES, STORABLE (how kept), ORDERABLE (a vendor's offer)"
+    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP), EXPIRES (a day), RELATES, STORABLE (how kept), ORDERABLE (a vendor's offer), QUANTIFIED (each one's starting amount, drawn from by uses)"
 )
 class BehaviourType(str, Enum):
     FLUORESCES = "FLUORESCES"
@@ -156,6 +162,7 @@ class BehaviourType(str, Enum):
     RELATES = "RELATES"
     STORABLE = "STORABLE"
     ORDERABLE = "ORDERABLE"
+    QUANTIFIED = "QUANTIFIED"
 
 
 @strawberry.enum(

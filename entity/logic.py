@@ -125,6 +125,7 @@ STAINS = enums.BehaviourTypeChoices.STAINS.value
 DETECTABLE = (FLUORESCES, STAINS)
 STORABLE = enums.BehaviourTypeChoices.STORABLE.value
 ORDERABLE = enums.BehaviourTypeChoices.ORDERABLE.value
+QUANTIFIED = enums.BehaviourTypeChoices.QUANTIFIED.value
 #: What one tuple says, after (type, target, excitation, emission, expires on, column, relation, storage temperature, storage note, absorbance, stain vector).
 _OFFER = (None, None, None, None)
 
@@ -224,14 +225,21 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
                 f"Every {kind.key} is ordered alike; say each vendor's offer once"
             )
         return (type_, *(None,) * 10, *_offer(kind, spec))
+    if type_ == QUANTIFIED and not spec.get("each"):
+        raise ValueError(
+            f"Each {kind.key} starts with its own amount: QUANTIFIED is each one's"
+        )
     if spec.get("each"):
+        column = _marked_column(kind, type_, spec.get("attribute"))
+        if type_ == QUANTIFIED:
+            _quantity_unit(kind, column, spec.get("unit"))
         return (
             type_,
             None,
             None,
             None,
             None,
-            _marked_column(kind, type_, spec.get("attribute")),
+            column,
             None,
             None,
             None,
@@ -334,6 +342,26 @@ def _check_peaks(excitation: object, emission: object) -> None:
     for name, value in (("excitation", excitation), ("emission", emission)):
         if value is not None and not PEAK_WINDOW[0] <= value <= PEAK_WINDOW[1]:  # type: ignore[operator]
             raise ValueError(f"An {name} peak lies between 200 and 1500 nm")
+
+
+def _quantity_unit(kind: models.EntityKind, column: str, unit: str | None) -> None:
+    """The unit a QUANTIFIED kind counts in: its column's, set from ``unit`` when it has none."""
+    spec = next(a for a in kind.attributes if a["key"] == column)
+    if unit is not None:
+        unit = parse_unit(unit)
+    if spec.get("unit") is None:
+        if unit is None:
+            raise ValueError(
+                f"Say what {kind.key} is counted in: a `unit` (µl, mg, or `count`)"
+            )
+        kind.attributes = [
+            {**a, "unit": unit} if a["key"] == column else a for a in kind.attributes
+        ]
+        kind.save(update_fields=["attributes"])
+    elif unit is not None and not same_unit(spec["unit"], unit):
+        raise ValueError(
+            f"{kind.key} is counted in {spec['unit']} (`{column}`), not {unit}"
+        )
 
 
 def _marked_column(kind: models.EntityKind, type_: str, key: str | None) -> str:
@@ -1408,6 +1436,8 @@ class ParticipantSpec:
     key: str | None = None
     #: (OUT, THROUGH) the participants it was made from, by key: overrides its role's `made_from`.
     made_from: tuple[str, ...] | None = None
+    #: (a QUANTIFIED kind) how much it used: (value, unit).
+    amount: tuple[float, str] | None = None
 
 
 PROCEDURE = enums.EventCategoryChoices.PROCEDURE.value
@@ -1614,9 +1644,17 @@ def update_event(
                     continue
                 kept.add(same.pk)
                 pairs.append((spec, same))
-                if same.parameters != own:
+                from entity import stock
+
+                amount = (
+                    stock.in_kind_unit(same.entity.kind, spec.amount)
+                    if spec.amount
+                    else None
+                )
+                if same.parameters != own or same.amount != amount:
                     same.parameters = own
-                    same.save(update_fields=["parameters"])
+                    same.amount = amount
+                    same.save(update_fields=["parameters", "amount"])
             for gone in held.values():
                 if gone.pk not in kept:
                     gone.delete()
@@ -1775,6 +1813,8 @@ def _participate(
         raise ValueError(
             f"Role `{spec.role}` takes {takes}, not the {entity.kind.key} '{entity.name}'"
         )
+    from entity import stock
+
     return models.Participant.objects.create(
         organization=ctx.organization,
         event=event,
@@ -1782,6 +1822,7 @@ def _participate(
         role=spec.role,
         direction=role.get("direction"),
         parameters=own,
+        amount=stock.in_kind_unit(entity.kind, spec.amount) if spec.amount else None,
     )
 
 

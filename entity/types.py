@@ -31,6 +31,7 @@ from entity import (
     order,
     readouts,
     relations,
+    stock,
     storage,
 )
 from kanne_server import scalars as kanne_scalars
@@ -840,6 +841,18 @@ class Entity(OrgScoped):
         )
 
     @kante.django_field(
+        description="(a QUANTIFIED kind) how much is probably left: its last stock check, else its starting amount, less the uses recorded since; null, it is not counted"
+    )
+    def stock(self, info: Info) -> "Stock | None":
+        found = stock.stock_of(cast(models.Entity, self))
+        return None if found is None else Stock.of(found)
+
+    @kante.django_field(description="Its stock checks, newest first")
+    def stock_checks(self, info: Info) -> list["StockCheck"]:
+        rows = cast(models.Entity, self).stock_checks.order_by("-at", "-pk")  # pyright: ignore[reportAttributeAccessIssue]
+        return cast("list[StockCheck]", list(rows))
+
+    @kante.django_field(
         description="Its participations in procedures and occurrences, in time order; `inherited` adds those of what it is part of"
     )
     def history(self, info: Info, inherited: bool = True) -> list["Participant"]:
@@ -1353,12 +1366,69 @@ class Event(OrgScoped):
         return cast(models.Event, self).pk in blinding.view_of(info).withheld
 
 
+@strawberry.type(
+    description="An estimate, not a count: what a counted entity probably has left"
+)
+class Stock:
+    unit: str = strawberry.field(description="What its kind counts in")
+    amount: float | None = strawberry.field(
+        description="What it had at `since`: its last check, else its starting amount; null, never said"
+    )
+    since: datetime.datetime
+    since_check: bool = strawberry.field(
+        description="Whether `amount` is a stock check's, not its starting amount"
+    )
+    used: float = strawberry.field(description="What the uses since say they took")
+    uses: int = strawberry.field(description="Its uses since, in events")
+    uncounted_uses: int = strawberry.field(
+        description="Uses that said no amount: the estimate leaves them out"
+    )
+    leftover: float | None = strawberry.field(
+        description="`amount` less `used`; null, no amount to start from"
+    )
+    probably_empty: bool = strawberry.field(
+        description="Whether the leftover is gone: check it, it may be wrong"
+    )
+
+    @classmethod
+    def of(cls, found: stock.Stock) -> "Stock":
+        left = found.leftover
+        return cls(
+            unit=found.unit,
+            amount=found.amount,
+            since=found.since,
+            since_check=found.since_check,
+            used=found.used,
+            uses=found.uses,
+            uncounted_uses=found.uncounted_uses,
+            leftover=left,
+            probably_empty=left is not None and left <= 0,
+        )
+
+
+@kante.django_type(
+    models.StockCheck,
+    description="How much of a counted entity someone found there, and when: later uses draw from it",
+)
+class StockCheck(OrgScoped):
+    id: auto
+    entity: Entity
+    amount: float = kante.django_field(description="In its kind's unit")
+    at: datetime.datetime
+    note: str | None
+    creator: User | None
+    created_at: datetime.datetime
+
+
 @kante.django_type(models.Participant, description="An entity in a role of an event")
 class Participant(OrgScoped):
     id: auto
     event: Event
     entity: Entity
     role: str
+    amount: float | None = kante.django_field(
+        description="(a QUANTIFIED kind) how much it used, in its kind's unit; null, not counted"
+    )
 
     @kante.django_field(
         description="How it took part: IN, THROUGH or OUT (made by the event)",
