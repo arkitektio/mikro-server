@@ -123,7 +123,7 @@ wheels = [
 
 [[package]]
 name = "arkitekt-service"
-version = "10.5.0"
+version = "10.6.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
@@ -134,9 +134,9 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/27/8d/b147b55ea925db5c243fa0c757c664c7cbac9345f113ff4356cbcc016a37/arkitekt_service-10.5.0.tar.gz", hash = "sha256:860b2aea5be41dd615ce23e986fcb4b57ea01a5810e5bf94030f5fb9d1ac374d", size = 115420, upload-time = "2026-12-12T15:24:25.68Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/9f/c1/31fdfc09012939a61ebe80470b1a4f933392a5727bbafd51a67de039c1dd/arkitekt_service-10.6.0.tar.gz", hash = "sha256:76d7c3235c885976e6a143995f44c6f780895667aa84bd2ddfceb97c5b5bcc32", size = 116706, upload-time = "2026-12-12T17:09:26.08Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/61/3dee53172d2cc89afc8edcc59565b943c2c62ae1eb77e623bbeff018102d/arkitekt_service-10.5.0-py3-none-any.whl", hash = "sha256:9ac15b2190b976e0e7ef3cb6854a0ab8a2418c593b03dff6e24dd048ee35a91b", size = 148283, upload-time = "2026-12-12T15:24:24.726Z" },
+    { url = "https://files.pythonhosted.org/packages/72/24/a7bf4bc01af6642e98c452442ca576d9b62841db829d9c580a3008a23d33/arkitekt_service-10.6.0-py3-none-any.whl", hash = "sha256:6bffa8dfcd0eb5042e2f0c168e66a911edef4cf558859a115ccd50f84c54dc10", size = 149213, upload-time = "2026-12-12T17:09:25.017Z" },
 ]
 
 [package.optional-dependencies]
@@ -1320,7 +1320,7 @@ dev = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.11.18" },
     { name = "arkitekt-datalayer", specifier = ">=4.0.0" },
-    { name = "arkitekt-service", extras = ["telemetry", "comments"], specifier = ">=10.5" },
+    { name = "arkitekt-service", extras = ["telemetry", "comments"], specifier = ">=10.6" },
     { name = "arkitekt-spec", specifier = ">=14.6" },
     { name = "authentikate", specifier = ">=7.1" },
     { name = "boto3", specifier = ">=1.38.9" },

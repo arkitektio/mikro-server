@@ -190,8 +190,25 @@ def _commented(model: type[Model], id: object, info: Info) -> Model:
     return found
 
 
+def _visible_comments(info: Info, found: QuerySet[Any]) -> QuerySet[Any]:
+    """A feed without the comments on entities the user is blind to: `_commented`'s rule, in SQL."""
+    from django.contrib.contenttypes.models import ContentType
+
+    from entity import blinding
+
+    blind = blinding.view_of(info).codes
+    if not blind:
+        return found
+    return found.exclude(
+        content_type=ContentType.objects.get_for_model(entity_models.Entity),
+        object_id__in=[str(pk) for pk in blind],
+    )
+
+
 #: Comments on what declares them (`comments = Comments()`); curators and admins moderate.
-comment_api = comment_types.resolvers(fetch=_commented, moderates=_moderates)
+comment_api = comment_types.resolvers(
+    fetch=_commented, moderates=_moderates, visible=_visible_comments
+)
 #: Whoever may comment: every member role.
 COMMENTERS = [ANNOTATOR, EDITOR, CURATOR]
 
@@ -287,6 +304,14 @@ class Query:
     comments_for: list[comment_types.Comment] = field(
         resolver=comment_api.comments_for,
         description="The threads on an object (an entity, kind, event, protocol, project, dataset, annotation or collection), oldest first: comments answering none, each with its replies. `resolved` keeps open (false) or resolved (true) ones",
+    )
+    comments: list[comment_types.Comment] = field(
+        resolver=comment_api.comments,
+        description="Comments on every object you may see, replies included, newest first: what was said lately, each naming the object it is on",
+    )
+    comment_count: int = field(
+        resolver=comment_api.comment_count,
+        description="How many comments `comments` would list",
     )
     mentioning_me: list[comment_types.Comment] = field(
         resolver=comment_api.mentioning_me,
