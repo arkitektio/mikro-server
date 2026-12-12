@@ -354,6 +354,20 @@ def fits(feature: dict, place: Place) -> bool:
     )
 
 
+def declares_shape(feature: dict, annotation_kind: str) -> bool:
+    """Whether the feature SAYS a shape of this kind (`POINT`) may be it: a `@mikro/annotation` linkable requiring `@mikro/annotation_kind` of it. Taking anything is not saying so."""
+    from mikro_server.vocabulary import ANNOTATION_KIND
+
+    stated: dict[str, Json] = {ANNOTATION_KIND: annotation_kind}
+    for linkable in feature.get("linkables") or []:
+        if linkable["identifier"] != "@mikro/annotation":
+            continue
+        shaped = [r for r in _requirements(linkable) if r.key == ANNOTATION_KIND]
+        if shaped and all(_holds(stated, r) for r in shaped):
+            return True
+    return False
+
+
 def check_fits(feature: dict, kind: models.EntityKind, place: Place) -> None:
     """Refuse a place the feature does not take: none of its linkables fits. No linkables take anything."""
     linkables = feature.get("linkables") or []

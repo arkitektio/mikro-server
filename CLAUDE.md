@@ -204,7 +204,9 @@ between, the caller names one). `createInstanceMention(newEntity:)` makes the st
 first mark in one transaction, named with its kind locked (`logic.lock_kind`, `next_name`) and
 placed in that sample; `markingOptions` lists what a shape not yet drawn may be, judging a
 linkable's `requires` on the descriptors the shape will have (`features.Place.descriptors`,
-mirrored from `requires_q`). That a subject or specimen is not offered is the picker's choice:
+mirrored from `requires_q`), and only features that declare the shape (`features.declares_shape`; one taking
+anything is not offered). `kindFeatures(filters: {annotationKind, markableIn})` lists such features of the structure kinds
+inside the specimen under a collection (the images its shapes overlap) or a dataset. That a subject or specimen is not offered is the picker's choice:
 the server lets a shape mark any kind (a slice outlined on a slide overview).
 
 **Asking data by what it is about is one statement.** Every filter hop hands Postgres a

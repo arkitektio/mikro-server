@@ -23,7 +23,8 @@ from core import models as core_models
 from core.descriptors import axis_count_descriptors
 from core.scoping import for_org, get_for_org
 from core.types.lineage import LineageNodeKind, LineageRootInput
-from entity import ancestry, enums, features, logic, measuring, models, subjects
+from entity import ancestry, enums, features, logic, measuring, models, subjects, types
+from entity.inputs import KindFeatureFilter
 from mikro_server.vocabulary import ANNOTATION_KIND, GEOMETRY_AXIS_TYPES
 
 STRUCTURE = enums.KindCategoryChoices.STRUCTURE.value
@@ -61,6 +62,121 @@ def samples_of(info: Info, start: LineageRootInput) -> list[models.Entity]:
         .select_related("kind")
         .order_by("pk")
     )
+
+
+#: Shapes of a collection read to find the images under it, newest first.
+SHAPES_READ = 20
+
+
+def specimen_under(
+    info: Info,
+    *,
+    collection: strawberry.ID | None = None,
+    dataset: strawberry.ID | None = None,
+    specimen: strawberry.ID | None = None,
+) -> models.Entity | None:
+    """The specimen a collection's shapes lie on (the images they overlap) or a dataset measures; ``specimen`` when named. Several are refused."""
+    if specimen is not None:
+        return get_for_org(models.Entity, info, pk=specimen)
+    if (collection is None) == (dataset is None):
+        raise ValueError("Name the collection or the dataset under it: exactly one")
+    say = "Say which with `specimen`"
+    if dataset is not None:
+        return nearest_sample(
+            info,
+            LineageRootInput(kind=LineageNodeKind.DATASET, id=dataset),
+            say=say,
+        )
+    from core.logic import space_graph
+
+    found = get_for_org(core_models.AnnotationCollection, info, pk=collection)
+    shapes = list(
+        core_models.Annotation.objects.filter(collection=found).order_by("-pk")[
+            :SHAPES_READ
+        ]
+    )
+    if not shapes:
+        raise ValueError(
+            f"Collection {found.pk} has no shapes yet, so nothing says which image it is on: name it with `dataset`"
+        )
+    images: set[int] = set()
+    for shape in shapes:
+        under = space_graph.lenses_related_to(
+            info, shape, core_enums.AnnotationLensRelation.OVERLAPS
+        )
+        images |= set(
+            core_models.ArrayLens.objects.filter(under).values_list(
+                "dataset_id", flat=True
+            )
+        )
+    ids = {
+        sample.pk
+        for image in sorted(images)
+        for sample in samples_of(
+            info,
+            LineageRootInput(
+                kind=LineageNodeKind.DATASET, id=strawberry.ID(str(image))
+            ),
+        )
+    }
+    held = set(
+        models.EntityAncestry.objects.filter(
+            ancestor_id__in=ids, descendant_id__in=ids, depth__gte=1
+        ).values_list("ancestor_id", flat=True)
+    )
+    named = list(models.Entity.objects.filter(pk__in=ids - held).order_by("pk"))
+    if len(named) > 1:
+        listed = ", ".join(f"'{e.name}' ({e.pk})" for e in named)
+        raise ValueError(
+            f"The images under collection {found.pk} measure several samples: {listed}. {say}"
+        )
+    return named[0] if named else None
+
+
+def kind_features(
+    info: Info, filters: KindFeatureFilter | None = None
+) -> list[types.KindFeature]:
+    """Features of kinds, as ``filters`` narrow them: for a shape, inside the specimen where it is drawn. By kind label, then as declared."""
+    filters = filters or KindFeatureFilter()
+    kinds = for_org(models.EntityKind, info).only("key", "label", "features")
+    if filters.kinds is not None:
+        kinds = kinds.filter(pk__in=filters.kinds)
+    if filters.markable_in is not None:
+        where = filters.markable_in
+        sample = specimen_under(
+            info,
+            collection=where.collection,
+            dataset=where.dataset,
+            specimen=where.specimen,
+        )
+        if sample is None:
+            return []
+        inside = (
+            for_org(models.Entity, info)
+            .filter(
+                kind__category=STRUCTURE,
+                pk__in=ancestry.descendants([sample.pk], itself=False),
+            )
+            .values("kind_id")
+        )
+        kinds = kinds.filter(pk__in=inside)
+    shape = (
+        str(filters.annotation_kind.value).upper() if filters.annotation_kind else None
+    )
+    words = (filters.search or "").lower().split()
+    found = []
+    for kind in kinds.order_by("label", "pk"):
+        for declared, feature in zip(
+            features.declared(kind), types.kind_features(kind), strict=True
+        ):
+            if shape is not None and not features.declares_shape(declared, shape):
+                continue
+            text = (
+                f"{feature.key} {feature.label or ''} {kind.label} {kind.key}".lower()
+            )
+            if all(word in text for word in words):
+                found.append(feature)
+    return found
 
 
 def nearest_sample(
@@ -191,7 +307,7 @@ def marking_options(
     search: str | None = None,
     limit: int = 30,
 ) -> list[MarkingOption]:
-    """The features of the structures inside a sample that a shape of ``annotation_kind`` may mark, matching every word typed, best first."""
+    """The features of the structures inside a sample declared for a shape of ``annotation_kind``, matching every word typed, best first."""
     if within is not None:
         sample: models.Entity | None = get_for_org(models.Entity, info, pk=within)
     else:
@@ -202,6 +318,7 @@ def marking_options(
         return []
 
     collection = _collection_of(info, start)
+    shape = str(annotation_kind.value).upper() if annotation_kind else None
     place = features.Place(
         "@mikro/annotation",
         None,
@@ -266,7 +383,9 @@ def marking_options(
                 continue
             kind_feature = (entity.kind_id, feature["key"])
             if kind_feature not in fitting:
-                fitting[kind_feature] = features.fits(feature, place)
+                fitting[kind_feature] = features.fits(feature, place) and (
+                    shape is None or features.declares_shape(feature, shape)
+                )
             if not fitting[kind_feature]:
                 continue
             pair = (entity.pk, feature["key"])

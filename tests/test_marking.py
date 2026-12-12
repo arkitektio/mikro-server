@@ -40,6 +40,7 @@ query O($start: LineageRootInput!, $within: ID, $kind: AnnotationKind, $search: 
   }
 }
 """
+FEATURES = "query F($filters: KindFeatureFilter) { kindFeatures(filters: $filters) { key kind { label } } }"
 SET_PART_OF = "mutation S($input: SetPartOfInput!) { setPartOf(input: $input) { id partOf { id } } }"
 ENTITIES = """
 query E($filters: EntityFilter) {
@@ -234,22 +235,27 @@ async def test_marking_options_are_the_samples_structures_a_shape_of_that_kind_m
     deep = await _entity(ctx, neuron_kind, "Neuron 7", layer)
     await _entity(ctx, neuron_kind, "Neuron 9", there)
     await _entity(ctx, slice_kind, "Punch", here)  # a specimen is never offered
-    _, collection = await _measured_image(ctx, here)
+    dataset, collection = await _measured_image(ctx, here)
     start = {"kind": "ANNOTATION_COLLECTION", "id": collection["id"]}
 
     async def options(**asked: object) -> list[dict]:
         found = await run(ctx, OPTIONS, {"start": start, **asked})
         return found["markingOptions"]
 
+    async def markable(kind: str, **where: object) -> list[str]:
+        asked = {"annotationKind": kind, "markableIn": where}
+        found = await run(ctx, FEATURES, {"filters": asked})
+        return [f"{f['kind']['label']}.{f['key']}" for f in found["kindFeatures"]]
+
+    # Only what a kind declares for the shape: a whole that takes anything is not offered.
     rectangle = await options(kind="RECTANGLE")
-    assert sorted(o["label"] for o in rectangle) == [
-        "Layer 5",
-        "Neuron 7",
-        "soma of Neuron 7",
-    ]
+    assert [o["label"] for o in rectangle] == ["soma of Neuron 7"]
     # A point is no soma; an axon is only ever a mask label.
-    point = await options(kind="POINT")
-    assert sorted(o["label"] for o in point) == ["Layer 5", "Neuron 7"]
+    assert await options(kind="POINT") == []
+    assert await markable("RECTANGLE", dataset=str(dataset.pk)) == ["Neuron.soma"]
+    assert await markable("POINT", dataset=str(dataset.pk)) == []
+    empty = {"markableIn": {"collection": collection["id"]}}
+    assert "has no shapes yet" in await _errors(ctx, FEATURES, {"filters": empty})
     assert [o["label"] for o in await options(kind="RECTANGLE", search="soma")] == [
         "soma of Neuron 7"
     ]
@@ -268,11 +274,11 @@ async def test_marking_options_are_the_samples_structures_a_shape_of_that_kind_m
         await run(ctx, INSTANCE, {"input": marks})
     after = await options(kind="RECTANGLE")
     assert [(o["label"], o["taken"], o["marks"]) for o in after] == [
-        ("Neuron 7", False, 1),
-        ("Layer 5", False, 0),
         ("soma of Neuron 7", True, 1),
     ]
     assert "marked here" in after[0]["description"]
+    # Now its shapes say which image the collection is on.
+    assert await markable("RECTANGLE", collection=collection["id"]) == ["Neuron.soma"]
 
 
 @pytest.mark.asyncio

@@ -142,6 +142,11 @@ class KindFeature:
     symbol: "KindSymbol | None" = strawberry.field(
         default=None, description="What it is drawn as; null: drawn by its name"
     )
+    of_kind: strawberry.Private[models.EntityKind | None] = None
+
+    @strawberry.field(description="The kind declaring it")
+    def kind(self) -> "EntityKind | None":
+        return cast("EntityKind | None", self.of_kind)
 
     @strawberry.field(description="The feature it is part of, by key")
     def parent(self) -> str | None:
@@ -182,6 +187,7 @@ def kind_features(kind: models.EntityKind) -> list[KindFeature]:
                 for linkable in f.get("linkables") or []
             ],
             symbol=_feature_symbol(f.get("symbol")),
+            of_kind=kind,
         )
         for f in features.declared(kind)
     ]
