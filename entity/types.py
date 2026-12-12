@@ -416,6 +416,19 @@ class EntityKind(OrgScoped):
     def measurable(self, info: Info) -> bool:
         return measuring.measurable(cast(models.EntityKind, self))
 
+    @kante.django_field(
+        annotate={"_entity_count": lambda info: measuring.entity_count_expression()},
+        description="How many entities of it there are (trashed ones not counted)",
+    )
+    def entity_count(self, info: Info) -> int:
+        kind = cast(models.EntityKind, self)
+        found = getattr(kind, "_entity_count", None)
+        return (
+            found
+            if found is not None
+            else models.Entity.objects.filter(kind=kind).count()
+        )
+
     tags: list[str] = kante.django_field(
         description="The words it is filed under (`antibody`, `virus`): a protocol role can admit every kind carrying one"
     )
@@ -676,6 +689,23 @@ class Entity(OrgScoped):
             return datetime.date.fromisoformat(own)
         hidden = blinding.view_of(info).attributes.get(entity.pk) or ()
         return None if columns.get(kind) in hidden else days.get(kind)
+
+    @kante.django_field(
+        annotate={
+            "_last_measured": lambda info: measuring.last_measured_expression(info)
+        },
+        description="When it, or a part of it, was last measured (the measurement's start); null when never",
+    )
+    def last_measured(self, info: Info) -> datetime.datetime | None:
+        entity = cast(models.Entity, self)
+        if hasattr(entity, "_last_measured"):
+            return entity._last_measured  # pyright: ignore[reportAttributeAccessIssue]
+        return (
+            models.Entity.objects.filter(pk=entity.pk)
+            .annotate(last=measuring.last_measured_expression(info))
+            .values_list("last", flat=True)
+            .first()
+        )
 
     @kante.django_field(
         description="The attributes you are blind to: kept from you by a project it is in"

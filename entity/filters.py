@@ -23,6 +23,7 @@ from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.scoping import for_org, get_for_org
 from entity import ancestry, enums, logic, models, storage
 from entity import carries as carrying
+from entity import measuring as measurements
 from entity import tags as kind_tags
 from entity.inputs import KindIdentifierInput
 
@@ -258,6 +259,28 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
     )
     def stored(self, info: Info, value: bool, prefix: str) -> Q:
         return storage.stored_q(prefix, value)
+
+    @kante.filter_field(
+        description="True: only entities measured, themselves or a part of them (a mouse whose slice was imaged). False: only those never measured"
+    )
+    def measured(self, info: Info, value: bool, prefix: str) -> Q:
+        q = measurements.measured_q(info, prefix)
+        return q if value else ~q
+
+    @kante.filter_field(
+        description="Only entities measured (themselves or a part) by a measurement that started at or after this; with `measuredBefore`, inside both"
+    )
+    def measured_after(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
+        before = getattr(self, "measured_before", None) or None  # UNSET is falsy
+        return measurements.measured_q(info, prefix, after=value, before=before)
+
+    @kante.filter_field(
+        description="Only entities measured (themselves or a part) by a measurement that started at or before this"
+    )
+    def measured_before(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
+        if getattr(self, "measured_after", None):
+            return Q()  # `measuredAfter` asks for the window
+        return measurements.measured_q(info, prefix, before=value)
 
     @kante.filter_field(description="Only the subjects a project's group sorted in")
     def in_group(self, info: Info, value: InGroupInput, prefix: str) -> Q:

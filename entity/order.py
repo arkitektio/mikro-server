@@ -8,7 +8,7 @@ from strawberry import auto
 from strawberry_django import Ordering
 
 from core.scoping import for_org
-from entity import blinding, logic, models
+from entity import blinding, logic, measuring, models
 
 
 @strawberry.input(
@@ -72,6 +72,21 @@ class EntityOrder:
         return queryset, [value.resolve("_expires")]
 
     reference: auto
+
+    @strawberry_django.order_field(
+        description="By when it, or a part of it, was last measured; never measured last either way"
+    )
+    def last_measured(
+        self, info: Info, queryset: QuerySet, value: Ordering, prefix: str
+    ) -> tuple[QuerySet, list]:
+        queryset = queryset.annotate(
+            _measured_order=measuring.last_measured_expression(info, prefix)
+        )
+        nulls_last = {
+            Ordering.ASC: Ordering.ASC_NULLS_LAST,
+            Ordering.DESC: Ordering.DESC_NULLS_LAST,
+        }
+        return queryset, [nulls_last.get(value, value).resolve("_measured_order")]
 
     @strawberry_django.order_field(description="By the name of what it is part of")
     def part_of(

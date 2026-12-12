@@ -9,12 +9,14 @@ import datetime
 from collections.abc import Callable
 from typing import cast
 
+from django.db.models import Count, IntegerField, OuterRef, Q, QuerySet, Subquery
+from django.db.models.functions import Coalesce
 from kante.types import Info
 
 from core import models as core_models
 from core.creation import CreationContext
 from core.logic import graph as graph_logic
-from entity import enums, features, models
+from entity import ancestry, blinding, enums, features, models
 
 MEASURES = enums.InstanceVerbChoices.MEASURES.value
 MEASURABLE = frozenset({enums.KindCategoryChoices.SPECIMEN.value})
@@ -162,3 +164,56 @@ def event_for(info: Info, name: str, fields: dict) -> models.Event:
         end=end,
         creator=ctx.user,
     )
+
+
+def _measures(info: Info) -> QuerySet[models.InstanceMention]:
+    """Live MEASURES mentions of live entities by MEASUREMENTs the caller may see."""
+    return (
+        models.InstanceMention.objects.filter(  # `objects` leaves trashed mentions out
+            verb=MEASURES,
+            event__category=enums.EventCategoryChoices.MEASUREMENT.value,
+            entity__trash__isnull=True,
+        ).exclude(event_id__in=blinding.view_of(info).hidden_events)
+    )
+
+
+def measured_q(
+    info: Info,
+    prefix: str = "",
+    after: datetime.datetime | None = None,
+    before: datetime.datetime | None = None,
+) -> Q:
+    """Entities measured, themselves or a part of them; with a bound, by one measurement started inside it."""
+    found = _measures(info)
+    if after is not None:
+        found = found.filter(event__start__gte=after)
+    if before is not None:
+        found = found.filter(event__start__lte=before)
+    return Q(**{f"{prefix}pk__in": ancestry.ancestors(found.values("entity_id"))})
+
+
+def last_measured_expression(info: Info, prefix: str = "") -> Subquery:
+    """When each entity, or a part of it, was last measured: the latest start, null when never."""
+    return Subquery(
+        _measures(info)
+        .filter(
+            entity__ancestor_links__ancestor_id=OuterRef(f"{prefix}pk"),
+            event__start__isnull=False,
+        )
+        .order_by("-event__start")
+        .values("event__start")[:1]
+    )
+
+
+def entity_count_expression() -> Coalesce:
+    """How many live entities each kind has."""
+    counted = (
+        models.Entity.objects.filter(
+            kind_id=OuterRef("pk")
+        )  # `objects` leaves trash out
+        .order_by()
+        .values("kind_id")
+        .annotate(n=Count("pk"))
+        .values("n")
+    )
+    return Coalesce(Subquery(counted, output_field=IntegerField()), 0)
