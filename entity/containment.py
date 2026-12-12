@@ -2,8 +2,8 @@
 
 The closure walks through the kinds it lists (Mouse → Hippocampus → Neuron), so a kind offers
 the features of everything that may be inside it. A RULE makes the closure exhaustive: a thing
-whose kind is not in it is refused as a part of anything below a ruling kind's thing. Things
-already in place are never re-checked.
+structure whose kind is not in it is refused as a part of anything below a ruling kind's thing;
+specimens (a slice of the mouse) are not ruled. Things already in place are never re-checked.
 """
 
 from collections.abc import Iterable
@@ -29,7 +29,9 @@ def closure(kind_ids: Iterable[int]) -> set[int]:
 
 
 def check(kind: models.EntityKind, parent: models.Entity) -> None:
-    """Refuse ``kind`` inside ``parent`` when a ruling kind above it (``parent``'s included) does not hold it."""
+    """Refuse structure ``kind`` inside ``parent`` when a ruling kind above it (``parent``'s included) does not hold it."""
+    if kind.category != enums.KindCategoryChoices.STRUCTURE:
+        return
     above = (
         models.Entity.objects.filter(
             pk__in=ancestry.ancestors([parent.pk], itself=True),
@@ -43,6 +45,14 @@ def check(kind: models.EntityKind, parent: models.Entity) -> None:
             raise ValueError(
                 f"{ruling.kind.label} rules what its things hold, and {kind.label} is not among it: '{ruling.name}' cannot hold one (a curator adds it to {ruling.kind.key}'s contains)"
             )
+
+
+def offered(kind_ids: Iterable[int], ruling: Iterable[int]) -> set[int]:
+    """What may be inside things of ``kind_ids``, held to every ``ruling`` kind's closure."""
+    found = closure(kind_ids)
+    for kind_id in ruling:
+        found &= closure([kind_id])
+    return found
 
 
 def declare(

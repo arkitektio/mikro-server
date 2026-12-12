@@ -171,8 +171,17 @@ def kind_features(
             )
             .values_list("kind_id", flat=True)
         )
-        # What may be inside, as curators declared it: offered before any of it is recorded.
-        may = containment.closure({sample.kind_id, *inside})
+        # What may be inside, as curators declared it for the sample and what it is part of
+        # (a slice of a mouse holds what the mouse does): offered before any of it is recorded.
+        above = list(
+            models.Entity.objects.filter(
+                pk__in=ancestry.ancestors([sample.pk], itself=True)
+            ).values_list("kind_id", "kind__contains_mode")
+        )
+        may = containment.offered(
+            {k for k, _ in above} | inside,
+            {k for k, mode in above if mode == containment.RULE},
+        )
         kinds = kinds.filter(pk__in=inside | may)
     shape = (
         str(filters.annotation_kind.value).upper() if filters.annotation_kind else None
