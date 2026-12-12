@@ -123,7 +123,7 @@ wheels = [
 
 [[package]]
 name = "arkitekt-service"
-version = "10.6.0"
+version = "10.7.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
@@ -134,15 +134,16 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/9f/c1/31fdfc09012939a61ebe80470b1a4f933392a5727bbafd51a67de039c1dd/arkitekt_service-10.6.0.tar.gz", hash = "sha256:76d7c3235c885976e6a143995f44c6f780895667aa84bd2ddfceb97c5b5bcc32", size = 116706, upload-time = "2026-12-12T17:09:26.08Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2a/0a/7e7269330a57c309436d4d679b382bfe568c46545871f53f098f9c285081/arkitekt_service-10.7.0.tar.gz", hash = "sha256:a3b1a6f8cc3f0e0a2259bf7f1d12b253835976ed5e3a3555cc7ea2db040cad6a", size = 115514, upload-time = "2026-12-12T21:21:59.747Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/72/24/a7bf4bc01af6642e98c452442ca576d9b62841db829d9c580a3008a23d33/arkitekt_service-10.6.0-py3-none-any.whl", hash = "sha256:6bffa8dfcd0eb5042e2f0c168e66a911edef4cf558859a115ccd50f84c54dc10", size = 149213, upload-time = "2026-12-12T17:09:25.017Z" },
+    { url = "https://files.pythonhosted.org/packages/78/fb/bce9977220e4a73bf4118bc705c9034d2033ea59a5ac301cfd57f2e3e239/arkitekt_service-10.7.0-py3-none-any.whl", hash = "sha256:91eefdd145696c40d10dbace1ee511bfec9eddc3cf40e7839d6ce0a557834e3f", size = 148290, upload-time = "2026-12-12T21:21:58.487Z" },
 ]
 
 [package.optional-dependencies]
 comments = [
     { name = "authentikate" },
     { name = "koherent" },
+    { name = "kursiv" },
 ]
 telemetry = [
     { name = "opentelemetry-exporter-otlp-proto-http" },
@@ -1207,6 +1208,19 @@ wheels = [
 ]
 
 [[package]]
+name = "kursiv"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "markdown-it-py" },
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/f3/cf/e96f817fc951db709a45d603629404502163ec3b95411bbd839a0d985d29/kursiv-1.0.0.tar.gz", hash = "sha256:00005f3898c0e972633351a53358f599f99638ac8849d5df425ce3b3e244cb19", size = 9555, upload-time = "2026-12-12T21:17:59.491Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/1e/69/48428ac42ee877aac1263290e708eed8c47af871e74be225381d5c6229a2/kursiv-1.0.0-py3-none-any.whl", hash = "sha256:cc1646d5fc1cba1ca122880fd631c1f676d231ac31edf7ee676065ca162e7530", size = 9998, upload-time = "2026-12-12T21:17:58.858Z" },
+]
+
+[[package]]
 name = "markdown-it-py"
 version = "3.0.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1288,6 +1302,7 @@ dependencies = [
     { name = "jsonpatch" },
     { name = "kante" },
     { name = "koherent" },
+    { name = "kursiv" },
     { name = "model2vec" },
     { name = "numpy" },
     { name = "pandas" },
@@ -1320,7 +1335,7 @@ dev = [
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.11.18" },
     { name = "arkitekt-datalayer", specifier = ">=4.0.0" },
-    { name = "arkitekt-service", extras = ["telemetry", "comments"], specifier = ">=10.6" },
+    { name = "arkitekt-service", extras = ["telemetry", "comments"], specifier = ">=10.7" },
     { name = "arkitekt-spec", specifier = ">=14.6" },
     { name = "authentikate", specifier = ">=7.1" },
     { name = "boto3", specifier = ">=1.38.9" },
@@ -1336,6 +1351,7 @@ requires-dist = [
     { name = "jsonpatch", specifier = "~=1.33" },
     { name = "kante", specifier = ">=2.4.4" },
     { name = "koherent", specifier = ">=4.6.0" },
+    { name = "kursiv", specifier = ">=1" },
     { name = "model2vec", specifier = ">=0.9" },
     { name = "numpy", specifier = ">=1.24.0" },
     { name = "pandas", specifier = ">=2.3.3" },

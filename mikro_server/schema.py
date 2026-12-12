@@ -7,6 +7,7 @@ import kante
 import strawberry
 import strawberry_django
 from arkitekt_datalayer.datalayer import load_config
+from arkitekt_service import rich_text
 from arkitekt_service.collaborations import graphql as collaboration_types
 from arkitekt_service.comments import graphql as comment_types
 from arkitekt_service.graphql import (
@@ -2287,6 +2288,7 @@ schema = Schema(
             **datalayer_scalars.SCALAR_MAP,
             **kanne_scalars.SCALAR_MAP,
             **embedding_scalars,
+            **rich_text.SCALAR_MAP,
         }
     ),
 )

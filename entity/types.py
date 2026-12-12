@@ -5,9 +5,11 @@ from typing import Annotated, Any, cast
 import kante
 import strawberry
 from arkitekt_datalayer.types import MediaStore
+from arkitekt_service.rich_text import KursivLike
 from django.db.models import Prefetch, Q, QuerySet
 from django.utils import timezone
 from kante.types import Info
+from kursiv import document as kursiv_document
 from strawberry import auto
 from strawberry.scalars import JSON
 
@@ -1074,7 +1076,7 @@ class ProtocolVersion:
     task: Task | None
     name: str
     description: str | None
-    document: JSON | None
+    document: KursivLike | None
     action: str | None
     roles: list[ProtocolRole]
     parameters: list[Parameter]
@@ -1084,7 +1086,7 @@ class ProtocolVersion:
         description="The pictures its document shows (`media` of its `img` nodes), in order"
     )
     async def media(self, info: Info) -> list[MediaStore]:
-        ids = logic.document_media(self.document)
+        ids = kursiv_document.media(self.document)
         if not ids:
             return []
         # Through the protocol's links, not the stores' own scope: whoever reads the protocol sees its pictures.
@@ -1151,7 +1153,7 @@ class Protocol(OrgScoped):
             component_tree=root.symbol_tree,
         )
 
-    document: JSON | None = kante.django_field(
+    document: KursivLike | None = kante.django_field(
         description="The written procedure: a rich-text document (Plate nodes); `description` holds its text"
     )
     action: str | None

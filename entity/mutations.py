@@ -4,6 +4,7 @@ from typing import cast
 import kante
 import strawberry
 from arkitekt_datalayer import storage
+from arkitekt_service.rich_text import KursivLike
 from django.db import transaction
 from django.db.models import ProtectedError
 from django.utils import timezone
@@ -1279,7 +1280,7 @@ class RoleInput:
 class CreateProtocolInput:
     name: str
     description: str | None = None
-    document: strawberry.scalars.JSON | None = strawberry.field(
+    document: KursivLike | None = strawberry.field(
         default=None,
         description="The written procedure (Plate nodes); its text becomes `description`",
     )
@@ -1859,7 +1860,7 @@ class UpdateProtocolInput:
     id: strawberry.ID
     name: str | None = None
     description: str | None = None
-    document: strawberry.scalars.JSON | None = None
+    document: KursivLike | None = None
     roles: list[RoleInput] | None = None
     parameters: list[ParameterInput] | None = None
     action: str | None = None

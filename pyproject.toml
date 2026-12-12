@@ -35,7 +35,9 @@ dependencies = [
     "pint>=0.25.3",
     "pgvector>=0.5",
     "model2vec>=0.9",
-    "arkitekt-service[telemetry,comments]>=10.6",
+    "arkitekt-service[telemetry,comments]>=10.7",
+    # Rich text (protocol documents, comments): KursivLike, its checks and its text.
+    "kursiv>=1",
     "arkitekt-datalayer>=4.0.0",
     "arkitekt-spec>=14.6",
 ]

@@ -2,7 +2,6 @@
 
 import dataclasses
 import datetime
-import json
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
@@ -14,6 +13,7 @@ from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import Cast
 from kante.types import Info
 from koherent.archive import ArchivedError
+from kursiv import document as kursiv_document
 
 from core import enums as core_enums
 from core import models as core_models
@@ -1142,55 +1142,10 @@ def checked_values(
     return out
 
 
-#: The largest written procedure, as JSON.
-MAX_DOCUMENT_BYTES = 512 * 1024
-
-
-#: A picture in a document: ``{type: "img", media: <MediaStore id>, caption?, width?}``.
-IMAGE = "img"
-
-
-def document_text(document: object) -> str:
-    """A rich-text document's text: one line per block, blocks inside blocks (columns) included, a picture by its caption."""
-
-    def text(node: object) -> str:
-        if not isinstance(node, dict):
-            return ""
-        if isinstance(node.get("text"), str):
-            return node["text"]
-        if node.get("type") == IMAGE:
-            caption = node.get("caption")
-            return caption if isinstance(caption, str) else ""
-        children = [c for c in node.get("children") or [] if isinstance(c, dict)]
-        if any(isinstance(c.get("text"), str) for c in children):
-            return "".join(
-                text(child) for child in children
-            )  # a block of text and inlines
-        return "\n".join(t for t in (text(child) for child in children) if t)
-
-    if not isinstance(document, list):
-        return ""
-    return "\n".join(t for t in (text(block) for block in document) if t).strip()
-
-
-def _nodes(nodes: object) -> Iterable[dict]:
-    """Every element of a document, nested ones included."""
-    for node in nodes if isinstance(nodes, list) else []:
-        if isinstance(node, dict):
-            yield node
-            yield from _nodes(node.get("children"))
-
-
-def document_media(document: object) -> list[str]:
-    """The media stores a document's pictures show, in order, each once."""
-    ids = (n.get("media") for n in _nodes(document) if n.get("type") == IMAGE)
-    return list(dict.fromkeys(str(i) for i in ids if i))
-
-
 def check_media(info: Info, document: object) -> list[Any]:
     """The stores a document's pictures show: each this organization's, an uploaded picture, not deleted data."""
-    for node in _nodes(document):
-        if node.get("type") == IMAGE and not node.get("media"):
+    for node in kursiv_document.nodes(document):
+        if node.get("type") == kursiv_document.IMAGE and not node.get("media"):
             if node.get("url"):
                 raise ValueError(
                     "A picture in the steps links to somewhere else: upload the picture instead, so it stays with the protocol"
@@ -1198,7 +1153,7 @@ def check_media(info: Info, document: object) -> list[Any]:
             raise ValueError(
                 "A picture in the steps has not finished uploading: wait for it, then save"
             )
-    ids = document_media(document)
+    ids = kursiv_document.media(document)
     if not ids:
         return []
     stores = {
@@ -1224,7 +1179,7 @@ ROLE_MENTION = "role"
 def check_role_mentions(document: object, roles: list[dict]) -> None:
     """Every participant the steps name is one the protocol declares (or the implicit `applied`)."""
     declared = roles_of(roles)
-    for node in _nodes(document):
+    for node in kursiv_document.nodes(document):
         if node.get("type") == ROLE_MENTION and node.get("role") not in declared:
             raise ValueError(
                 f"The steps name @{node.get('role')}, which is not one of its participants: add it, or take it out of the text"
@@ -1249,11 +1204,8 @@ def described(
         raise ValueError(
             "Give a `document` or a plain `description`, not both: a document's text is its description"
         )
-    if not isinstance(document, list) or not all(isinstance(n, dict) for n in document):
-        raise ValueError("A document is a list of block nodes")
-    if len(json.dumps(document)) > MAX_DOCUMENT_BYTES:
-        raise ValueError(f"A document is at most {MAX_DOCUMENT_BYTES // 1024} KiB")
-    return document_text(document) or None, document
+    kursiv_document.check(document)
+    return kursiv_document.text(document) or None, document
 
 
 def current_version(protocol: models.Protocol) -> object:
