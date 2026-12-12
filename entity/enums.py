@@ -235,6 +235,17 @@ FEATURE_KEY_PATTERN = r"^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$"
 IS_VERBS = frozenset({"MARKS", "CLASSIFIES"})
 
 
+class RuleModeChoices(models.TextChoices):
+    SUGGESTION = "SUGGESTION", "Ranks what is offered; nothing is refused"
+    RULE = "RULE", "Hides what does not meet it, and the server refuses it"
+
+
+@strawberry.enum(description="Whether a curator's declaration suggests or rules")
+class RuleMode(str, Enum):
+    SUGGESTION = "SUGGESTION"
+    RULE = "RULE"
+
+
 class FeatureCardinalityChoices(models.TextChoices):
     ONE = "ONE", "At most one place is it, per entity: a start, a soma"
     MANY = "MANY", "Any number of places are it: widths, puncta"

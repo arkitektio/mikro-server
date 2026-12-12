@@ -17,9 +17,10 @@ from dataclasses import dataclass
 
 from arkitekt_service.service.requires import Json
 from django.db.models import Count, Model, Q
+from kante.types import Info
 
 from core import models as core_models
-from entity import enums, models, symbols
+from entity import conditions, enums, models, symbols
 
 GENERAL = enums.GENERAL_FEATURE
 FEATURE_KEY = re.compile(enums.FEATURE_KEY_PATTERN)
@@ -180,6 +181,7 @@ def set_kind_features(kind: models.EntityKind, features: list[dict]) -> None:
                 for linkable in f.get("linkables") or []
             ],
             "symbol": _symbol(f.get("symbol"), held.get(f["key"])),
+            "when": conditions.normalize(f.get("when"), kind.organization_id),  # pyright: ignore[reportAttributeAccessIssue]
         }
         for f in features
     ]
@@ -354,6 +356,17 @@ def fits(feature: dict, place: Place) -> bool:
     )
 
 
+def when_of(declared: Sequence[dict], key: str) -> dict | None:
+    """The ``when`` that holds for ``key``: its own, else its nearest parent's (`ais.start` follows `ais`)."""
+    by_key = {f["key"]: f for f in declared}
+    while key:
+        when = (by_key.get(key) or {}).get("when")
+        if when:
+            return when
+        key = key.rpartition(".")[0]
+    return None
+
+
 def declares_shape(feature: dict, annotation_kind: str) -> bool:
     """Whether the feature SAYS a shape of this kind (`POINT`) may be it: a `@mikro/annotation` linkable requiring `@mikro/annotation_kind` of it. Taking anything is not saying so."""
     from mikro_server.vocabulary import ANNOTATION_KIND
@@ -387,12 +400,15 @@ def check_link(
     name: str,
     fields: dict,
     entity: models.Entity | None = None,
+    info: Info | None = None,
 ) -> None:
-    """Refuse a link to an undeclared feature or from a place it does not take; for an *is* link also a second ONE."""
+    """Refuse a link to an undeclared feature or from a place it does not take; for an *is* link also a second ONE, or a thing its ruled ``when`` does not hold for."""
     declaration = feature_of(kind, feature)
     check_fits(declaration, kind, place_of(name, fields))
     if verb not in enums.IS_VERBS:
         return
+    if info is not None and entity is not None:
+        conditions.check(info, kind, feature, when_of(declared(kind), feature), entity)
     if (
         entity is None
         or declaration["cardinality"] != enums.FeatureCardinalityChoices.ONE.value

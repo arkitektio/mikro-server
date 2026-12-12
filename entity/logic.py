@@ -20,7 +20,7 @@ from core import models as core_models
 from core.creation import CreationContext
 from core.logic import coordinate_system as coordinate_system_logic
 from core.scoping import for_org, get_for_org
-from entity import ancestry, enums, features, measuring, models, relations
+from entity import ancestry, containment, enums, features, measuring, models, relations
 from entity import tags as kind_tags
 from kanne_server.registry import get_registry
 from kanne_server.scalars import normalize_compact_units, parse_unit
@@ -682,6 +682,8 @@ def create_entity(
     )
     check_kind_lists(kind, values)
     parent = get_for_org(models.Entity, info, pk=part_of) if part_of else None
+    if parent is not None:
+        containment.check(kind, parent)
     space = get_for_org(core_models.CoordinateSystem, info, pk=frame) if frame else None
     fields = dict(
         organization=ctx.organization,
@@ -912,6 +914,7 @@ def set_part_of(info: Info, *, entity: str, part_of: str) -> models.Entity:
         raise ValueError(
             f"Under '{parent.name}' the tree would be {below + 1 + above} deep; {ancestry.MAX_DEPTH} at most"
         )
+    containment.check(thing.kind, parent)
     # The rows first: saving refreshes the channel facts of what is measured in or below it,
     # and those read what it is now part of.
     ancestry.attach(thing.pk, parent.pk)
@@ -1963,6 +1966,7 @@ def create_instance_mention(
         name=name,
         fields=fields,
         entity=thing,
+        info=info,
     )
     if verb == "MARKS":
         classified = (
@@ -2050,6 +2054,7 @@ def move_instance_mention(
         name=name,
         fields=fields,
         entity=thing,
+        info=info,
     )
     if mention.verb == "MARKS":
         classified = (

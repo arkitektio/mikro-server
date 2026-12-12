@@ -15,6 +15,7 @@ from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.mutations._generic import assert_app_may_delete
 from core.scoping import get_for_org
 from entity import (
+    containment,
     enums,
     features,
     logic,
@@ -913,6 +914,30 @@ class FeatureLinkableInput:
     )
 
 
+@strawberry.input(
+    description="One condition: the thing underwent the protocol (any version), or is part of one that did, in an event applying one of the kinds"
+)
+class FeatureConditionInput:
+    protocol: strawberry.ID | None = strawberry.field(
+        default=None, description="The protocol; left out, any procedure"
+    )
+    applied_kinds: list[strawberry.ID] | None = strawberry.field(
+        default=None,
+        description="Reagent kinds the event applied, any of them (anti-AnkG, anti-βIV-spectrin); left out, any",
+    )
+
+
+@strawberry.input(
+    description="When a feature is offered: its conditions, OR'd, as a suggestion or a rule"
+)
+class FeatureWhenInput:
+    conditions: list[FeatureConditionInput]
+    mode: enums.RuleMode = strawberry.field(
+        default=enums.RuleMode.SUGGESTION,
+        description="SUGGESTION: offered first where it holds. RULE: offered only there, and marking it elsewhere is refused",
+    )
+
+
 @strawberry.input(description="One feature a kind declares")
 class KindFeatureInput:
     key: str = strawberry.field(
@@ -933,6 +958,10 @@ class KindFeatureInput:
     symbol: str | None = strawberry.field(
         default=None,
         description='What it is drawn as: a logo blok in BSX (`<Blok context="logo">`), as a kind\'s symbol. Left out, it has none',
+    )
+    when: FeatureWhenInput | None = strawberry.field(
+        default=None,
+        description="Where it is offered (the AIS: on things immunostained for AnkG); left out, everywhere",
     )
 
 
@@ -1081,6 +1110,17 @@ def _feature(f: KindFeatureInput) -> dict:
             for linkable in f.linkables or []
         ],
         "symbol": f.symbol,
+        "when": (
+            {
+                "mode": f.when.mode.value,
+                "conditions": [
+                    {"protocol": c.protocol, "kinds": list(c.applied_kinds or [])}
+                    for c in f.when.conditions
+                ],
+            }
+            if f.when is not None
+            else None
+        ),
     }
 
 
@@ -1130,6 +1170,28 @@ def delete_class_mention(info: Info, input: DeleteMentionInput) -> strawberry.ID
     assert_app_may_delete(info, mention)
     mention.delete()
     return input.id
+
+
+@strawberry.input(
+    description="What a kind's things may hold, and whether that suggests or rules"
+)
+class SetKindContainsInput:
+    kind: strawberry.ID
+    contains: list[strawberry.ID] = strawberry.field(
+        description="Structure kinds; walked through them, so a Hippocampus listed here brings what it holds"
+    )
+    mode: enums.RuleMode = strawberry.field(
+        default=enums.RuleMode.SUGGESTION,
+        description="SUGGESTION: their features are offered first. RULE: nothing else may be part of its things",
+    )
+
+
+@transaction.atomic
+def set_kind_contains(info: Info, input: SetKindContainsInput) -> types.EntityKind:
+    kind = get_for_org(models.EntityKind, info, pk=input.kind)
+    held = [get_for_org(models.EntityKind, info, pk=pk) for pk in input.contains]
+    containment.declare(kind, held, input.mode.value)
+    return cast(types.EntityKind, kind)
 
 
 @strawberry.input(

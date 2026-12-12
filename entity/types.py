@@ -142,6 +142,14 @@ class KindFeature:
     symbol: "KindSymbol | None" = strawberry.field(
         default=None, description="What it is drawn as; null: drawn by its name"
     )
+    when: "FeatureWhen | None" = strawberry.field(
+        default=None,
+        description="Where it is offered: its conditions, as a suggestion or a rule; null, everywhere",
+    )
+    suggested: bool = strawberry.field(
+        default=False,
+        description="In `kindFeatures(markableIn:)`: its `when` holds for the sample there",
+    )
     of_kind: strawberry.Private[models.EntityKind | None] = None
 
     @strawberry.field(description="The kind declaring it")
@@ -155,6 +163,52 @@ class KindFeature:
     @strawberry.field(description="Whether it is the implicit whole thing")
     def general(self) -> bool:
         return self.key == features.GENERAL
+
+
+@strawberry.type(
+    description="One condition: the thing underwent the protocol (any version), or is part of one that did, in an event applying one of the kinds"
+)
+class FeatureCondition:
+    protocol_id: strawberry.Private[int | None]
+    kind_ids: strawberry.Private[list[int]]
+
+    @strawberry.field(description="The protocol; null, any procedure")
+    def protocol(self, info: Info) -> "Protocol | None":
+        if self.protocol_id is None:
+            return None
+        found = models.Protocol.objects.filter(pk=self.protocol_id).first()
+        return cast("Protocol | None", found)
+
+    @strawberry.field(
+        description="Reagent kinds the event applied, any of them; empty, any"
+    )
+    def applied_kinds(self, info: Info) -> list["EntityKind"]:
+        return cast(
+            list["EntityKind"],
+            list(models.EntityKind.objects.filter(pk__in=self.kind_ids)),
+        )
+
+
+@strawberry.type(description="When a feature is offered: its conditions, OR'd")
+class FeatureWhen:
+    mode: enums.RuleMode = strawberry.field(
+        description="SUGGESTION: offered first where it holds. RULE: only there, and refused elsewhere"
+    )
+    conditions: list[FeatureCondition]
+
+
+def _feature_when(stored: dict | None) -> FeatureWhen | None:
+    if not stored:
+        return None
+    return FeatureWhen(
+        mode=enums.RuleMode(stored["mode"]),
+        conditions=[
+            FeatureCondition(
+                protocol_id=c.get("protocol"), kind_ids=c.get("kinds") or []
+            )
+            for c in stored.get("conditions") or []
+        ],
+    )
 
 
 def _feature_symbol(stored: dict | None) -> "KindSymbol | None":
@@ -187,6 +241,7 @@ def kind_features(kind: models.EntityKind) -> list[KindFeature]:
                 for linkable in f.get("linkables") or []
             ],
             symbol=_feature_symbol(f.get("symbol")),
+            when=_feature_when(f.get("when")),
             of_kind=kind,
         )
         for f in features.declared(kind)
@@ -369,6 +424,19 @@ class EntityKind(OrgScoped):
     @kante.django_field(description="Whether you pinned it to your home")
     def pinned(self, root: models.EntityKind, info: Info) -> bool:
         return root.pinned_by.filter(id=info.context.request.user.id).exists()
+
+    @kante.django_field(
+        description="The structure kinds its things may hold, as declared (walked through them when offering features)"
+    )
+    def contains(self, root: models.EntityKind, info: Info) -> list["EntityKind"]:
+        return cast(list["EntityKind"], list(root.contains.order_by("label", "pk")))
+
+    @kante.django_field(
+        description="SUGGESTION: what it contains is offered first. RULE: nothing else may be part of its things",
+        only=["contains_mode"],
+    )
+    def contains_mode(self, root: models.EntityKind, info: Info) -> enums.RuleMode:
+        return enums.RuleMode(root.contains_mode)
 
     @kante.django_field(
         description="What it is drawn as; null: drawn by its name or category",

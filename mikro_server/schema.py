@@ -1411,6 +1411,11 @@ class Mutation:
         resolver=entity_mutations.add_kind_feature,
         description="Add one feature to a kind (curators): a new part to link to, taking what it says may link to it",
     )
+    set_kind_contains = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.set_kind_contains,
+        description="Declare which structure kinds a kind's things may hold (curators), as a suggestion (offered first) or a rule (nothing else may be part of them)",
+    )
     set_kind_features = mutation(
         roles=[CURATOR],
         resolver=entity_mutations.set_kind_features,

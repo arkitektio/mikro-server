@@ -77,6 +77,20 @@ class EntityKind(Described, Made):
         db_default=models.Value([], output_field=models.JSONField()),
         help_text="Its features, the parts a link names: `[{key, label, description, cardinality, linkables: [{identifier, requires}]}]`. `general` (the whole thing) is implicit; declaring it narrows it",
     )
+    contains = models.ManyToManyField(
+        "self",
+        symmetrical=False,
+        related_name="contained_in",
+        blank=True,
+        help_text="The structure kinds its things may hold (a Slice: Hippocampus, Neuron); walked through them, so a Hippocampus's own count",
+    )
+    contains_mode = models.CharField(
+        max_length=10,
+        choices=enums.RuleModeChoices.choices,
+        default=enums.RuleModeChoices.SUGGESTION,
+        db_default="SUGGESTION",
+        help_text="SUGGESTION: offered first. RULE: nothing else may be part of its things",
+    )
     symbol = models.TextField(
         null=True,
         blank=True,

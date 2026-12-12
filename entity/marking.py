@@ -23,7 +23,18 @@ from core import models as core_models
 from core.descriptors import axis_count_descriptors
 from core.scoping import for_org, get_for_org
 from core.types.lineage import LineageNodeKind, LineageRootInput
-from entity import ancestry, enums, features, logic, measuring, models, subjects, types
+from entity import (
+    ancestry,
+    conditions,
+    containment,
+    enums,
+    features,
+    logic,
+    measuring,
+    models,
+    subjects,
+    types,
+)
 from entity.inputs import KindFeatureFilter
 from mikro_server.vocabulary import ANNOTATION_KIND, GEOMETRY_AXIS_TYPES
 
@@ -141,6 +152,7 @@ def kind_features(
     kinds = for_org(models.EntityKind, info).only("key", "label", "features")
     if filters.kinds is not None:
         kinds = kinds.filter(pk__in=filters.kinds)
+    sample: models.Entity | None = None
     if filters.markable_in is not None:
         where = filters.markable_in
         sample = specimen_under(
@@ -151,15 +163,17 @@ def kind_features(
         )
         if sample is None:
             return []
-        inside = (
+        inside = set(
             for_org(models.Entity, info)
             .filter(
                 kind__category=STRUCTURE,
                 pk__in=ancestry.descendants([sample.pk], itself=False),
             )
-            .values("kind_id")
+            .values_list("kind_id", flat=True)
         )
-        kinds = kinds.filter(pk__in=inside)
+        # What may be inside, as curators declared it: offered before any of it is recorded.
+        may = containment.closure({sample.kind_id, *inside})
+        kinds = kinds.filter(pk__in=inside | may)
     shape = (
         str(filters.annotation_kind.value).upper() if filters.annotation_kind else None
     )
@@ -174,8 +188,16 @@ def kind_features(
             text = (
                 f"{feature.key} {feature.label or ''} {kind.label} {kind.key}".lower()
             )
-            if all(word in text for word in words):
-                found.append(feature)
+            if not all(word in text for word in words):
+                continue
+            when = features.when_of(features.declared(kind), declared["key"])
+            if when and sample is not None:
+                feature.suggested = sample.pk in conditions.meeting(
+                    info, when, [sample.pk]
+                )
+                if when["mode"] == conditions.RULE and not feature.suggested:
+                    continue
+            found.append(feature)
     return found
 
 
@@ -270,6 +292,10 @@ class MarkingOption:
     )
     marks: int = strawberry.field(
         description="How many shapes and mask labels mark this feature of it"
+    )
+    suggested: bool = strawberry.field(
+        default=False,
+        description="The feature's `when` holds for the thing: offered first",
     )
 
 
@@ -374,6 +400,18 @@ def marking_options(
         .annotate(n=Count("id"))
     }
     fitting: dict[tuple[int, str], bool] = {}
+    # Who meets each conditioned feature's `when`: one lookup per feature, not per thing.
+    waiting: dict[tuple[int, str], tuple[dict, list[int]]] = {}
+    for entity in candidates:
+        held = features.declared(entity.kind)
+        for feature in held:
+            if when := features.when_of(held, feature["key"]):
+                waiting.setdefault((entity.kind_id, feature["key"]), (when, []))[
+                    1
+                ].append(entity.pk)
+    meets = {
+        key: conditions.meeting(info, when, ids) for key, (when, ids) in waiting.items()
+    }
     ranked: list[tuple[tuple, MarkingOption]] = []
     for entity in candidates:
         for feature in features.declared(entity.kind):
@@ -388,11 +426,19 @@ def marking_options(
                 )
             if not fitting[kind_feature]:
                 continue
+            when = features.when_of(features.declared(entity.kind), feature["key"])
+            suggested = (
+                bool(when) and entity.pk in meets[(entity.kind_id, feature["key"])]
+            )
+            if when and when["mode"] == conditions.RULE and not suggested:
+                continue
             pair = (entity.pk, feature["key"])
             n = counted.get(pair, 0)
             taken = feature.get("cardinality") == ONE and n > 0
             general = feature["key"] == features.GENERAL
             said = [entity.kind.label]
+            if suggested:
+                said.append("suggested")
             if pair in here:
                 said.append("marked here")
             elif pair in recent:
@@ -410,8 +456,15 @@ def marking_options(
                 feature=feature["key"],
                 taken=taken,
                 marks=n,
+                suggested=suggested,
             )
-            rank = (taken, pair not in here, recent.get(pair, RECENT), -entity.pk)
+            rank = (
+                taken,
+                not suggested,
+                pair not in here,
+                recent.get(pair, RECENT),
+                -entity.pk,
+            )
             ranked.append((rank, option))
     ranked.sort(key=lambda r: r[0])
     return [option for _, option in ranked[:limit]]
