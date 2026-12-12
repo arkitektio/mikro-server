@@ -84,7 +84,7 @@ LAYERS = """
 class Migration(migrations.Migration):
     dependencies = [
         ("core", "0024_made_columns"),
-        ("koherent", "__latest__"),
+        ("koherent", "0005_task_action"),
     ]
 
     operations = [

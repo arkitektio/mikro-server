@@ -377,7 +377,7 @@ async def test_deleting_a_mesh_collection_flags_its_fabriks_store(
     assert refreshed.orphaned_at is not None, (
         "the collection was the only thing pointing at that prefix"
     )
-    assert refreshed.get_real_instance().is_prefix, (
+    assert refreshed.as_kind().is_prefix, (
         "and it is collected as a prefix, not as one object"
     )
 
