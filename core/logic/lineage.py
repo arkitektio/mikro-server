@@ -539,7 +539,7 @@ def _walk(
     return rows[:limit], len(rows) > limit
 
 
-def _hydrate_nodes(
+def hydrate_nodes(
     nodes: dict[tuple[str, int], LineageNode], organization: Organization
 ) -> None:
     """One query per node kind present. A node another organization owns is dropped, never named."""
@@ -615,7 +615,7 @@ def _hydrate_creators(nodes: dict[tuple[str, int], LineageNode]) -> None:
     this names the app for uploads and hand-made data too. The newest creation row wins
     (an id is only ever created once, but a restored object is created again).
 
-    The nodes are already scoped (:func:`_hydrate_nodes`), so their history rows are too.
+    The nodes are already scoped (:func:`hydrate_nodes`), so their history rows are too.
     """
     by_kind: dict[str, list[int]] = {}
     for kind, pk in nodes:
@@ -678,7 +678,7 @@ def _hydrate_actions(edges: list[LineageEdge]) -> None:
 def _hydrate_arrays(nodes: dict[tuple[str, int], LineageNode]) -> None:
     """Every array dataset's axes, shape, chunks and dtype, from its level-0 array: two queries.
 
-    The nodes are already scoped (:func:`_hydrate_nodes` dropped what another organization
+    The nodes are already scoped (:func:`hydrate_nodes` dropped what another organization
     owns), so their arrays and axes are too.
     """
     pks = [pk for kind, pk in nodes if kind == "dataset"]
@@ -964,7 +964,7 @@ def _assemble(
             else:
                 nodes[here].has_more_up = True
 
-    _hydrate_nodes(nodes, organization)
+    hydrate_nodes(nodes, organization)
     edges = {
         key: edge
         for key, edge in edges.items()
@@ -1395,7 +1395,7 @@ def descendants(
 
     # The roots are scoped like any node: one query per kind present.
     known = {root: LineageNode(kind=root[0], pk=root[1], depth=0) for root in roots}
-    _hydrate_nodes(known, organization)
+    hydrate_nodes(known, organization)
     roots = [root for root in roots if root in known]
     if not roots:
         return []
@@ -1456,7 +1456,7 @@ def descendants(
             parents[root][key] = (parent_kind, parent_pk)
 
     every = {key: node for nodes in found.values() for key, node in nodes.items()}
-    _hydrate_nodes(every, organization)
+    hydrate_nodes(every, organization)
     return [
         Descendants(
             root=root,
@@ -2017,7 +2017,7 @@ def roots(
         (kind, pk): LineageNode(kind=kind, pk=pk, depth=0, created_at=created)
         for kind, pk, created in rows
     }
-    _hydrate_nodes(nodes, organization)
+    hydrate_nodes(nodes, organization)
     return [nodes[(kind, pk)] for kind, pk, _ in rows if (kind, pk) in nodes]
 
 

@@ -54,7 +54,7 @@ class Subject:
     )
 
 
-def _source_of(mention: models.InstanceMention) -> tuple[str, int] | None:
+def source_of(mention: models.InstanceMention) -> tuple[str, int] | None:
     """The lineage node a mention is said from."""
     if mention.annotation_id is not None:
         return (LineageNodeKind.ANNOTATION.value, mention.annotation_id)
@@ -128,7 +128,7 @@ def subjects(info: Info, start: LineageRootInput, up: int = 4) -> list[Subject]:
         organization=organization,
         verb=enums.InstanceVerbChoices.MEASURES.value,
     ).select_related("anchor", "segmentation"):
-        source = _source_of(mention)
+        source = source_of(mention)
         if source is None or source not in depths:
             continue
         found.append((depths[source], source, mention))
@@ -139,7 +139,7 @@ def subjects(info: Info, start: LineageRootInput, up: int = 4) -> list[Subject]:
         for depth, source, _ in found
         if depth > 0
     }
-    lineage_logic._hydrate_nodes(named, organization)
+    lineage_logic.hydrate_nodes(named, organization)
 
     result = []
     for depth, source, mention in sorted(

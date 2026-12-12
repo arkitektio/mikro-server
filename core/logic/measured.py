@@ -126,7 +126,7 @@ def measured_from(
         for key in (child, parent)
     }
     # Scopes too: a node another organization owns is dropped.
-    lineage_logic._hydrate_nodes(nodes, row)
+    lineage_logic.hydrate_nodes(nodes, row)
     return [
         Measured(root=root, node=nodes[child], source=nodes[parent])
         for (root, child), (_, parent) in sorted(

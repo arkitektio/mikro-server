@@ -53,6 +53,7 @@ from entity import archive_mutations as entity_archive
 from entity import design_mutations as entity_design
 from entity import feature_options as entity_feature_options
 from entity import filters as entity_filters
+from entity import graph as entity_graph
 from entity import marking as entity_marking
 from entity import models as entity_models
 from entity import mutations as entity_mutations
@@ -590,6 +591,11 @@ class Query:
     subjects = field(
         resolver=entity_subjects.subjects,
         description="What some data is about, through what it was made from: the MEASURES mentions of `start` and of every container `up` hops up its lineage, nearest first, each with `depth` and the container it was said of (`via`). A mask, a table or a crop says nothing of its own and answers with its image's; a shape answers with what the image under its collection measures. Computed on every read; nothing is stored",
+    )
+
+    entity_graph = field(
+        resolver=entity_graph.entity_graph,
+        description="The entities, events and data around an entity, an event or a project's members, `depth` hops: what each is part of and its parts, its relations, the events it took part in, the data mentioning it. Data ends the walk: its key is `lineage`'s, which walks on. Blinding holds: coded names, hidden events and withheld roles left out",
     )
 
     lineage_step_options = field(
