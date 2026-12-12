@@ -131,7 +131,7 @@ query U($keys: [ID!]!, $exclude: [ID!], $fanout: Int, $include: [EntityGraphEdge
         $lineage: EntityGraphLineage, $partners: EntityGraphPartnerFilter) {
   entityGraphUnfold(keys: $keys, exclude: $exclude, fanout: $fanout, include: $include,
                     lineage: $lineage, partners: $partners) {
-    nodes { key name hasMore more { kind count } }
+    nodes { key name hasMore more { kind count } protocol { name } }
     edges { kind source target entity }
   }
 }
@@ -232,6 +232,12 @@ async def test_a_brains_life_its_partners_and_its_slices_a_batch_at_a_time(
         {"keys": [f"event:{stained}"], "partners": {"directions": ["THROUGH", "OUT"]}},
     )
     keys = {n["key"] for n in stained_graph["entityGraphUnfold"]["nodes"]}
+    event = next(
+        n
+        for n in stained_graph["entityGraphUnfold"]["nodes"]
+        if n["key"] == f"event:{stained}"
+    )
+    assert event["protocol"] == {"name": "Staining"}
     assert f"entity:{made[0]}" in keys and f"entity:{antibody}" not in keys
 
     # Up from a slice: its brain and its antibody; only specimens, its brain.

@@ -28,7 +28,7 @@ from core.scoping import get_for_org
 from core.types.lineage import LineageNodeKind
 from entity import blinding, enums, logic, models, relations
 from entity.subjects import source_of
-from entity.types import EntityKind
+from entity.types import EntityKind, Protocol
 
 MAX_DEPTH = 6
 MAX_LIMIT = 1000
@@ -167,6 +167,9 @@ class EntityGraphNode:
     )
     setup_name: str | None = strawberry.field(
         description="(EVENT) Its setup's name: the vibratome, the confocal"
+    )
+    protocol: Protocol | None = strawberry.field(
+        description="(EVENT) The protocol it followed: its name, its symbol"
     )
 
 
@@ -735,32 +738,29 @@ def _answer(state: _Walk, roots: list[Key]) -> EntityGraph:
             entity_kind=kinds[kind],  # pyright: ignore[reportArgumentType]
             coded=code is not None,
         )
-    for (
-        pk,
-        name,
-        protocol,
-        category,
-        start,
-        end,
-        setup,
-        setup_name,
-    ) in models.Event.objects.filter(
-        pk__in=by_kind.get(EVENT, []), organization=org
-    ).values_list(
-        "pk",
-        "name",
-        "protocol__name",
-        "category",
-        "start",
-        "end",
-        "setup_id",
-        "setup__name",
-    ):
+    events = list(
+        models.Event.objects.filter(
+            pk__in=by_kind.get(EVENT, []), organization=org
+        ).values_list(
+            "pk",
+            "name",
+            "protocol_id",
+            "category",
+            "start",
+            "end",
+            "setup_id",
+            "setup__name",
+        )
+    )
+    protocols = models.Protocol.objects.in_bulk({row[2] for row in events if row[2]})
+    for pk, name, protocol_id, category, start, end, setup, setup_name in events:
+        protocol = protocols.get(protocol_id)
         named[(EVENT, pk)] = _node(
             state,
             (EVENT, pk),
             EntityGraphNodeKind.EVENT,
-            name or protocol or str(category).title(),
+            name or (protocol.name if protocol else None) or str(category).title(),
+            protocol=protocol,
             category=enums.EventCategory(category),
             start=start,
             end=end,
@@ -836,6 +836,7 @@ def _node(
         end=None,
         setup=None,
         setup_name=None,
+        protocol=None,
     )
     values.update(detail)
     has_more = node.has_more and kind != EntityGraphNodeKind.DATA
