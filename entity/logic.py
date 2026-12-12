@@ -2014,6 +2014,91 @@ def create_instance_mention(
     return made
 
 
+def _mention_fields(
+    mention: models.InstanceMention | models.ClassMention,
+) -> tuple[str, dict]:
+    """The source name and fields a stored mention points from, as `_source_fields` gives them."""
+    if mention.annotation_id is not None:
+        return "annotation", {"annotation": mention.annotation}
+    if mention.segmentation_id is not None:
+        return "segmentation", {
+            "segmentation": mention.segmentation,
+            "label": mention.label,
+        }
+    if mention.scalar_id is not None:
+        return "scalar", {"scalar": mention.scalar}
+    return "anchor", {"anchor": mention.anchor}
+
+
+def move_instance_mention(
+    info: Info,
+    *,
+    mention: models.InstanceMention,
+    entity: str | None = None,
+    feature: str | None = None,
+) -> models.InstanceMention:
+    """Re-point a link to another thing or feature, held to what creating it there would be; its id and provenance stay."""
+    name, fields = _mention_fields(mention)
+    thing = get_for_org(models.Entity, info, pk=entity) if entity else mention.entity
+    feature = feature or mention.feature
+    if mention.verb == "MEASURES":
+        measuring.check(thing.kind, name, fields)
+    features.check_link(
+        kind=thing.kind,
+        feature=feature,
+        verb=mention.verb,
+        name=name,
+        fields=fields,
+        entity=thing,
+    )
+    if mention.verb == "MARKS":
+        classified = (
+            models.ClassMention.objects.filter(_same_place(fields, feature))
+            .select_related("kind")
+            .first()
+        )
+        if classified is not None and classified.kind != thing.kind:
+            raise ValueError(
+                f"This place is classified as {classified.kind.key}; it cannot mark the {thing.kind.key} '{thing.name}'"
+            )
+    mention.entity, mention.feature = thing, feature
+    mention.save(update_fields=["entity", "feature"])
+    return mention
+
+
+def move_class_mention(
+    info: Info,
+    *,
+    mention: models.ClassMention,
+    kind: models.EntityKind | None = None,
+    feature: str | None = None,
+) -> models.ClassMention:
+    """Re-point a class link to another kind or feature, held to what creating it there would be; its id and provenance stay."""
+    name, fields = _mention_fields(mention)
+    kind = kind or mention.kind
+    feature = feature or mention.feature
+    if mention.verb == "DETECTS" and not detectable(kind):
+        raise ValueError(
+            f"{kind.key} neither fluoresces nor stains: a channel detects a fluorophore or a stain"
+        )
+    features.check_link(
+        kind=kind, feature=feature, verb=mention.verb, name=name, fields=fields
+    )
+    if mention.verb == "CLASSIFIES":
+        marked = (
+            models.InstanceMention.objects.filter(_same_place(fields, feature))
+            .select_related("entity__kind")
+            .first()
+        )
+        if marked is not None and marked.entity.kind != kind:
+            raise ValueError(
+                f"This place marks the {marked.entity.kind.key} '{marked.entity.name}'; it cannot be classified as {kind.key}"
+            )
+    mention.kind, mention.feature = kind, feature
+    mention.save(update_fields=["kind", "feature"])
+    return mention
+
+
 def _place_fields(name: str, fields: dict) -> dict:
     """The fields naming one place: a mask label is its segmentation and label."""
     if name == "segmentation":

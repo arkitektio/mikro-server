@@ -1132,6 +1132,55 @@ def delete_class_mention(info: Info, input: DeleteMentionInput) -> strawberry.ID
     return input.id
 
 
+@strawberry.input(
+    description="Re-point an instance mention: its id and who made it stay"
+)
+class MoveInstanceMentionInput:
+    id: strawberry.ID
+    entity: strawberry.ID | None = strawberry.field(
+        default=None, description="The thing it now is or is about; left out, the same"
+    )
+    feature: str | None = strawberry.field(
+        default=None, description="The feature of it; left out, the same"
+    )
+
+
+@transaction.atomic
+def move_instance_mention(
+    info: Info, input: MoveInstanceMentionInput
+) -> types.InstanceMention:
+    mention = get_for_org(models.InstanceMention, info, pk=input.id)
+    return cast(
+        types.InstanceMention,
+        logic.move_instance_mention(
+            info, mention=mention, entity=input.entity, feature=input.feature
+        ),
+    )
+
+
+@strawberry.input(description="Re-point a class mention: its id and who made it stay")
+class MoveClassMentionInput:
+    id: strawberry.ID
+    kind: strawberry.ID | None = strawberry.field(
+        default=None, description="The kind it now shows; left out, the same"
+    )
+    feature: str | None = strawberry.field(
+        default=None, description="The feature of it; left out, the same"
+    )
+
+
+@transaction.atomic
+def move_class_mention(info: Info, input: MoveClassMentionInput) -> types.ClassMention:
+    mention = get_for_org(models.ClassMention, info, pk=input.id)
+    kind = get_for_org(models.EntityKind, info, pk=input.kind) if input.kind else None
+    return cast(
+        types.ClassMention,
+        logic.move_class_mention(
+            info, mention=mention, kind=kind, feature=input.feature
+        ),
+    )
+
+
 # --- protocols ------------------------------------------------------------------------------
 
 

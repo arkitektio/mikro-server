@@ -1522,6 +1522,16 @@ class Mutation:
         resolver=entity_mutations.mention_labels,
         description="Mention a whole mask's labels: instance labels MARK entities, semantic ones CLASSIFY kinds",
     )
+    move_instance_mention = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.move_instance_mention,
+        description="Re-point an instance mention to another thing or feature (curators), checked as if made there; its id and provenance stay",
+    )
+    move_class_mention = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.move_class_mention,
+        description="Re-point a class mention to another kind or feature (curators), checked as if made there; its id and provenance stay",
+    )
     delete_instance_mention = mutation(
         scope=DELETE_OWN,
         resolver=entity_mutations.delete_instance_mention,
