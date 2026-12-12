@@ -2,8 +2,6 @@
 
 import django.contrib.postgres.indexes
 import django.db.models.deletion
-import django_choices_field.fields
-import entity.enums
 from django.conf import settings
 from django.db import migrations, models
 
@@ -21,7 +19,8 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="entitykind",
             name="category",
-            field=django_choices_field.fields.TextChoicesField(
+            # Plain: today's enum lacks OTHER, which a fresh database must still default to.
+            field=models.CharField(
                 choices=[
                     (
                         "SUBJECT",
@@ -38,7 +37,6 @@ class Migration(migrations.Migration):
                     ),
                     ("OTHER", "Anything else: a reagent lot, a marker"),
                 ],
-                choices_enum=entity.enums.KindCategoryChoices,
                 default="OTHER",
                 help_text="What its entities are: subjects, specimens, structures, regions",
                 max_length=9,
