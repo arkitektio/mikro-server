@@ -639,6 +639,16 @@ class EventFilter(IdsFilterMixin, OwnedFilterMixin):
     def category(self, info: Info, value: list[enums.EventCategory], prefix: str) -> Q:
         return Q(**{f"{prefix}category__in": [c.value for c in value]})
 
+    @kante.filter_field(description="Only events on one of these setups (their ids)")
+    def setups(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
+        return Q(**{f"{prefix}setup_id__in": value})
+
+    @kante.filter_field(
+        description="Only events on a setup of this category: 'vibratome', 'confocal'"
+    )
+    def setup_category(self, info: Info, value: str, prefix: str) -> Q:
+        return Q(**{f"{prefix}setup__category__iexact": value})
+
     @kante.filter_field(
         description="Search its name and its protocol's (case-insensitive substring)"
     )

@@ -1449,6 +1449,7 @@ def record_event(
     participants: Sequence[ParticipantSpec] = (),
     measured: Sequence["MeasuredSpec"] = (),
     note: str | None = None,
+    setup: str | None = None,
 ) -> models.Event:
     """One event, and its participants (OUT entities named by kind are made with it) or, a measurement, its data.
 
@@ -1486,6 +1487,7 @@ def record_event(
             end=end,
             parameters=parameters,
             note=note,
+            setup=get_for_org(core_models.Setup, info, pk=setup) if setup else None,
             creator=ctx.user,
         )
         made = [
@@ -1502,7 +1504,29 @@ def record_event(
                 event=event,
                 feature=item.feature,
             )
+        if measured:
+            _check_setup(event)
     return event
+
+
+def _check_setup(event: models.Event) -> None:
+    """A measurement's setup is its data's: filled when one is named, refused when another is."""
+    from core.logic import instrument as instrument_logic
+
+    rows = models.InstanceMention.objects.filter(event=event).values_list(
+        "anchor__dataset_id", "segmentation__dataset_id"
+    )
+    datasets = [pk for row in rows for pk in row if pk is not None]
+    named = instrument_logic.setups_of_datasets(datasets, event.organization_id)  # pyright: ignore[reportAttributeAccessIssue]
+    if event.setup_id is None:  # pyright: ignore[reportAttributeAccessIssue]
+        if len(named) == 1:
+            event.setup_id = next(iter(named))  # pyright: ignore[reportAttributeAccessIssue]
+            event.save(update_fields=["setup"])
+        return
+    if named and event.setup_id not in named:  # pyright: ignore[reportAttributeAccessIssue]
+        raise ValueError(
+            "Its data was acquired on another setup: leave `setup` out, or name the one its instrument is a revision of"
+        )
 
 
 def update_event(
@@ -1517,6 +1541,7 @@ def update_event(
     parameters: dict = KEEP,
     participants: Sequence[ParticipantSpec] = KEEP,
     note: str | None = KEEP,
+    setup: str | None = KEEP,
 ) -> models.Event:
     """Edit an event in place; what is left out (``KEEP``) stays.
 
@@ -1562,8 +1587,14 @@ def update_event(
         found.end = _kept(end, found, "end")
         _check_span(found.start, found.end)
         found.note = _kept(note, found, "note")
+        if setup is not KEEP:
+            found.setup = (
+                get_for_org(core_models.Setup, info, pk=setup) if setup else None
+            )
         found.revision += 1
         found.save()
+        if setup is not KEEP and found.category == MEASUREMENT:
+            _check_setup(found)
         # After the event: its participants' history rows follow the version they belong to.
         if participants is not KEEP and found.category != MEASUREMENT:
             roles, values = _checked_participants(found.protocol, version, participants)

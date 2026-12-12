@@ -208,6 +208,25 @@ def acquired_dataset_ids(instrument: models.Instrument) -> QuerySet:
     ).values("anchor__dataset_id")
 
 
+def setups_of_datasets(dataset_ids: list[int], organization_id: int) -> set[int]:
+    """The setups whose revisions a state at an anchor of these datasets names."""
+    refs: set[str] = set()
+    for spoke in STATE_BY_MODALITY.values():
+        refs.update(
+            ref
+            for ref in spoke.objects.filter(
+                anchor__organization_id=organization_id,
+                anchor__dataset_id__in=dataset_ids,
+            ).values_list("state__instrument", flat=True)
+            if ref
+        )
+    return set(
+        models.Instrument.objects.filter(
+            organization_id=organization_id, ref__in=refs, setup__isnull=False
+        ).values_list("setup_id", flat=True)
+    )
+
+
 def setup_datasets(setup: models.Setup) -> Q:
     """The array datasets acquired on any revision of this setup."""
     q = Q(pk__in=[])

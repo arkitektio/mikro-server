@@ -1029,6 +1029,9 @@ class Setup(OrgScoped):
 
     id: auto
     name: str = kante.django_field(description="What the facility calls it")
+    category: str | None = kante.django_field(
+        description="What kind of machine it is: 'vibratome', 'confocal'"
+    )
     description: str | None = kante.django_field(description="Free text about it")
     created_at: datetime.datetime = kante.django_field(description="When it was made")
 

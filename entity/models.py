@@ -1132,6 +1132,14 @@ class Event(Described, Made):
         related_name="+",
         help_text="The version of the protocol it followed, pinned when recorded",
     )
+    setup = models.ForeignKey(
+        "core.Setup",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="events",
+        help_text="The machine it happened on: a measurement's is its data's, unless no state names one",
+    )
     start = models.DateTimeField(
         null=True, blank=True, help_text="When it began; null when no one knows"
     )

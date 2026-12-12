@@ -105,6 +105,7 @@ def update_instrument(info: Info, input: UpdateInstrumentInput) -> types.Instrum
 
 class CreateSetupInputModel(BaseModel):
     name: str
+    category: str | None = None
     description: str | None = None
     instruments: list[str] = []
 
@@ -117,6 +118,10 @@ class CreateSetupInput:
     """Input for a setup."""
 
     name: str = strawberry.field(description="What the facility calls it")
+    category: str | None = strawberry.field(
+        default=None,
+        description="What kind of machine it is: 'vibratome', 'confocal'. A machine with no instrument revisions (a vibratome, a pump) is a setup too",
+    )
     description: str | None = strawberry.field(
         default=None, description="Free text about it"
     )
@@ -140,6 +145,7 @@ def create_setup(info: Info, input: CreateSetupInput) -> types.Setup:
     setup = models.Setup.objects.create(
         organization=ctx.organization,
         name=model.name,
+        category=model.category or None,
         description=model.description,
         creator=ctx.user,
     )
@@ -150,6 +156,7 @@ def create_setup(info: Info, input: CreateSetupInput) -> types.Setup:
 class UpdateSetupInputModel(BaseModel):
     id: str
     name: str | None = None
+    category: str | None = None
     description: str | None = None
 
 
@@ -162,6 +169,9 @@ class UpdateSetupInput:
 
     id: strawberry.ID = strawberry.field(description="The setup")
     name: str | None = strawberry.field(default=None, description="Its new name")
+    category: str | None = strawberry.field(
+        default=None, description='What kind of machine it is; "" clears it'
+    )
     description: str | None = strawberry.field(
         default=None, description="Its new description"
     )
@@ -175,7 +185,9 @@ def update_setup(info: Info, input: UpdateSetupInput) -> types.Setup:
         setup.name = model.name
     if model.description is not None:
         setup.description = model.description or None  # "" clears it
-    setup.save(update_fields=["name", "description"])
+    if model.category is not None:
+        setup.category = model.category or None
+    setup.save(update_fields=["name", "description", "category"])
     return cast(types.Setup, setup)
 
 

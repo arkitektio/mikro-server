@@ -1589,6 +1589,10 @@ class RecordEventInput:
         default=None, description="(MEASUREMENT) The data it acquired, and of what"
     )
     note: str | None = None
+    setup: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The machine it happened on (a setup). Left out, a measurement takes the one its data's instrument is a revision of; another is refused",
+    )
 
 
 def record_event(info: Info, input: RecordEventInput) -> types.Event:
@@ -1610,6 +1614,7 @@ def record_event(info: Info, input: RecordEventInput) -> types.Event:
             for item in input.measured or []
         ],
         note=input.note,
+        setup=input.setup,
     )
     return cast(types.Event, event)
 
@@ -1633,6 +1638,10 @@ class UpdateEventInput:
     parameters: strawberry.scalars.JSON | None = strawberry.UNSET
     participants: list[ParticipantInput] | None = strawberry.UNSET
     note: str | None = strawberry.UNSET
+    setup: strawberry.ID | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="The machine it happened on; null, none. A measurement's must be its data's",
+    )
 
 
 def update_event(info: Info, input: UpdateEventInput) -> types.Event:
@@ -1649,6 +1658,7 @@ def update_event(info: Info, input: UpdateEventInput) -> types.Event:
         if input.participants is strawberry.UNSET
         else _participant_specs(input.participants or []),
         note=_kept(input.note),
+        setup=_kept(input.setup),
     )
     return cast(types.Event, event)
 

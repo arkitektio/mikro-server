@@ -781,6 +781,12 @@ class Setup(models.Model):
         max_length=1000,
         help_text="What the facility calls it, e.g. 'Prisma, room 0.12'",
     )
+    category = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="What kind of machine it is, to filter by: 'vibratome', 'confocal', 'MRI'",
+    )
     description = models.TextField(
         null=True, blank=True, help_text="Free text about the setup"
     )

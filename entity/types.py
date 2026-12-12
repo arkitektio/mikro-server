@@ -1238,6 +1238,9 @@ class Event(OrgScoped):
     protocol: Protocol | None = kante.django_field(
         description="The recipe it followed: a procedure always has one, an occurrence never"
     )
+    setup: core_types.Setup | None = kante.django_field(
+        description="The machine it happened on: the vibratome, the confocal"
+    )
 
     @classmethod
     def get_queryset(cls, queryset: QuerySet, info: Info, **kwargs: object) -> QuerySet:
