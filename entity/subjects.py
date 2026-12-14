@@ -252,6 +252,8 @@ class Under:
     measures: list[models.InstanceMention]
     #: The images' rows, the caller's organization's, by id.
     datasets: list[core_models.ArrayDataset] = dataclasses.field(default_factory=list)
+    #: The latest acquisition time among the measures; read in the batch, which may query.
+    acquired_at: datetime.datetime | None = None
 
     @property
     def measurement(self) -> models.Event | None:
@@ -261,12 +263,6 @@ class Under:
         if dated:
             return max(dated, key=lambda e: (e.start, e.pk))
         return max(events, key=lambda e: e.pk) if events else None
-
-    @property
-    def acquired_at(self) -> datetime.datetime | None:
-        """The latest acquisition time among them."""
-        times = [t for t in (logic.acquired_at(m) for m in self.measures) if t]
-        return max(times) if times else None
 
 
 def under_marks(info: Info, ids: list[int]) -> list[Under]:
@@ -307,11 +303,14 @@ def under_marks(info: Info, ids: list[int]) -> list[Under]:
         images, depths = found.get(int(pk), ([], {}))
         rows = [(d, m) for node, d in depths.items() for m in said.get(node, [])]
         nearest = min((d for d, _ in rows), default=0)
+        measures = [m for d, m in rows if d == nearest]
+        times = [t for t in (logic.acquired_at(m) for m in measures) if t]
         result.append(
             Under(
                 images,
-                [m for d, m in rows if d == nearest],
+                measures,
                 [rows_by_id[i] for i in images if i in rows_by_id],
+                max(times, default=None),
             )
         )
     return result
