@@ -2346,7 +2346,7 @@ class Layer(Made):
     )
     order = models.IntegerField(
         default=0,
-        help_text="Explicit z-index for deterministic back-to-front compositing",
+        help_text="Explicit z-index for deterministic back-to-front compositing. A scene lists its layers by it, lowest first",
     )
     # What a layer is *called*, which until now it had no way to be. The channel name a
     # bootstrapped scene knows ("DAPI", from a `ChannelLabel` spoke) was written into the
@@ -2740,3 +2740,15 @@ class Layer(Made):
         blank=True,
         help_text="(vector) How a magnitude becomes a drawn length: scene units per unit of the component axis. Null auto-normalizes to the sampled maximum. In scene units, so like `point_size` it is well defined for a layer only when its `placementInvariance` is SIMILARITY or better (RFC-8)",
     )
+
+    class Meta(Made.Meta):
+        # Back to front: a scene's layers read in the order they composite.
+        ordering = ["order", "id"]
+
+    @classmethod
+    def order_or_top(cls, scene: Scene, order: int | None) -> int:
+        """``order`` when given, else one above the scene's topmost layer."""
+        if order is not None:
+            return order
+        top = cls.objects.filter(scene=scene).aggregate(top=models.Max("order"))["top"]
+        return 0 if top is None else top + 1

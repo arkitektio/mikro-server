@@ -73,6 +73,7 @@ class LensOrder:
 @strawberry_django.order_type(models.Layer)
 class LayerOrder:
     id: auto
+    order: auto
 
 
 @strawberry_django.order_type(models.Scene)

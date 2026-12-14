@@ -135,7 +135,7 @@ class CreateMeshLayerInput:
     )
     order: int | None = strawberry.field(
         default=None,
-        description="Explicit z-index for back-to-front compositing (default 0)",
+        description="Explicit z-index for back-to-front compositing. Defaults to one above the scene's topmost layer",
     )
 
 
@@ -188,7 +188,7 @@ def create_mesh_layer(info: Info, input: CreateMeshLayerInput) -> types.MeshLaye
         blending=model.blending or enums.Blending.NORMAL,
         opacity=model.opacity if model.opacity is not None else 1.0,
         visible=model.visible if model.visible is not None else True,
-        order=model.order or 0,
+        order=models.Layer.order_or_top(scene, model.order),
     )
 
 

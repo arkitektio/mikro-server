@@ -167,7 +167,7 @@ class CreateVectorLayerInput:
     )
     order: int | None = strawberry.field(
         default=None,
-        description="Explicit z-index for back-to-front compositing (default 0)",
+        description="Explicit z-index for back-to-front compositing. Defaults to one above the scene's topmost layer",
     )
 
 

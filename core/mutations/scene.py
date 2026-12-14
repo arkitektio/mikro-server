@@ -356,6 +356,62 @@ def clear_scene(info: Info, input: ClearSceneInput) -> types.Scene:
     return scene
 
 
+class ReorderLayersInputModel(BaseModel):
+    scene: str = Field(description="The ID of the scene whose layers to reorder")
+    layers: list[str] = Field(
+        description="Every layer of the scene, once each, back to front"
+    )
+
+    @field_validator("layers")
+    @classmethod
+    def _once_each(cls, layers: list[str]) -> list[str]:
+        repeated = sorted({layer for layer in layers if layers.count(layer) > 1})
+        if repeated:
+            raise ValueError(f"Layers {repeated} are listed more than once.")
+        return layers
+
+
+@prose_errors
+@kante.pydantic_input(
+    ReorderLayersInputModel,
+    description="Input for restacking a scene: its layers in their new back-to-front order",
+)
+class ReorderLayersInput:
+    """Input for restacking a scene's layers."""
+
+    scene: strawberry.ID = strawberry.field(
+        description="The ID of the scene whose layers to reorder"
+    )
+    layers: list[strawberry.ID] = strawberry.field(
+        description="Every layer of the scene, once each, back to front: the first composites at the bottom, the last on top"
+    )
+
+
+def reorder_layers(info: Info, input: ReorderLayersInput) -> types.Scene:
+    """Restack a scene: each layer's `order` becomes its position in the list.
+
+    The whole stack, never a move: a list that misses a layer or names another scene's is
+    refused, so two clients cannot leave colliding orders behind.
+    """
+    parsed = input.to_pydantic()
+    scene = get_for_org(models.Scene, info, id=parsed.scene)
+    layers = {
+        str(layer.pk): layer for layer in models.Layer.objects.filter(scene=scene)
+    }
+    missing = sorted(set(layers) - set(parsed.layers), key=int)
+    foreign = [layer for layer in parsed.layers if layer not in layers]
+    if missing or foreign:
+        raise ValueError(
+            f"Scene '{scene.name}' has the layers {sorted(layers, key=int)}: pass each once."
+            + (f" Missing: {missing}." if missing else "")
+            + (f" Not in this scene: {foreign}." if foreign else "")
+        )
+    for index, layer_id in enumerate(parsed.layers):
+        layers[layer_id].order = index
+    models.Layer.objects.bulk_update(layers.values(), ["order"])
+    return scene
+
+
 class DeleteSceneInputModel(BaseModel):
     id: str = Field(description="The ID of the scene to delete")
 

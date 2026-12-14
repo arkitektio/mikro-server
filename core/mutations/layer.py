@@ -368,7 +368,7 @@ class CreateLayerInput:
         description="Optional flag controlling whether the layer participates in compositing. Defaults to true."
     )
     order: int | None = strawberry.field(
-        description="Optional explicit z-index for deterministic back-to-front compositing. Defaults to 0."
+        description="Optional explicit z-index for deterministic back-to-front compositing. Defaults to one above the scene's topmost layer"
     )
 
 
@@ -403,7 +403,7 @@ def create_layer(
         blending=model.blending or enums.Blending.ADDITIVE,
         opacity=model.opacity if model.opacity is not None else 1.0,
         visible=model.visible if model.visible is not None else True,
-        order=model.order or 0,
+        order=models.Layer.order_or_top(scene, model.order),
         render_graph=render_graph,
         channel_lens_ids=graph_channel_lens_ids(render_graph),
     )
@@ -663,7 +663,7 @@ def _create_flat_layer(
         blending=blending,
         opacity=opacity if opacity is not None else 1.0,
         visible=visible if visible is not None else True,
-        order=order or 0,
+        order=models.Layer.order_or_top(scene, order),
         **render,
     )
 
@@ -731,7 +731,7 @@ class CreateRgbLayerInput:
     )
     order: int | None = strawberry.field(
         default=None,
-        description="Explicit z-index for back-to-front compositing (default 0)",
+        description="Explicit z-index for back-to-front compositing. Defaults to one above the scene's topmost layer",
     )
 
 
@@ -855,7 +855,7 @@ class CreateIntensityLayerInput:
     )
     order: int | None = strawberry.field(
         default=None,
-        description="Explicit z-index for back-to-front compositing (default 0)",
+        description="Explicit z-index for back-to-front compositing. Defaults to one above the scene's topmost layer",
     )
 
 
@@ -1989,7 +1989,7 @@ class CreateLabelLayerInput:
     )
     order: int | None = strawberry.field(
         default=None,
-        description="Explicit z-index for back-to-front compositing (default 0)",
+        description="Explicit z-index for back-to-front compositing. Defaults to one above the scene's topmost layer",
     )
 
 
@@ -2017,7 +2017,7 @@ def create_label_layer(info: Info, input: CreateLabelLayerInput) -> types.LabelL
         blending=enums.Blending.NORMAL,
         opacity=model.opacity if model.opacity is not None else 1.0,
         visible=model.visible if model.visible is not None else True,
-        order=model.order or 0,
+        order=models.Layer.order_or_top(scene, model.order),
         label_render=label_render.model_dump(mode="json"),
     )
 
@@ -2159,7 +2159,7 @@ class CreateVolumeLayerInput:
     )
     order: int | None = strawberry.field(
         default=None,
-        description="Explicit z-index for back-to-front compositing (default 0)",
+        description="Explicit z-index for back-to-front compositing. Defaults to one above the scene's topmost layer",
     )
 
 
@@ -2221,7 +2221,7 @@ class CreatePhasorLayerInput:
     )
     order: int | None = strawberry.field(
         default=None,
-        description="Explicit z-index for back-to-front compositing (default 0)",
+        description="Explicit z-index for back-to-front compositing. Defaults to one above the scene's topmost layer",
     )
 
 

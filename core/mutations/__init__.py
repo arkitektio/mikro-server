@@ -113,6 +113,7 @@ from .scene import (
     create_scene_from_coordinate_system,
     create_scene_from_lens,
     delete_scene,
+    reorder_layers,
     update_scene,
 )
 from .scene_snapshot import (

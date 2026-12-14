@@ -1393,6 +1393,10 @@ class Mutation:
         resolver=mutations.update_scene,
         description="Set a scene's viewer preferences: how a client should open it",
     )
+    reorder_layers = mutation(
+        resolver=mutations.reorder_layers,
+        description="Restack a scene's layers: pass all of them, back to front, and each one's `order` becomes its position. A list that misses a layer or names another scene's is refused",
+    )
     clear_scene = mutation(
         scope=DELETE_OWN,
         resolver=mutations.clear_scene,
