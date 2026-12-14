@@ -4,6 +4,7 @@ import pytest
 from kante.context import HttpContext
 
 from core import models as core_models
+from entity import labelling, models
 from entity.labelling import Behaviours, reaches
 from mikro_server.schema import schema
 from tests import seed
@@ -181,8 +182,8 @@ async def test_a_channel_shows_what_its_stain_binds(
         }
     ], "the secondary binds the IgG the primary bears"
     assert channels[1]["fluorophores"] == [{"kind": {"key": "DAPI"}, "source": "NAME"}]
-    assert [s["kind"]["key"] for s in channels[1]["shows"]] == ["DNA"], (
-        "a dye binds without an event"
+    assert channels[1]["shows"] == [], (
+        "nothing applied DAPI to the slice: named, but it shows nothing"
     )
 
 
@@ -430,3 +431,12 @@ async def test_lookup_kinds_answers_through_the_schema(
             "emissionPeak": "610 nm",
         }
     ]
+
+
+async def test_a_channel_name_spells_a_kind_on_whole_words_only() -> None:
+    """Dataset 587's "Leica/ECFP" once detected a conjugate keyed "A": a substring of it."""
+    conjugate = models.EntityKind(key="A", label="antiRBAlexa468")
+    assert labelling._named(conjugate, "Leica/ECFP") is None
+    assert labelling._named(models.EntityKind(key="ECFP", label="ECFP"), "Leica/ECFP")
+    alexa = models.EntityKind(key="AF568", label="Alexa 568")
+    assert labelling._named(alexa, "Leica/ALEXA 568") == "Alexa 568"

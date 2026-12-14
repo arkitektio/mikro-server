@@ -29,6 +29,13 @@ class Atlas(Described, Made):
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     organization_id: int
     name = models.CharField(max_length=1000)
+    key = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="Which atlas it is, the same in every deployment (`allen_mouse`, `mni152`): what `@mikro/atlas` says and functions require. Versions share it",
+    )
     version = models.CharField(max_length=200, null=True, blank=True)
     description = models.TextField(null=True, blank=True)
     source = models.TextField(

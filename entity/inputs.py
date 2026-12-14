@@ -16,6 +16,10 @@ class MarkableInInput:
         default=None,
         description="The specimen, when the images there measure several",
     )
+    own_kind: bool = strawberry.field(
+        default=False,
+        description="Only what the specimen's own kind may hold (and the structures already in it), not what the things it is part of may hold. A ruling kind above it still narrows",
+    )
 
 
 @strawberry.input(description="Which kinds' features to list")

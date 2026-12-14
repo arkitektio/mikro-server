@@ -465,6 +465,10 @@ class Query:
         resolver=entity_feature_options.feature_options,
         description="The features of things a place (a dataset, a shape: its identifier and id) may link to, as `soma of Neuron 7`, matching every word typed",
     )
+    kind_contains_proposals = field(
+        resolver=entity_mutations.kind_contains_proposals,
+        description="Proposals that a kind's things hold another kind, newest first; by default the open ones, which curators decide",
+    )
     kind_features = field(
         resolver=entity_marking.kind_features,
         description="Features of kinds, each naming its kind: for a shape about to be drawn, those declared for it (`annotationKind`) of the structure kinds inside the specimen where it is drawn (`markableIn`)",
@@ -609,7 +613,7 @@ class Query:
 
     subjects = field(
         resolver=entity_subjects.subjects,
-        description="What some data is about, through what it was made from: the MEASURES mentions of `start` and of every container `up` hops up its lineage, nearest first, each with `depth` and the container it was said of (`via`). A mask, a table or a crop says nothing of its own and answers with its image's; a shape answers with what the image under its collection measures. Computed on every read; nothing is stored",
+        description="What some data is about, through what it was made from: the MEASURES mentions of `start` and of every container `up` hops up its lineage, nearest first, each with `depth` and the container it was said of (`via`). A mask, a table or a crop says nothing of its own and answers with its image's; a shape (or a collection, by its newest shapes) answers with what the images it OVERLAPS measure, one hop up, wherever both are registered. Computed on every read; nothing is stored",
     )
 
     entity_graph_unfold = field(
@@ -1537,6 +1541,30 @@ class Mutation:
         roles=[CURATOR],
         resolver=entity_mutations.set_kind_contains,
         description="Declare which structure kinds a kind's things may hold (curators), as a suggestion (offered first) or a rule (nothing else may be part of them)",
+    )
+    add_kind_contains = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.add_kind_contains,
+        description="Add one kind to what a kind's things may hold (curators); again is no change, the mode stays",
+    )
+    remove_kind_contains = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.remove_kind_contains,
+        description="Take one kind out of what a kind's things may hold (curators); a rule keeps at least one",
+    )
+    propose_kind_contains = mutation(
+        resolver=entity_mutations.propose_kind_contains,
+        description="Say a kind's things hold another kind (anyone), for a curator to accept or decline; an open proposal saying the same is returned. Meanwhile a SUGGESTION kind takes the structure, a RULE kind refuses it until accepted",
+    )
+    accept_kind_contains_proposal = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.accept_kind_contains_proposal,
+        description="Accept an open proposal (curators): the kind then holds the proposed kind",
+    )
+    decline_kind_contains_proposal = mutation(
+        roles=[CURATOR],
+        resolver=entity_mutations.decline_kind_contains_proposal,
+        description="Decline an open proposal (curators)",
     )
     set_kind_features = mutation(
         roles=[CURATOR],

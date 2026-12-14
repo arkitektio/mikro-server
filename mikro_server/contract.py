@@ -30,6 +30,7 @@ from mikro_server.vocabulary import (
     ANNOTATION_DESCRIPTORS,
     ANNOTATION_SHAPE_DESCRIPTORS,
     ARRAY_DESCRIPTORS,
+    ATLAS_DESCRIPTORS,
     CHART_DESCRIPTORS,
     COORDINATE_ANCHOR_DESCRIPTORS,
     COORDINATE_SYSTEM_DESCRIPTORS,
@@ -290,6 +291,7 @@ HOSTS = Hosts(
             identifier="@mikro/atlas",
             label="Atlas",
             description="An atlas (Allen CCF, MNI152): a shared frame, its template and annotation volumes, and its structure table.",
+            descriptors=ATLAS_DESCRIPTORS,
         ),
         Structure(
             identifier="@mikro/protocol",
@@ -563,6 +565,7 @@ HOSTS = Hosts(
         Signal(
             identifier="@mikro/atlas",
             kinds=["CREATED", "DELETED"],
+            descriptors=_keys(ATLAS_DESCRIPTORS),
             description="An atlas (a reference space with its annotated structures) was imported or deleted.",
         ),
         Signal(

@@ -1,11 +1,12 @@
 import dataclasses
 import datetime
-from typing import Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import kante
 import strawberry
 from arkitekt_datalayer.types import MediaStore
 from arkitekt_service.rich_text import KursivLike
+from asgiref.sync import sync_to_async
 from django.db.models import Prefetch, Q, QuerySet
 from django.utils import timezone
 from kante.types import Info
@@ -43,6 +44,9 @@ from entity import (
 from entity.identity_types import Identity, identity_of
 from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
+
+if TYPE_CHECKING:
+    from entity import subjects
 
 
 @strawberry.type(description="A kind's entry in a public database")
@@ -457,6 +461,21 @@ class EntityKind(OrgScoped):
         return cast(list["EntityKind"], list(root.contains.order_by("label", "pk")))
 
     @kante.django_field(
+        description="Open proposals that its things hold another kind, newest first: a curator accepts or declines each"
+    )
+    def proposed_contains(
+        self, root: models.EntityKind, info: Info
+    ) -> list["KindContainsProposal"]:
+        return cast(
+            list["KindContainsProposal"],
+            list(
+                root.contains_proposals.filter(
+                    status=enums.ProposalStatusChoices.OPEN.value
+                ).select_related("contains", "proposed_by")
+            ),
+        )
+
+    @kante.django_field(
         description="SUGGESTION: what it contains is offered first. RULE: nothing else may be part of its things",
         only=["contains_mode"],
     )
@@ -719,6 +738,21 @@ class Entity(OrgScoped):
         return (
             models.Entity.objects.filter(pk=entity.pk)
             .annotate(last=measuring.last_measured_expression(info))
+            .values_list("last", flat=True)
+            .first()
+        )
+
+    @kante.django_field(
+        annotate={"_last_used": lambda info: measuring.last_used_expression(info)},
+        description="When it last took part in an event (the event's start); null when never",
+    )
+    def last_used(self, info: Info) -> datetime.datetime | None:
+        entity = cast(models.Entity, self)
+        if hasattr(entity, "_last_used"):
+            return entity._last_used  # pyright: ignore[reportAttributeAccessIssue]
+        return (
+            models.Entity.objects.filter(pk=entity.pk)
+            .annotate(last=measuring.last_used_expression(info))
             .values_list("last", flat=True)
             .first()
         )
@@ -1015,16 +1049,42 @@ class InstanceMention(OrgScoped):
     created_at: datetime.datetime
 
     @kante.django_field(
-        description="(MEASURES) The measurement that acquired the data; null when never recorded"
+        description="The measurement that acquired the data: (MEASURES) its own; (MARKS) that of the data under the shape or mask label (the images a shape OVERLAPS), the latest when several. Null when never recorded"
     )
-    def measurement(self, info: Info) -> "Event | None":
-        return cast("Event | None", cast(models.InstanceMention, self).event)
+    async def measurement(self, info: Info) -> "Event | None":
+        mention = cast(models.InstanceMention, self)
+        if mention.verb == enums.InstanceVerbChoices.MARKS.value:
+            under = await _under(info, mention)
+            return cast("Event | None", under.measurement)
+        if mention.event_id is None or models.InstanceMention.event.is_cached(mention):
+            return cast("Event | None", mention.event)
+        return cast("Event | None", await sync_to_async(lambda: mention.event)())
 
     @kante.django_field(
-        description="When the measured data was taken: its measurement, else the anchor's acquisition window, else its dataset's start"
+        description="When the data was taken: (MEASURES) its measurement, else the anchor's acquisition window, else its dataset's start; (MARKS) the same for the data under it, the latest when several"
     )
-    def acquired_at(self, info: Info) -> datetime.datetime | None:
-        return logic.acquired_at(cast(models.InstanceMention, self))
+    async def acquired_at(self, info: Info) -> datetime.datetime | None:
+        mention = cast(models.InstanceMention, self)
+        if mention.verb == enums.InstanceVerbChoices.MARKS.value:
+            return (await _under(info, mention)).acquired_at
+        return await sync_to_async(logic.acquired_at)(mention)
+
+    @kante.django_field(
+        description="(MARKS) The images under it: those a shape OVERLAPS, a mask label's own dataset. Empty for MEASURES"
+    )
+    async def over(self, info: Info) -> list[core_types.ArrayDataset]:
+        mention = cast(models.InstanceMention, self)
+        if mention.verb != enums.InstanceVerbChoices.MARKS.value:
+            return []
+        under = await _under(info, mention)
+        return cast(list[core_types.ArrayDataset], under.datasets)
+
+
+async def _under(info: Info, mention: models.InstanceMention) -> "subjects.Under":
+    """What a MARKS lies on, batched over every mark the request resolves."""
+    from entity import subjects
+
+    return await subjects.under_mark_loader(info).load(mention.pk)
 
 
 @kante.django_type(
@@ -1495,6 +1555,25 @@ class StockCheck(OrgScoped):
     note: str | None
     creator: User | None
     created_at: datetime.datetime
+
+
+@kante.django_type(
+    models.KindContainsProposal,
+    description="Someone's word that a kind's things hold another kind: a curator accepts (the kind then contains it) or declines",
+)
+class KindContainsProposal(OrgScoped):
+    id: auto
+    kind: EntityKind
+    contains: EntityKind
+    status: enums.ProposalStatus
+    annotation: core_types.Annotation | None = kante.django_field(
+        description="The shape it was seen in"
+    )
+    note: str | None
+    proposed_by: User | None
+    decided_by: User | None
+    created_at: datetime.datetime
+    decided_at: datetime.datetime | None
 
 
 @kante.django_type(
@@ -2308,6 +2387,14 @@ class Project(OrgScoped):
 class DetectedFluorophore:
     kind: EntityKind
     source: enums.ChannelEvidence
+    matched: str | None = strawberry.field(
+        default=None,
+        description="(NAME) The key or label of it the channel's name spells, on whole words",
+    )
+    on_sample: bool = strawberry.field(
+        default=True,
+        description="Whether it is on the sample (applied, or borne by it or by what was). False: matched from the catalogue by name only, so it shows nothing",
+    )
 
 
 @strawberry.type(description="A kind a channel shows, and how that is known")

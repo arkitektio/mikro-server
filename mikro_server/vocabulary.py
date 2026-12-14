@@ -306,6 +306,24 @@ ENTITY_DESCRIPTORS = [
         description="The key of its kind: Animal, Cell, MAP2",
     ),
 ]
+#: An atlas: which one, of what, at which resolutions; what registration functions require.
+ATLAS_DESCRIPTORS = [
+    Descriptor(
+        key="@mikro/atlas",
+        type="STRING",
+        description="Which atlas it is, the same in every deployment (`allen_mouse`, `mni152`), empty when unnamed",
+    ),
+    Descriptor(
+        key="@mikro/species",
+        type="STRING",
+        description="The key of the species kind it maps (`mouse`), empty when unsaid",
+    ),
+    Descriptor(
+        key="@mikro/atlas_resolutions",
+        type="LIST",
+        description="Its volumes' voxel sizes in the frame's unit (µm), as strings (`25.0`), smallest first",
+    ),
+]
 #: A protocol event: which protocol was done.
 EVENT_DESCRIPTORS = [
     Descriptor(

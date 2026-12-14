@@ -147,6 +147,12 @@ class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin, PinnedFilterMixin):
     id: auto
     key: FilterLookup[str] | None
 
+    @kante.filter_field(
+        description="Only kinds with at least one entity this entity filter admits: kinds measured last month are `{measuredAfter: ...}`"
+    )
+    def having(self, info: Info, value: "EntityFilter", prefix: str) -> Q:
+        return Q(**{f"{prefix}pk__in": matching(info, value).values("kind_id")})
+
     @kante.filter_field(description="Search key and label (case-insensitive substring)")
     def search(self, info: Info, value: str, prefix: str) -> Q:
         return Q(**{f"{prefix}key__icontains": value}) | Q(
@@ -291,6 +297,28 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         if getattr(self, "measured_after", None):
             return Q()  # `measuredAfter` asks for the window
         return measurements.measured_q(info, prefix, before=value)
+
+    @kante.filter_field(
+        description="True: only entities that took part in an event (any role; a lot applied, a mouse perfused). False: only those that never did"
+    )
+    def used(self, info: Info, value: bool, prefix: str) -> Q:
+        q = measurements.used_q(info, prefix)
+        return q if value else ~q
+
+    @kante.filter_field(
+        description="Only entities that took part in an event started at or after this (active lots: the last 90 days); with `usedBefore`, inside both"
+    )
+    def used_after(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
+        before = getattr(self, "used_before", None) or None  # UNSET is falsy
+        return measurements.used_q(info, prefix, after=value, before=before)
+
+    @kante.filter_field(
+        description="Only entities that took part in an event started at or before this"
+    )
+    def used_before(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
+        if getattr(self, "used_after", None):
+            return Q()  # `usedAfter` asks for the window
+        return measurements.used_q(info, prefix, before=value)
 
     @kante.filter_field(description="Only the subjects a project's group sorted in")
     def in_group(self, info: Info, value: InGroupInput, prefix: str) -> Q:
@@ -649,6 +677,12 @@ class ProtocolFilter(IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}roles__contains": [{"categories": [value.value]}]})
 
     @kante.filter_field(
+        description="Only protocols whose current version has a role naming this kind (\"Used in\" on a kind's page); the implicit `applied` role names none"
+    )
+    def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}roles__contains": [{"kinds": [str(value)]}]})
+
+    @kante.filter_field(
         description="Only protocols this entity can take part in: a declared role (IN or THROUGH) admits its kind; the implicit `applied` role counts for REAGENT kinds"
     )
     def playable_by(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
@@ -752,6 +786,13 @@ class EventFilter(IdsFilterMixin, OwnedFilterMixin):
     @kante.filter_field(description="Only events that started at or before this")
     def before(self, info: Info, value: datetime.datetime, prefix: str) -> Q:
         return Q(**{f"{prefix}start__lte": value})
+
+    @kante.filter_field(
+        description="Only events an entity of this kind took part in, in any role (a kind's recent uses: with `ordering: [{start: DESC}]`)"
+    )
+    def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        taking = measurements.participations(info).filter(entity__kind_id=value)
+        return Q(**{f"{prefix}pk__in": taking.values("event_id")})
 
     @kante.filter_field(
         description="Only events of this protocol, whichever version they followed"

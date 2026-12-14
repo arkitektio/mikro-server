@@ -205,6 +205,40 @@ def last_measured_expression(info: Info, prefix: str = "") -> Subquery:
     )
 
 
+def participations(info: Info) -> QuerySet[models.Participant]:
+    """Live participations the caller may see: hidden events and withheld roles left out."""
+    view = blinding.view_of(info)
+    found = models.Participant.objects.exclude(event_id__in=view.hidden_events)
+    for event, roles in view.withheld.items():
+        found = found.exclude(event_id=event, role__in=roles)
+    return found
+
+
+def used_q(
+    info: Info,
+    prefix: str = "",
+    after: datetime.datetime | None = None,
+    before: datetime.datetime | None = None,
+) -> Q:
+    """Entities that took part in an event, in any role; with a bound, in one started inside it."""
+    found = participations(info)
+    if after is not None:
+        found = found.filter(event__start__gte=after)
+    if before is not None:
+        found = found.filter(event__start__lte=before)
+    return Q(**{f"{prefix}pk__in": found.values("entity_id")})
+
+
+def last_used_expression(info: Info, prefix: str = "") -> Subquery:
+    """When each entity last took part in an event: the latest start, null when never."""
+    return Subquery(
+        participations(info)
+        .filter(entity_id=OuterRef(f"{prefix}pk"), event__start__isnull=False)
+        .order_by("-event__start")
+        .values("event__start")[:1]
+    )
+
+
 def entity_count_expression() -> Coalesce:
     """How many live entities each kind has."""
     counted = (

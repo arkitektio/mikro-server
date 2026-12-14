@@ -1697,3 +1697,46 @@ class IdentityAccess(models.Model):
 
     class Meta:
         ordering = ["-at"]
+
+
+class KindContainsProposal(models.Model):
+    """Someone's word that a kind's things hold another kind ("a Luminous Dot was found in this slice"): a curator accepts (the kind then contains it) or declines."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    kind = models.ForeignKey(
+        EntityKind, on_delete=models.CASCADE, related_name="contains_proposals"
+    )
+    contains = models.ForeignKey(
+        EntityKind, on_delete=models.CASCADE, related_name="+"
+    )
+    status = TextChoicesField(
+        choices_enum=enums.ProposalStatusChoices,  # pyright: ignore[reportCallIssue]
+        default=enums.ProposalStatusChoices.OPEN,
+    )
+    annotation = models.ForeignKey(
+        "core.Annotation",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+        help_text="The shape it was seen in",
+    )
+    note = models.TextField(null=True, blank=True)
+    proposed_by = models.ForeignKey(
+        get_user_model(), on_delete=models.SET_NULL, null=True, related_name="+"
+    )
+    decided_by = models.ForeignKey(
+        get_user_model(), on_delete=models.SET_NULL, null=True, related_name="+"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["kind", "contains"],
+                condition=Q(status="OPEN"),
+                name="one_open_contains_proposal",
+            )
+        ]

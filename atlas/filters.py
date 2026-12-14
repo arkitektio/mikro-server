@@ -25,6 +25,7 @@ class AtlasFilter(CreatedWithAppFilterMixin, IdsFilterMixin):
 
     id: auto
     reference: FilterLookup[str] | None
+    key: FilterLookup[str] | None
 
     @kante.filter_field(description="Search by name (case-insensitive substring)")
     def search(self, info: Info, value: str, prefix: str) -> Q:

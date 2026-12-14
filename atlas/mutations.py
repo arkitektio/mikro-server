@@ -36,6 +36,10 @@ class CreateAtlasInput:
         default=None,
         description="The kind of specimen it maps (Mouse); an entity finds its atlas up its part_of chain",
     )
+    key: str | None = strawberry.field(
+        default=None,
+        description="Which atlas it is, the same in every deployment (`allen_mouse`): `@mikro/atlas`. Default: the name a URI reference carries (`brainglobe:allen_mouse/v1.2`: `allen_mouse`)",
+    )
 
 
 def create_atlas(info: Info, input: CreateAtlasInput) -> types.Atlas:
@@ -51,6 +55,7 @@ def create_atlas(info: Info, input: CreateAtlasInput) -> types.Atlas:
             source=input.source,
             reference=input.reference,
             species=input.species,
+            key=input.key,
         ),
     )
 
@@ -61,6 +66,9 @@ def create_atlas(info: Info, input: CreateAtlasInput) -> types.Atlas:
 class UpdateAtlasInput:
     id: strawberry.ID
     name: str | None = None
+    key: str | None = strawberry.field(
+        default=None, description="Which atlas it is, the same in every deployment"
+    )
     version: str | None = None
     description: str | None = None
     source: str | None = None
@@ -72,7 +80,7 @@ class UpdateAtlasInput:
 
 def update_atlas(info: Info, input: UpdateAtlasInput) -> types.Atlas:
     atlas = get_for_org(models.Atlas, info, pk=input.id)
-    for name in ("name", "version", "description", "source"):
+    for name in ("name", "key", "version", "description", "source"):
         value = getattr(input, name)
         if value is not None:
             setattr(atlas, name, value)
@@ -118,6 +126,7 @@ def remove_atlas_volume(info: Info, input: RemoveAtlasVolumeInput) -> strawberry
     volume = get_for_org(models.AtlasVolume, info, pk=input.id)
     assert_app_may_delete(info, volume.atlas)
     volume.delete()
+    descriptors.restore(volume.atlas)  # its resolutions
     return input.id
 
 

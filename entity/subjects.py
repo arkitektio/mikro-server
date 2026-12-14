@@ -4,22 +4,31 @@ Only acquired data carries a MEASURES mention: a mask segmented out of an image,
 measured on it, a crop written out of it say nothing of their own. They are about what their
 source is about, so this walks ``lineage`` up from the data and gathers the MEASURES mentions
 of every container on the way, nearest first, each with the container it was said of. A shape
-measures nothing either: it lies in its collection, which is drawn over an image, so a shape is
-walked from its collection, one hop up. Nothing is stored: every read walks the edges.
+measures nothing either: it lies on the images whose lenses it OVERLAPS, one hop up, wherever the
+two are registered (a scene's collection has no edge to any image); its collection's own edges
+are walked too. Nothing is stored: every read walks the edges.
 """
+
+import dataclasses
+import datetime
+from collections.abc import Iterable
 
 import kante
 import strawberry
+from asgiref.sync import sync_to_async
 from django.db import connection
 from django.db.models import Q
+from graphql import OperationType
 from kante.types import Info
+from strawberry.dataloader import DataLoader
 
 from core import models as core_models
 from core.logic import lineage as lineage_logic
 from core.logic.lineage import LineageNode
 from core.logic.organization import organization_row
 from core.types.lineage import LineageNodeKind, LineageRef, LineageRootInput
-from entity import enums, models
+from core.utils import per_request
+from entity import enums, logic, models
 from entity.types import InstanceMention
 
 #: How far up the walk goes at most: a crop of a deconvolution of a fusion is three.
@@ -27,6 +36,8 @@ MAX_UP = 8
 #: Ancestors kept per walk; a lineage wider than this upward is a fusion of many tiles.
 WALK_LIMIT = 200
 WALK_FANOUT = 50
+#: Shapes of a collection read to find the images under it, newest first.
+SHAPES_READ = 20
 
 #: The mention columns naming a container of each lineage kind. A mask label (segmentation)
 #: MARKS rather than MEASURES, but a mention of either sits on its dataset.
@@ -72,48 +83,83 @@ def source_of(mention: models.InstanceMention) -> tuple[str, int] | None:
     return None
 
 
-def subjects(info: Info, start: LineageRootInput, up: int = 4) -> list[Subject]:
-    """The MEASURES mentions of ``start`` and of what it was made from, ``up`` hops, nearest first."""
-    organization = organization_row(info.context.request.organization)
-    up = max(0, min(up, MAX_UP))
-    kind = LineageNodeKind(start.kind).value
-    pk = int(start.id)
+Node = tuple[str, int]
+#: Walks already taken in one batch: (root, depth) -> the rows above it.
+Walked = dict[tuple[Node, int], list[tuple[str, int, int]]]
 
-    #: Each container on the way up, at its nearest depth.
-    depths: dict[tuple[str, int], int] = {(kind, pk): 0}
-    walks: list[tuple[tuple[str, int], int]] = [((kind, pk), 0)]
-    if kind == lineage_logic.ANNOTATION:
-        collection = (
-            core_models.Annotation.objects.filter(
-                pk=pk, collection__organization=organization
-            )
-            .values_list("collection_id", flat=True)
-            .first()
-        )
-        if collection is None:
-            return []
-        node = (LineageNodeKind.ANNOTATION_COLLECTION.value, collection)
-        depths[node] = 1
-        walks.append((node, 1))
 
-    with connection.cursor() as cursor:
-        for root, offset in walks:
-            rows, _ = lineage_logic._walk(
+def _walk_up(organization: int, root: Node, depth: int, walked: Walked) -> list:
+    """The containers above ``root``, ``depth`` hops; each walk once per ``walked``."""
+    if (root, depth) not in walked:
+        with connection.cursor() as cursor:
+            walked[(root, depth)], _ = lineage_logic._walk(
                 cursor,
                 root,
                 down=False,
-                depth=up - offset,
+                depth=depth,
                 limit=WALK_LIMIT,
                 fanout=WALK_FANOUT,
-                org=organization.pk,
+                org=organization,
             )
-            for row_kind, row_pk, depth in rows:
-                key = (row_kind, row_pk)
-                if key not in depths or depth + offset < depths[key]:
-                    depths[key] = depth + offset
+    return walked[(root, depth)]
 
+
+def _containers(
+    info: Info,
+    organization: int,
+    start: Node,
+    up: int,
+    walked: Walked,
+    shape: core_models.Annotation | None = None,
+) -> dict[Node, int]:
+    """Each container on the way up from ``start``, at its nearest depth; a shape's images one hop up."""
+    kind, pk = start
+    depths: dict[Node, int] = {start: 0}
+    roots: list[tuple[Node, int]] = [(start, 0)]
+    drawn: list[core_models.Annotation] = []
+    if kind == lineage_logic.ANNOTATION:
+        if shape is None:
+            shape = (
+                core_models.Annotation.objects.filter(
+                    pk=pk, collection__organization=organization
+                )
+                .select_related("collection")
+                .first()
+            )
+        if shape is None:
+            return {}
+        node = (LineageNodeKind.ANNOTATION_COLLECTION.value, shape.collection_id)
+        depths[node] = 1
+        roots.append((node, 1))
+        drawn = [shape]
+    elif kind == LineageNodeKind.ANNOTATION_COLLECTION.value:
+        drawn = list(
+            core_models.Annotation.objects.filter(
+                collection_id=pk, collection__organization=organization
+            )
+            .select_related("collection")
+            .order_by("-pk")[:SHAPES_READ]
+        )
+    for image in images_under(info, drawn):
+        node = (LineageNodeKind.DATASET.value, image)
+        if depths.get(node, 2) > 1:
+            depths[node] = 1
+            roots.append((node, 1))
+
+    for root, offset in roots:
+        for row_kind, row_pk, depth in _walk_up(
+            organization, root, up - offset, walked
+        ):
+            key = (row_kind, row_pk)
+            if key not in depths or depth + offset < depths[key]:
+                depths[key] = depth + offset
+    return depths
+
+
+def _measures(organization: int, nodes: Iterable[Node]) -> list[models.InstanceMention]:
+    """The MEASURES mentions said of any of ``nodes``: one query."""
     by_kind: dict[str, list[int]] = {}
-    for row_kind, row_pk in depths:
+    for row_kind, row_pk in nodes:
         by_kind.setdefault(row_kind, []).append(row_pk)
     sources = Q()
     for row_kind, pks in by_kind.items():
@@ -121,13 +167,28 @@ def subjects(info: Info, start: LineageRootInput, up: int = 4) -> list[Subject]:
             sources |= Q(**{f"{column}__in": pks})
     if not sources:
         return []
+    return list(
+        models.InstanceMention.objects.filter(
+            sources,
+            organization=organization,
+            verb=enums.InstanceVerbChoices.MEASURES.value,
+        ).select_related("anchor__dataset", "segmentation", "event")
+    )
 
+
+def subjects(info: Info, start: LineageRootInput, up: int = 4) -> list[Subject]:
+    """The MEASURES mentions of ``start`` and of what it was made from, ``up`` hops, nearest first."""
+    organization = organization_row(info.context.request.organization)
+    up = max(0, min(up, MAX_UP))
+    depths = _containers(
+        info,
+        organization.pk,
+        (LineageNodeKind(start.kind).value, int(start.id)),
+        up,
+        {},
+    )
     found = []
-    for mention in models.InstanceMention.objects.filter(
-        sources,
-        organization=organization,
-        verb=enums.InstanceVerbChoices.MEASURES.value,
-    ).select_related("anchor", "segmentation"):
+    for mention in _measures(organization.pk, depths):
         source = source_of(mention)
         if source is None or source not in depths:
             continue
@@ -159,3 +220,113 @@ def subjects(info: Info, start: LineageRootInput, up: int = 4) -> list[Subject]:
             )
         result.append(Subject(mention=mention, depth=depth, via=via))  # pyright: ignore[reportArgumentType]
     return result
+
+
+def images_under(info: Info, shapes: Iterable[core_models.Annotation]) -> list[int]:
+    """The datasets whose lenses the shapes OVERLAP: the images they lie on, wherever both are registered."""
+    from core import enums as core_enums
+    from core.logic import space_graph
+
+    found: set[int] = set()
+    for shape in shapes:
+
+        def make(shape: core_models.Annotation = shape) -> set[int]:
+            under = space_graph.lenses_related_to(
+                info, shape, core_enums.AnnotationLensRelation.OVERLAPS
+            )
+            return set(
+                core_models.ArrayLens.objects.filter(under).values_list(
+                    "dataset_id", flat=True
+                )
+            )
+
+        found |= per_request(info, f"subjects.images_under:{shape.pk}", make)
+    return sorted(found)
+
+
+@dataclasses.dataclass
+class Under:
+    """What a MARKS lies on: the images, and the nearest MEASURES of them or of what they were made from."""
+
+    images: list[int]
+    measures: list[models.InstanceMention]
+    #: The images' rows, the caller's organization's, by id.
+    datasets: list[core_models.ArrayDataset] = dataclasses.field(default_factory=list)
+
+    @property
+    def measurement(self) -> models.Event | None:
+        """The latest measurement among them."""
+        events = [m.event for m in self.measures if m.event is not None]
+        dated = [e for e in events if e.start is not None]
+        if dated:
+            return max(dated, key=lambda e: (e.start, e.pk))
+        return max(events, key=lambda e: e.pk) if events else None
+
+    @property
+    def acquired_at(self) -> datetime.datetime | None:
+        """The latest acquisition time among them."""
+        times = [t for t in (logic.acquired_at(m) for m in self.measures) if t]
+        return max(times) if times else None
+
+
+def under_marks(info: Info, ids: list[int]) -> list[Under]:
+    """What each MARKS lies on, for a page at once: one walk per image or collection, one MEASURES query."""
+    organization = organization_row(info.context.request.organization).pk
+    marks = models.InstanceMention.objects.filter(
+        pk__in=ids, organization=organization
+    ).select_related("annotation__collection", "segmentation")
+    by_id = {m.pk: m for m in marks}
+    walked: Walked = {}
+    found: dict[int, tuple[list[int], dict[Node, int]]] = {}
+    for mention in by_id.values():
+        source = source_of(mention)
+        if source is None:
+            continue
+        depths = _containers(
+            info, organization, source, MAX_UP, walked, shape=mention.annotation
+        )
+        images = sorted(
+            pk
+            for (kind, pk), depth in depths.items()
+            if kind == LineageNodeKind.DATASET.value
+            and depth == (0 if source[0] == kind else 1)
+        )
+        found[mention.pk] = (images, depths)
+    every = {node for _, depths in found.values() for node in depths}
+    said: dict[Node, list[models.InstanceMention]] = {}
+    for measure in _measures(organization, every):
+        if (source := source_of(measure)) is not None:
+            said.setdefault(source, []).append(measure)
+
+    rows_by_id = core_models.ArrayDataset.objects.filter(
+        pk__in={pk for images, _ in found.values() for pk in images},
+        organization=organization,
+    ).in_bulk()
+    result = []
+    for pk in ids:
+        images, depths = found.get(int(pk), ([], {}))
+        rows = [(d, m) for node, d in depths.items() for m in said.get(node, [])]
+        nearest = min((d for d, _ in rows), default=0)
+        result.append(
+            Under(
+                images,
+                [m for d, m in rows if d == nearest],
+                [rows_by_id[i] for i in images if i in rows_by_id],
+            )
+        )
+    return result
+
+
+def under_mark_loader(info: Info) -> "DataLoader[int, Under]":
+    """The request's loader for `under_marks`: a page of marks is one batch. A mutation gets a fresh one."""
+
+    async def load(keys: list[int]) -> list[Under]:
+        return await sync_to_async(under_marks)(info, list(keys))
+
+    store = getattr(info.context, "_loaders", None)
+    operation = getattr(getattr(info, "operation", None), "operation", None)
+    if store is None or operation != OperationType.QUERY:
+        return DataLoader(load_fn=load)
+    if "subjects.under_marks" not in store:
+        store["subjects.under_marks"] = DataLoader(load_fn=load)
+    return store["subjects.under_marks"]

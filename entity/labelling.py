@@ -11,6 +11,7 @@ never resolved.
 
 import dataclasses
 import datetime
+import re
 from collections import defaultdict
 from collections.abc import Callable
 
@@ -41,6 +42,10 @@ ASSERTED, NAME, SPECTRUM, TRANSMITTED, DERIVED = (
 class Detected:
     kind: models.EntityKind
     source: enums.ChannelEvidence
+    #: (NAME) The key or label of it the channel's name spells.
+    matched: str | None = None
+    #: On the sample: applied to it, or borne by it or by what was. A catalogue match is not, and derives nothing.
+    on_sample: bool = True
 
 
 @dataclasses.dataclass
@@ -181,7 +186,8 @@ def reaches(
 
     A binding step lands on a kind; an applied reagent bearing it carries the walk on (a primary bears
     the IgG its secondary binds), otherwise that kind is shown. A sample kind bearing the fluorophore
-    (a Thy1-YFP mouse) shows itself; a dye binds without an event (DAPI -> DNA).
+    (a Thy1-YFP mouse) shows itself; a dye binds where it was applied (DAPI -> DNA). Every
+    other claim rests on the events that applied its reagents.
     """
     found = [_Reach(s, (glow,), frozenset()) for s in bonds.borne_by[glow] & sample]
 
@@ -195,7 +201,8 @@ def reaches(
             if not holders:
                 found.append(_Reach(epitope, path, events))
 
-    walk(glow, (glow,), frozenset(applied.get(glow, ())))
+    if glow in applied:  # a fluorophore nothing applied binds nothing here
+        walk(glow, (glow,), frozenset(applied[glow]))
     for bearer in bonds.borne_by[glow]:
         if bearer in applied:
             walk(bearer, (glow, bearer), frozenset(applied[bearer]))
@@ -222,11 +229,18 @@ def _fits(
     return False
 
 
-def _named(kind: models.EntityKind, name: str | None) -> bool:
-    said = normalize(name)
-    return bool(said) and any(
-        word and word in said for word in (normalize(kind.key), normalize(kind.label))
-    )
+def _named(kind: models.EntityKind, name: str | None) -> str | None:
+    """The key or label of ``kind`` a channel's name spells, on whole words: "Leica/ECFP" spells ECFP, not "A"."""
+    words = re.findall(r"[a-z0-9]+", (name or "").lower())
+    spans = {
+        "".join(words[i:j])
+        for i in range(len(words))
+        for j in range(i + 1, len(words) + 1)
+    }
+    for said in (kind.label, kind.key):
+        if said and normalize(said) in spans:
+            return said
+    return None
 
 
 def _spectrum(
@@ -288,11 +302,13 @@ def _assign(
     ``candidates`` and ``known`` hold stains too: a deconvolved channel named Hematoxylin detects it by name.
     """
     for channel in [c for c in channels if not c.fluorophores]:
-        named = [k for k in candidates.values() if _named(k, channel.name)]
+        named = [(k, w) for k in candidates.values() if (w := _named(k, channel.name))]
+        on_sample = bool(named)
         if not named:
-            named = [k for k in known if _named(k, channel.name)]
+            named = [(k, w) for k in known if (w := _named(k, channel.name))]
         if len(named) == 1:
-            channel.fluorophores.append(Detected(named[0], NAME))
+            kind, word = named[0]
+            channel.fluorophores.append(Detected(kind, NAME, word, on_sample))
     taken = {d.kind.pk for c in channels for d in c.fluorophores}
     undecided = [c for c in channels if not c.fluorophores]
     glowing = [k for pk, k in candidates.items() if pk in peaks]
@@ -327,7 +343,9 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
     times = [t for t in (logic.acquired_at(m) for m in measures) if t is not None]
     acquired = max(times) if times else None
 
+    # What was measured, what it is part of, and what those were made from (a slice: its brain).
     context = logic.ancestor_ids(entities)
+    context |= logic.made_closure(context, up=True)
     events = models.Event.objects.filter(
         organization_id=dataset.organization_id,
         category=enums.EventCategoryChoices.PROCEDURE.value,
@@ -408,8 +426,8 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
     _assign(lit, on_sample, known, bonds.peaks)
     stained = [k for pk, k in on_sample.items() if pk in bonds.stains]
     for channel in [c for c in channels if c.transmitted and not c.fluorophores]:
-        named = [k for k in stained if _named(k, channel.name)]
-        channel.fluorophores = [Detected(k, NAME) for k in named] or [
+        named = [(k, w) for k in stained if (w := _named(k, channel.name))]
+        channel.fluorophores = [Detected(k, NAME, w) for k, w in named] or [
             Detected(k, TRANSMITTED) for k in stained
         ]
 
@@ -417,6 +435,7 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
         d.kind.pk: reaches(d.kind.pk, applied, sample, bonds)
         for c in channels
         for d in c.fluorophores
+        if d.on_sample
     }
     wanted = {pk for rs in walks.values() for r in rs for pk in (r.target, *r.path)}
     kind_by_id = models.EntityKind.objects.in_bulk(wanted)
@@ -424,7 +443,7 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
     for channel in channels:
         derived: dict[int, Shown] = {}
         for detected in channel.fluorophores:
-            for reach in walks[detected.kind.pk]:
+            for reach in walks.get(detected.kind.pk, []):
                 shown = derived.setdefault(
                     reach.target,
                     Shown(

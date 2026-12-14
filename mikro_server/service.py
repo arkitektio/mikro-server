@@ -231,7 +231,23 @@ scalardataset = service.structure(
     models.ScalarDataset, "@mikro/scalardataset", describe=scalar_descriptors
 )
 entitykind = service.structure(entity_models.EntityKind, "@mikro/entitykind")
-atlas = service.structure(atlas_models.Atlas, "@mikro/atlas")
+
+
+def _atlas_descriptors(atlas: atlas_models.Atlas) -> dict[str, object]:
+    """Which atlas, of what, at which resolutions: what a registration function requires."""
+    resolutions = sorted(
+        {v for v in atlas.volumes.values_list("resolution", flat=True) if v is not None}
+    )
+    return {
+        "@mikro/atlas": atlas.key or "",
+        "@mikro/species": atlas.species.key if atlas.species is not None else "",
+        "@mikro/atlas_resolutions": [str(float(r)) for r in resolutions],
+    }
+
+
+atlas = service.structure(
+    atlas_models.Atlas, "@mikro/atlas", describe=_atlas_descriptors
+)
 entity = service.structure(
     entity_models.Entity, "@mikro/entity", describe=entity_descriptors
 )

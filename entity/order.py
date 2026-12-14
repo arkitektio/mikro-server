@@ -88,6 +88,21 @@ class EntityOrder:
         }
         return queryset, [nulls_last.get(value, value).resolve("_measured_order")]
 
+    @strawberry_django.order_field(
+        description="By when it last took part in an event; never used last either way"
+    )
+    def last_used(
+        self, info: Info, queryset: QuerySet, value: Ordering, prefix: str
+    ) -> tuple[QuerySet, list]:
+        queryset = queryset.annotate(
+            _used_order=measuring.last_used_expression(info, prefix)
+        )
+        nulls_last = {
+            Ordering.ASC: Ordering.ASC_NULLS_LAST,
+            Ordering.DESC: Ordering.DESC_NULLS_LAST,
+        }
+        return queryset, [nulls_last.get(value, value).resolve("_used_order")]
+
     @strawberry_django.order_field(description="By the name of what it is part of")
     def part_of(
         self, info: Info, queryset: QuerySet, value: Ordering, prefix: str

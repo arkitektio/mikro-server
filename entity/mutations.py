@@ -15,7 +15,7 @@ from core.creation import CreationContext
 from core.input_unions import prose_errors
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.mutations._generic import assert_app_may_delete
-from core.scoping import get_for_org
+from core.scoping import for_org, get_for_org
 from entity import (
     containment,
     deletion,
@@ -902,6 +902,10 @@ class CreateInstanceMentionInput:
         default="general",
         description="Which feature: `general` (the whole thing), or one the kind declares (`soma`, `ais.start`)",
     )
+    place: bool = strawberry.field(
+        default=False,
+        description="(MARKS) A structure part of nothing yet is placed in the sample the data under the source measures (the nearest, most specific; several are refused). One already placed stays",
+    )
 
 
 def create_instance_mention(
@@ -937,6 +941,8 @@ def create_instance_mention(
             event=event,
             feature=input.feature,
         )
+        if input.place and input.verb.value == enums.InstanceVerbChoices.MARKS.value:
+            marking.place(info, mention, input.source.spec())
     return cast(types.InstanceMention, mention)
 
 
@@ -1305,6 +1311,97 @@ def set_kind_contains(info: Info, input: SetKindContainsInput) -> types.EntityKi
     held = [get_for_org(models.EntityKind, info, pk=pk) for pk in input.contains]
     containment.declare(kind, held, input.mode.value)
     return cast(types.EntityKind, kind)
+
+
+@strawberry.input(description="One kind a kind's things may hold")
+class KindContainsInput:
+    kind: strawberry.ID
+    contains: strawberry.ID = strawberry.field(description="A structure kind")
+
+
+@transaction.atomic
+def add_kind_contains(info: Info, input: KindContainsInput) -> types.EntityKind:
+    kind = get_for_org(models.EntityKind, info, pk=input.kind)
+    containment.add(kind, get_for_org(models.EntityKind, info, pk=input.contains))
+    return cast(types.EntityKind, kind)
+
+
+@transaction.atomic
+def remove_kind_contains(info: Info, input: KindContainsInput) -> types.EntityKind:
+    kind = get_for_org(models.EntityKind, info, pk=input.kind)
+    containment.remove(kind, get_for_org(models.EntityKind, info, pk=input.contains))
+    return cast(types.EntityKind, kind)
+
+
+@strawberry.input(
+    description="Say a kind's things hold another kind, for a curator to decide (`acceptKindContainsProposal`)"
+)
+class ProposeKindContainsInput:
+    kind: strawberry.ID
+    contains: strawberry.ID = strawberry.field(description="A structure kind")
+    annotation: strawberry.ID | None = strawberry.field(
+        default=None, description="The shape it was seen in"
+    )
+    note: str | None = None
+
+
+@transaction.atomic
+def propose_kind_contains(
+    info: Info, input: ProposeKindContainsInput
+) -> types.KindContainsProposal:
+    from core import models as core_models
+
+    return cast(
+        types.KindContainsProposal,
+        containment.propose(
+            get_for_org(models.EntityKind, info, pk=input.kind),
+            get_for_org(models.EntityKind, info, pk=input.contains),
+            user=info.context.request.user,
+            annotation=get_for_org(core_models.Annotation, info, pk=input.annotation)
+            if input.annotation
+            else None,
+            note=input.note,
+        ),
+    )
+
+
+@strawberry.input(description="A proposal to decide")
+class DecideKindContainsInput:
+    id: strawberry.ID
+
+
+@transaction.atomic
+def accept_kind_contains_proposal(
+    info: Info, input: DecideKindContainsInput
+) -> types.KindContainsProposal:
+    proposal = get_for_org(models.KindContainsProposal, info, pk=input.id)
+    return cast(
+        types.KindContainsProposal,
+        containment.decide(proposal, accept=True, user=info.context.request.user),
+    )
+
+
+@transaction.atomic
+def decline_kind_contains_proposal(
+    info: Info, input: DecideKindContainsInput
+) -> types.KindContainsProposal:
+    proposal = get_for_org(models.KindContainsProposal, info, pk=input.id)
+    return cast(
+        types.KindContainsProposal,
+        containment.decide(proposal, accept=False, user=info.context.request.user),
+    )
+
+
+def kind_contains_proposals(
+    info: Info, status: enums.ProposalStatus | None = enums.ProposalStatus.OPEN
+) -> list[types.KindContainsProposal]:
+    """Proposals across kinds, newest first: what curators have to decide."""
+    found = for_org(models.KindContainsProposal, info).select_related(
+        "kind", "contains"
+    )
+    if status is not None:
+        found = found.filter(status=status.value)
+    return cast(list[types.KindContainsProposal], list(found))
 
 
 @strawberry.input(

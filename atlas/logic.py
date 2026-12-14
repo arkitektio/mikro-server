@@ -1,6 +1,7 @@
 """Atlas writes and region claims (RFC-14). Structures are rows of the structure table; the
 server never reads them, so callers expand subtrees and hand over indices."""
 
+import re
 from collections.abc import Iterable
 
 from django.db import IntegrityError, transaction
@@ -8,6 +9,7 @@ from django.db.models import Q
 from kante.types import Info
 
 from atlas import enums, models
+from core import descriptors
 from core import enums as core_enums
 from core import models as core_models
 from core.creation import CreationContext
@@ -31,6 +33,13 @@ def assert_structure_table(table: core_models.TableDataset) -> None:
         )
 
 
+def key_of(reference: str | None) -> str | None:
+    """The stable name a URI reference carries: `brainglobe:allen_mouse/v1.2` is `allen_mouse`; a plain key names none."""
+    if not reference or ":" not in reference:
+        return None
+    return re.sub(r"/v[^/-]*", "", reference.split(":", 1)[1]).strip("/") or None
+
+
 def create_atlas(
     info: Info,
     *,
@@ -42,8 +51,9 @@ def create_atlas(
     source: str | None = None,
     reference: str | None = None,
     species: str | None = None,
+    key: str | None = None,
 ) -> models.Atlas:
-    """A new atlas, or the one already holding ``reference``."""
+    """A new atlas, or the one already holding ``reference``. ``key`` defaults to the reference's name."""
     ctx = CreationContext.from_info(info)
     space = get_for_org(core_models.CoordinateSystem, info, pk=frame)
     if (
@@ -79,6 +89,7 @@ def create_atlas(
             return models.Atlas.objects.create(
                 organization=ctx.organization,
                 name=name,
+                key=key or key_of(reference),
                 version=version,
                 description=description,
                 source=source,
@@ -145,6 +156,7 @@ def add_volume(
             organization_id=owner.organization_id, role=role, resolution=resolution
         ),
     )
+    descriptors.restore(owner)  # its resolutions
     return volume
 
 

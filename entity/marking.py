@@ -75,10 +75,6 @@ def samples_of(info: Info, start: LineageRootInput) -> list[models.Entity]:
     )
 
 
-#: Shapes of a collection read to find the images under it, newest first.
-SHAPES_READ = 20
-
-
 def specimen_under(
     info: Info,
     *,
@@ -98,31 +94,19 @@ def specimen_under(
             LineageRootInput(kind=LineageNodeKind.DATASET, id=dataset),
             say=say,
         )
-    from core.logic import space_graph
-
     found = get_for_org(core_models.AnnotationCollection, info, pk=collection)
     shapes = list(
-        core_models.Annotation.objects.filter(collection=found).order_by("-pk")[
-            :SHAPES_READ
-        ]
+        core_models.Annotation.objects.filter(collection=found)
+        .select_related("collection")
+        .order_by("-pk")[: subjects.SHAPES_READ]
     )
     if not shapes:
         raise ValueError(
             f"Collection {found.pk} has no shapes yet, so nothing says which image it is on: name it with `dataset`"
         )
-    images: set[int] = set()
-    for shape in shapes:
-        under = space_graph.lenses_related_to(
-            info, shape, core_enums.AnnotationLensRelation.OVERLAPS
-        )
-        images |= set(
-            core_models.ArrayLens.objects.filter(under).values_list(
-                "dataset_id", flat=True
-            )
-        )
     ids = {
         sample.pk
-        for image in sorted(images)
+        for image in subjects.images_under(info, shapes)
         for sample in samples_of(
             info,
             LineageRootInput(
@@ -178,8 +162,9 @@ def kind_features(
                 pk__in=ancestry.ancestors([sample.pk], itself=True)
             ).values_list("kind_id", "kind__contains_mode")
         )
+        offering = {sample.kind_id} if where.own_kind else {k for k, _ in above}
         may = containment.offered(
-            {k for k, _ in above} | inside,
+            offering | inside,
             {k for k, mode in above if mode == containment.RULE},
         )
         kinds = kinds.filter(pk__in=inside | may)
@@ -272,6 +257,23 @@ def new_entity(
             )
             part_of = str(sample.pk) if sample is not None else None
     return logic.create_entity(info, kind=the_kind, name=name, part_of=part_of)
+
+
+def place(
+    info: Info, mention: models.InstanceMention, source: logic.SourceSpec
+) -> None:
+    """Put the unplaced structure a MARKS is of into the sample the data under it measures; a placed one stays."""
+    thing = mention.entity
+    if thing.part_of_id is not None or thing.kind.category != STRUCTURE:
+        return
+    start = start_of(*logic._source_fields(info, source))
+    if start is None:
+        return
+    sample = nearest_sample(
+        info, start, say="Place it yourself with `setPartOf`, naming the sample"
+    )
+    if sample is not None and sample.pk != thing.pk:
+        logic.set_part_of(info, entity=str(thing.pk), part_of=str(sample.pk))
 
 
 # --- what a shape about to be drawn may mark --------------------------------------------------

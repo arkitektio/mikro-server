@@ -129,6 +129,13 @@ class EntityGraphEventFilter:
 class EntityGraphMore:
     kind: EntityGraphEdgeKind
     count: int
+    role: str | None = strawberry.field(
+        default=None,
+        description="(an event's PARTICIPATES) The role they are left out of: one entry per role, a role none of whose participants were sent included",
+    )
+    direction: enums.RoleDirection | None = strawberry.field(
+        default=None, description="(an event's PARTICIPATES) How that role takes part"
+    )
 
 
 @kante.type(description="One entity, event or piece of data in an entity graph")
@@ -252,6 +259,10 @@ class _Edge:
     source: Key
     target: Key
     detail: dict = dataclasses.field(default_factory=dict)
+
+
+#: What a left-out count is of: an edge kind, and for an event's participants their role and direction.
+_More = tuple[EntityGraphEdgeKind, str | None, str | None]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -535,7 +546,7 @@ class _Walk:
         self.known = known
         self.nodes: dict[Key, _Node] = {}
         self.edges: dict[str, _Edge] = {}
-        self.more: dict[Key, dict[EntityGraphEdgeKind, int]] = {}
+        self.more: dict[Key, dict[_More, int]] = {}
         self.truncated = False
         self.sides = _sides(self.organization, self.view, include, filters)
 
@@ -632,35 +643,52 @@ class _Walk:
         return grown
 
     def count_more(self) -> None:
-        """For each node with more: how many neighbours of each edge kind it has, less those drawn."""
+        """For each node with more: how many neighbours of each edge kind it has, less those drawn; an event's participants per role."""
         waiting = [
             n for n in self.nodes.values() if n.has_more and n.kind in (ENTITY, EVENT)
         ]
         if not waiting:
             return
-        total: dict[Key, dict[EntityGraphEdgeKind, int]] = {}
+        total: dict[Key, dict[_More, int]] = {}
         for side in self.sides:
             pks = [n.pk for n in waiting if n.kind == side.here]
             if side.make is None or not pks:
                 continue
+            by_role = (
+                side.here == EVENT and side.edge == EntityGraphEdgeKind.PARTICIPATES
+            )
+            columns = (side.column, "role", "direction") if by_role else (side.column,)
             counted = (
                 side.rows.filter(**{f"{side.column}__in": pks})
                 .order_by()
-                .values(side.column)
+                .values(*columns)
                 .annotate(n=Count("pk"))
             )
             for row in counted:
                 per = total.setdefault((side.here, row[side.column]), {})
-                per[side.edge] = per.get(side.edge, 0) + row["n"]
-        drawn: dict[Key, dict[EntityGraphEdgeKind, int]] = {}
+                more = (
+                    (side.edge, row["role"], row["direction"] or None)
+                    if by_role
+                    else (side.edge, None, None)
+                )
+                per[more] = per.get(more, 0) + row["n"]
+        drawn: dict[Key, dict[_More, int]] = {}
         for edge in self.edges.values():
             for end in {edge.source, edge.target}:
+                more: _More = (edge.kind, None, None)
+                if end[0] == EVENT and edge.kind == EntityGraphEdgeKind.PARTICIPATES:
+                    direction = edge.detail.get("direction")
+                    more = (
+                        edge.kind,
+                        edge.detail.get("role"),
+                        direction.value if direction is not None else None,
+                    )
                 per = drawn.setdefault(end, {})
-                per[edge.kind] = per.get(edge.kind, 0) + 1
+                per[more] = per.get(more, 0) + 1
         for key, per in total.items():
             shown = drawn.get(key, {})
-            left = {kind: n - shown.get(kind, 0) for kind, n in per.items()}
-            self.more[key] = {kind: n for kind, n in left.items() if n > 0}
+            left = {more: n - shown.get(more, 0) for more, n in per.items()}
+            self.more[key] = {more: n for more, n in left.items() if n > 0}
 
 
 def _life(entity: int, rows: list) -> list[_Edge]:
@@ -840,7 +868,10 @@ def _node(
     )
     values.update(detail)
     has_more = node.has_more and kind != EntityGraphNodeKind.DATA
-    more = sorted(state.more.get(key, {}).items(), key=lambda item: item[0].value)
+    more = sorted(
+        state.more.get(key, {}).items(),
+        key=lambda item: (item[0][0].value, item[0][1] or "", item[0][2] or ""),
+    )
     return EntityGraphNode(
         key=strawberry.ID(node.key),
         kind=kind,
@@ -848,7 +879,17 @@ def _node(
         name=name,
         depth=node.depth,
         has_more=has_more,
-        more=[EntityGraphMore(kind=e, count=n) for e, n in more] if has_more else [],
+        more=[
+            EntityGraphMore(
+                kind=e,
+                count=n,
+                role=role,
+                direction=enums.RoleDirection(direction) if direction else None,
+            )
+            for (e, role, direction), n in more
+        ]
+        if has_more
+        else [],
         **values,
     )
 

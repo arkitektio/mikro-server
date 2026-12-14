@@ -8,6 +8,8 @@ specimens (a slice of the mouse) are not ruled. Things already in place are neve
 
 from collections.abc import Iterable
 
+from django.utils import timezone
+
 from entity import ancestry, enums, models
 
 RULE = enums.RuleModeChoices.RULE.value
@@ -73,3 +75,76 @@ def declare(
     kind.contains.set(contains)
     kind.contains_mode = mode
     kind.save(update_fields=["contains_mode"])
+
+
+def add(kind: models.EntityKind, held: models.EntityKind) -> None:
+    """Add one kind to what ``kind``'s things may hold; again is no change. Its mode stays."""
+    if kind.category == enums.KindCategoryChoices.REAGENT:
+        raise ValueError(f"{kind.key} is a reagent: reagents hold no structures")
+    if held.category != enums.KindCategoryChoices.STRUCTURE:
+        raise ValueError(f"What a thing holds is structures; {held.key} is not")
+    kind.contains.add(held)
+
+
+def remove(kind: models.EntityKind, held: models.EntityKind) -> None:
+    """Take one kind out of what ``kind``'s things may hold; a rule keeps at least one."""
+    if kind.contains_mode == RULE and set(
+        kind.contains.values_list("pk", flat=True)
+    ) == {held.pk}:
+        raise ValueError(
+            f"A rule needs kinds: {held.key} is the last {kind.key} holds (make it a suggestion first)"
+        )
+    kind.contains.remove(held)
+
+
+OPEN = enums.ProposalStatusChoices.OPEN.value
+
+
+def propose(
+    kind: models.EntityKind,
+    held: models.EntityKind,
+    *,
+    user: object,
+    annotation: object | None = None,
+    note: str | None = None,
+) -> models.KindContainsProposal:
+    """Say a kind's things hold ``held``, for a curator to decide; an open one already saying it is returned."""
+    if kind.category == enums.KindCategoryChoices.REAGENT:
+        raise ValueError(f"{kind.key} is a reagent: reagents hold no structures")
+    if held.category != enums.KindCategoryChoices.STRUCTURE:
+        raise ValueError(f"What a thing holds is structures; {held.key} is not")
+    if kind.contains.filter(pk=held.pk).exists():
+        raise ValueError(f"{kind.key} already holds {held.key}")
+    found, _ = models.KindContainsProposal.objects.get_or_create(
+        kind=kind,
+        contains=held,
+        status=OPEN,
+        defaults={
+            "organization_id": kind.organization_id,
+            "proposed_by": user,
+            "annotation": annotation,
+            "note": note,
+        },
+    )
+    return found
+
+
+def decide(
+    proposal: models.KindContainsProposal, *, accept: bool, user: object
+) -> models.KindContainsProposal:
+    """Accept (the kind then holds it) or decline an open proposal."""
+    if proposal.status != OPEN:
+        raise ValueError(
+            f"Proposal {proposal.pk} was already {proposal.status.lower()}"
+        )
+    if accept:
+        add(proposal.kind, proposal.contains)
+    proposal.status = (
+        enums.ProposalStatusChoices.ACCEPTED
+        if accept
+        else enums.ProposalStatusChoices.DECLINED
+    )
+    proposal.decided_by = user  # pyright: ignore[reportAttributeAccessIssue]
+    proposal.decided_at = timezone.now()
+    proposal.save(update_fields=["status", "decided_by", "decided_at"])
+    return proposal

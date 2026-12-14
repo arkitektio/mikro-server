@@ -271,3 +271,56 @@ async def test_an_entity_in_its_atlas_lists_its_claims(
         }
     ]
     assert view["scene"]["layers"] == [], "no volume, nothing placed: an empty frame"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_template_says_which_atlas_it_is_and_of_what(
+    authenticated_context: HttpContext,
+) -> None:
+    """`@mikro/atlas` from the URI reference (no version), `@mikro/species` the kind's key, resolutions as volumes come."""
+    ctx = authenticated_context
+    frame = await _run(
+        ctx,
+        SETUP,
+        frame={
+            "name": "MNI",
+            "axes": [{"name": a, "type": "SPACE", "unit": "millimeter"} for a in "zyx"],
+        },
+    )
+    human = await _run(
+        ctx,
+        "mutation K($input: EnsureEntityKindInput!) { ensureEntityKind(input: $input) { id } }",
+        input={"key": "human", "label": "Human", "category": "SPECIMEN"},
+    )
+    made = await _run(
+        ctx,
+        "mutation A($input: CreateAtlasInput!) { createAtlas(input: $input) { id key descriptors } }",
+        input={
+            "name": "MNI152",
+            "frame": frame["createCoordinateSystem"]["id"],
+            "reference": "nifti:mni152/v2009c",
+            "species": human["ensureEntityKind"]["id"],
+        },
+    )
+    atlas = made["createAtlas"]
+    assert atlas["key"] == "mni152"
+    assert atlas["descriptors"]["@mikro/atlas"] == "mni152"
+    assert atlas["descriptors"]["@mikro/species"] == "human"
+    assert atlas["descriptors"]["@mikro/atlas_resolutions"] == []
+
+    template = await seed.create_array_dataset(ctx, "template", axes=seed.ZYX_AXES)
+    await _run(
+        ctx,
+        "mutation V($input: AddAtlasVolumeInput!) { addAtlasVolume(input: $input) { id } }",
+        input={
+            "atlas": atlas["id"],
+            "dataset": str(template.pk),
+            "role": "TEMPLATE",
+            "resolution": 1.0,
+        },
+    )
+    read = await _run(
+        ctx, "query R($id: ID!) { atlas(id: $id) { descriptors } }", id=atlas["id"]
+    )
+    assert read["atlas"]["descriptors"]["@mikro/atlas_resolutions"] == ["1.0"]

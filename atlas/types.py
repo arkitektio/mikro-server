@@ -37,6 +37,9 @@ class AtlasVolume(OrgScoped):
 class Atlas(OrgScoped):
     id: auto
     name: str
+    key: str | None = kante.django_field(
+        description="Which atlas it is, the same in every deployment (`allen_mouse`): `@mikro/atlas`"
+    )
     version: str | None
     description: str | None
     source: str | None

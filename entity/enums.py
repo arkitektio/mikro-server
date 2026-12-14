@@ -275,6 +275,19 @@ class RuleMode(str, Enum):
     RULE = "RULE"
 
 
+class ProposalStatusChoices(models.TextChoices):
+    OPEN = "OPEN", "Waiting for a curator"
+    ACCEPTED = "ACCEPTED", "A curator made it so"
+    DECLINED = "DECLINED", "A curator turned it down"
+
+
+@strawberry.enum(description="Where a proposal stands")
+class ProposalStatus(str, Enum):
+    OPEN = "OPEN"
+    ACCEPTED = "ACCEPTED"
+    DECLINED = "DECLINED"
+
+
 class FeatureCardinalityChoices(models.TextChoices):
     ONE = "ONE", "At most one place is it, per entity: a start, a soma"
     MANY = "MANY", "Any number of places are it: widths, puncta"
