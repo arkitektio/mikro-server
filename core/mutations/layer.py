@@ -1944,6 +1944,9 @@ def build_label_render(
         selected=_or_kept(render.selected, current.selected),
         selection_color=_or_kept(render.selection_color, current.selection_color),
         show_unselected=_or_kept(render.show_unselected, current.show_unselected),
+        select_descendants=_or_kept(
+            render.select_descendants, current.select_descendants
+        ),
         color_bys=color_bys,
         active_color_by=active_color_by,
         filter_bys=filter_bys,

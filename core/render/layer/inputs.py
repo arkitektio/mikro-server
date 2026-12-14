@@ -314,6 +314,7 @@ class LabelRenderInputModel(BaseModel):
     selected: list[int] | None = None
     selection_color: list[int] | None = None
     show_unselected: bool | None = None
+    select_descendants: bool | None = None
     color_bys: list[LabelColorByInputModel] | None = None
     active_color_by: int | None = None
     filter_bys: list[LabelFilterByInputModel] | None = None
@@ -1277,6 +1278,10 @@ class LabelRenderInput:
         default=None,
         description="Whether ids outside the selection still render. False isolates the selection (default true)",
     )
+    select_descendants: bool | None = strawberry.field(
+        default=None,
+        description="Whether each selected id also selects everything below it in the keyed table's PARENT column (default false)",
+    )
     color_bys: list[LabelColorByInput] | None = strawberry.field(
         default=None, description=_LABEL_COLOR_BYS_DESCRIPTION
     )
@@ -1301,6 +1306,7 @@ class LabelRenderInput:
             "selected": self.selected,
             "selection_color": self.selection_color,
             "show_unselected": self.show_unselected,
+            "select_descendants": self.select_descendants,
             "color_bys": self.color_bys,
             "active_color_by": self.active_color_by,
             "filter_bys": self.filter_bys,

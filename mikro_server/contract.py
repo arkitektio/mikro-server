@@ -289,12 +289,7 @@ HOSTS = Hosts(
         Structure(
             identifier="@mikro/atlas",
             label="Atlas",
-            description="An atlas (Allen CCF, MNI152): a shared frame, its template and annotation volumes, and its structure tree.",
-        ),
-        Structure(
-            identifier="@mikro/atlasstructure",
-            label="Atlas Structure",
-            description="One structure of an atlas (CA1, the hippocampal formation): an index of its annotation volumes.",
+            description="An atlas (Allen CCF, MNI152): a shared frame, its template and annotation volumes, and its structure table.",
         ),
         Structure(
             identifier="@mikro/protocol",
@@ -569,11 +564,6 @@ HOSTS = Hosts(
             identifier="@mikro/atlas",
             kinds=["CREATED", "DELETED"],
             description="An atlas (a reference space with its annotated structures) was imported or deleted.",
-        ),
-        Signal(
-            identifier="@mikro/atlasstructure",
-            kinds=["CREATED", "DELETED"],
-            description="A structure of an atlas (a brain region) was created or deleted.",
         ),
         Signal(
             identifier="@mikro/animation",

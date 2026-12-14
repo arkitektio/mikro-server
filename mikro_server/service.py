@@ -232,7 +232,6 @@ scalardataset = service.structure(
 )
 entitykind = service.structure(entity_models.EntityKind, "@mikro/entitykind")
 atlas = service.structure(atlas_models.Atlas, "@mikro/atlas")
-atlasstructure = service.structure(atlas_models.AtlasStructure, "@mikro/atlasstructure")
 entity = service.structure(
     entity_models.Entity, "@mikro/entity", describe=entity_descriptors
 )
@@ -317,7 +316,6 @@ service.model_signal(entitykind, organization=org)
 service.model_signal(protocol, organization=org)
 service.model_signal(project, organization=org)
 service.model_signal(atlas, organization=org)
-service.model_signal(atlasstructure, organization=org)
 service.model_signal(coordinatesystem, organization=org)
 service.model_signal(transformation, organization=org)
 service.model_signal(coordinateanchor, organization=org)

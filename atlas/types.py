@@ -10,52 +10,10 @@ from strawberry.scalars import JSON
 from atlas import enums, filters, logic, models
 from core import models as core_models
 from core import types as core_types
+from core.scoping import get_for_org
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Client, Task, User
 from entity.types import EntityKind
-
-
-@kante.django_type(
-    models.AtlasStructure,
-    filters=filters.AtlasStructureFilter,
-    pagination=True,
-    description="One structure of an atlas: an index of its annotation volumes, a node of its tree",
-)
-class AtlasStructure(OrgScoped):
-    id: auto
-    index: int
-    acronym: str
-    name: str
-    color: str | None
-    atlas: "Atlas"
-    parent: "AtlasStructure | None" = kante.django_field(
-        description="The structure this is part of"
-    )
-    children: list["AtlasStructure"] = kante.django_field(
-        description="The structures directly part of this one"
-    )
-
-    @kante.django_field(
-        description="Datasets claimed within it; `below` counts claims on its descendants, `coarser` claims on its ancestors"
-    )
-    def claimed_datasets(
-        self, info: Info, below: bool = True, coarser: bool = False
-    ) -> list[core_types.ArrayDataset]:
-        ids = logic.claimed_dataset_ids(
-            cast(models.AtlasStructure, self), below=below, coarser=coarser
-        )
-        return cast(
-            list[core_types.ArrayDataset],
-            list(core_models.ArrayDataset.objects.filter(pk__in=ids)),
-        )
-
-    @kante.django_field(description="Its ancestors, nearest first")
-    def ancestors(self, info: Info) -> list["AtlasStructure"]:
-        chain, current = [], self.parent
-        while current is not None and len(chain) < logic.MAX_TREE_DEPTH:
-            chain.append(current)
-            current = current.parent
-        return chain
 
 
 @kante.django_type(
@@ -74,7 +32,7 @@ class AtlasVolume(OrgScoped):
     models.Atlas,
     filters=filters.AtlasFilter,
     pagination=True,
-    description="An atlas: a shared frame, the volumes registered into it, and the structures its annotation volumes index",
+    description="An atlas: a shared frame, the volumes registered into it, and the structure table its annotation volumes key",
 )
 class Atlas(OrgScoped):
     id: auto
@@ -88,7 +46,7 @@ class Atlas(OrgScoped):
         description="The shared space samples align to"
     )
     structure_table: core_types.TableDataset | None = kante.django_field(
-        description="One row per structure; its INDEX axis is the structure space"
+        description="One row per structure; its INDEX axis is the structure space, its PARENT column the tree"
     )
     volumes: list[AtlasVolume]
     species: EntityKind | None = kante.django_field(
@@ -103,25 +61,33 @@ class Atlas(OrgScoped):
         description=DESCRIPTORS_DESCRIPTION,
     )
 
-    @kante.django_field(description="Its structures; `roots` for the top of the tree")
-    def structures(
-        self, info: Info, roots: bool = False, search: str | None = None
-    ) -> list[AtlasStructure]:
-        queryset = self.structures.all()
-        if roots:
-            queryset = queryset.filter(parent__isnull=True)
-        if search:
-            queryset = queryset.filter(acronym__icontains=search) | queryset.filter(
-                name__icontains=search
-            )
-        return list(queryset)
+    @kante.django_field(
+        description="Datasets claimed within any of these structure indices. For one structure or below, pass its subtree"
+    )
+    def claimed_datasets(
+        self, info: Info, indices: list[int]
+    ) -> list[core_types.ArrayDataset]:
+        ids = logic.claimed_dataset_ids(cast(models.Atlas, self), indices)
+        return cast(
+            list[core_types.ArrayDataset],
+            list(core_models.ArrayDataset.objects.filter(pk__in=ids)),
+        )
+
+    @kante.django_field(description="The structure indices a dataset is claimed within")
+    def claims(self, info: Info, dataset: strawberry.ID) -> list[int]:
+        data = get_for_org(core_models.ArrayDataset, info, pk=dataset)
+        if data.coordinate_system_id is None:
+            return []
+        return logic.claimed_indices(
+            [data.coordinate_system_id], cast(models.Atlas, self)
+        )
 
 
 @strawberry.type(description="A dataset of an entity's tree, as an atlas sees it")
 class EntityAtlasData:
     dataset: core_types.ArrayDataset
-    structures: list[AtlasStructure] = strawberry.field(
-        description="The regions it claims in this atlas (lit in the scene, with everything below them)"
+    indices: list[int] = strawberry.field(
+        description="The structure indices it claims in this atlas (lit in the scene, with everything below them)"
     )
     placed: bool = strawberry.field(
         description="It has an edge into the atlas frame, so it is drawn in place; else only its regions are lit"

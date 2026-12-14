@@ -148,6 +148,7 @@ class ColumnRoleChoices(TextChoices):
     GROUP_ID = "GROUP_ID", "Group id (groups rows into one connected object)"
     LABEL = "LABEL", "Label (a per-row text label)"
     COLOR = "COLOR", "Color (a per-row color or value to color by)"
+    PARENT = "PARENT", "Parent (the row's parent, by the table's row key)"
 
 
 class AxisTypeChoices(TextChoices):
@@ -606,7 +607,7 @@ class ColumnControl(str, Enum):
 _describe(
     ColumnControl,
     MEASURE="The values are measured and ordered, so they take a colormap over their range and a `min`/`max` bound. Roles COORDINATE and ATTRIBUTE.",
-    CATEGORICAL="The values name things rather than measuring them, so they take an explicit value-to-colour map and a `values` set. A colormap or a bound over them would impose an order they do not have. Roles ID, TRACK_ID, LABEL and COLOR.",
+    CATEGORICAL="The values name things rather than measuring them, so they take an explicit value-to-colour map and a `values` set. A colormap or a bound over them would impose an order they do not have. Roles ID, TRACK_ID, LABEL, COLOR and PARENT.",
 )
 
 
@@ -768,6 +769,7 @@ class TableDatasetSpec(str, Enum):
     POINTS_ND = "POINTS_ND"
     TIMED = "TIMED"
     TRACKED = "TRACKED"
+    HIERARCHICAL = "HIERARCHICAL"
     GROUPED = "GROUPED"
     KEYED = "KEYED"
     NODE_TABLE = "NODE_TABLE"
@@ -784,6 +786,7 @@ _describe(
     POINTS_ND="Four or more SPACE coordinate columns.",
     TIMED="Declares a TIME coordinate column: each row sits at an instant.",
     TRACKED="Declares a TRACK_ID column: rows group into trajectories. With POINTS_2D or more, what a track layer draws.",
+    HIERARCHICAL="Declares a PARENT column: the rows form a tree over the table's row key.",
     GROUPED="Declares a GROUP_ID column: rows group into connected objects that are not trajectories -- the nodes of one arbor, the points of one cluster.",
     KEYED="A column's values identify rows of another table (`Column.references`): a foreign key out of this table, or the table an INDEX coordinate enumerates.",
     NODE_TABLE="One INDEX coordinate column holds the node ids of a network collection: one row per node.",
@@ -909,6 +912,7 @@ class ColumnRole(str, Enum):
     GROUP_ID = "GROUP_ID"
     LABEL = "LABEL"
     COLOR = "COLOR"
+    PARENT = "PARENT"
 
 
 _describe(
@@ -920,6 +924,7 @@ _describe(
     GROUP_ID="Groups rows into one connected object — the nodes of one traced arbor, the points of one cluster. Distinct from TRACK_ID, which means a trajectory: a branching tree is not one, and a table that grouped by TRACK_ID would be claiming an order its rows do not have.",
     LABEL="A per-row text label.",
     COLOR="A per-row color, or a value a layer colors the rows by.",
+    PARENT="The row's parent, named by the table's row key (its one INDEX coordinate column, else its ID column) and of the same type; null for a root. Makes the table a tree (an atlas's structures, a lineage). The server never reads it: callers walk it.",
 )
 
 

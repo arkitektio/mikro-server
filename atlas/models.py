@@ -1,4 +1,4 @@
-"""Atlases (RFC-14): a frame, the volumes registered into it, and its structure tree.
+"""Atlases (RFC-14): a frame, the volumes registered into it, and its structure table.
 
 Points into core; core never imports this app. The atlas owns no space: its frame is a shared
 coordinate system and its structure space is its structure table's.
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 
 class Atlas(Described, Made):
-    """One atlas version: a frame, its volumes, and the structures its annotation indexes."""
+    """One atlas version: a frame, its volumes, and the structure table its annotation keys."""
 
     if TYPE_CHECKING:
         volumes: "RelatedManager[AtlasVolume]"
@@ -118,44 +118,3 @@ class AtlasVolume(Made):
 
     def __str__(self) -> str:
         return f"{self.atlas_id}: {self.role} {self.dataset_id}"
-
-
-class AtlasStructure(models.Model):
-    """One structure of an atlas: a row of its structure table, kept here for the tree."""
-
-    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
-    organization_id: int
-    atlas = models.ForeignKey(
-        Atlas, on_delete=models.CASCADE, related_name="structures"
-    )
-    index = models.BigIntegerField(
-        help_text="Its value in annotation volumes, and its position on the structure table's INDEX axis"
-    )
-    acronym = models.CharField(max_length=200)
-    name = models.CharField(max_length=1000)
-    color = models.CharField(max_length=9, null=True, blank=True, help_text="#rrggbb")
-    parent = models.ForeignKey(
-        "self",
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name="children",
-        help_text="The structure this is part of",
-    )
-
-    class Meta:
-        ordering = ["atlas", "index"]
-        indexes = [
-            models.Index(fields=["atlas", "parent"], name="atlas_structure_tree_idx")
-        ]
-        constraints = [
-            models.UniqueConstraint(
-                fields=["atlas", "index"], name="one_structure_per_atlas_index"
-            ),
-            models.UniqueConstraint(
-                fields=["atlas", "acronym"], name="one_structure_per_atlas_acronym"
-            ),
-        ]
-
-    def __str__(self) -> str:
-        return self.acronym

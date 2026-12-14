@@ -122,7 +122,7 @@ class ColumnInput:
     )
     role: enums.ColumnRole | None = strawberry.field(
         default=None,
-        description="What a DATA column is for: ATTRIBUTE (the default), ID, TRACK_ID, LABEL or COLOR. Refused alongside `axisType` -- an axis column IS a COORDINATE, and saying so twice would be the same field answering the same question in two places",
+        description="What a DATA column is for: ATTRIBUTE (the default), ID, TRACK_ID, LABEL, COLOR or PARENT. Refused alongside `axisType` -- an axis column IS a COORDINATE, and saying so twice would be the same field answering the same question in two places",
     )
     axis_type: enums.AxisType | None = strawberry.field(
         default=None,
@@ -438,11 +438,38 @@ def _validate_declaration(
     for role, label in (
         (enums.ColumnRole.TRACK_ID, "TRACK_ID"),
         (enums.ColumnRole.ID, "ID"),
+        (enums.ColumnRole.PARENT, "PARENT"),
     ):
         count = sum(1 for column in columns if column.role == role)
         if count > 1:
             raise ValueError(
                 f"'{name}' declares {count} {label} columns, but a table has at most one."
+            )
+
+
+def row_key(columns: "list[models.Column]") -> "models.Column | None":
+    """The column naming a row: the one coordinate when it is INDEX (what keys and claims
+    address), else the ID column."""
+    coordinates = [c for c in columns if c.role == enums.ColumnRole.COORDINATE.value]
+    if len(coordinates) == 1 and coordinates[0].axis_type == enums.AxisType.INDEX.value:
+        return coordinates[0]
+    ids = [c for c in columns if c.role == enums.ColumnRole.ID.value]
+    return ids[0] if ids else None
+
+
+def _assert_parent_keyed(name: str, columns: "list[models.Column]") -> None:
+    """A PARENT's values are row keys: the table declares one, of the same type."""
+    for column in columns:
+        if column.role != enums.ColumnRole.PARENT.value:
+            continue
+        key = row_key(columns)
+        if key is None:
+            raise ValueError(
+                f"Column '{column.name}' of '{name}' is a PARENT, whose values name rows: declare the key, an ID column or a single INDEX coordinate column."
+            )
+        if key.dtype.upper() != column.dtype.upper():
+            raise ValueError(
+                f"Column '{column.name}' of '{name}' is a PARENT of type {column.dtype}, but the rows are keyed by '{key.name}' of type {key.dtype}."
             )
 
 
@@ -584,6 +611,7 @@ def create_table_dataset(
         )
         for index, column in enumerate(model.columns)
     ]
+    _assert_parent_keyed(model.name, columns)
     spec = coords_logic.specs_for_columns([column.as_spec() for column in columns])
 
     # Atomic, because the table row, its columns and its space are all written before its

@@ -57,7 +57,6 @@ EXPECTED = {
     "@mikro/protocol": ["CREATED", "UPDATED", "DELETED"],
     "@mikro/project": ["CREATED", "UPDATED", "DELETED"],
     "@mikro/atlas": ["CREATED", "DELETED"],
-    "@mikro/atlasstructure": ["CREATED", "DELETED"],
     "@mikro/coordinatesystem": ["CREATED", "UPDATED", "DELETED"],
     "@mikro/transformation": ["CREATED", "UPDATED", "DELETED"],
     "@mikro/coordinateanchor": ["CREATED", "DELETED"],

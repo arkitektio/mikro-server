@@ -17,20 +17,7 @@ from entity.models import Entity, EntityKind
 
 
 @strawberry.input(
-    description="One structure: its index in annotation volumes, and its parent's"
-)
-class AtlasStructureInput:
-    index: int
-    acronym: str
-    name: str
-    color: str | None = strawberry.field(default=None, description="#rrggbb")
-    parent: int | None = strawberry.field(
-        default=None, description="The parent's index; none for a root"
-    )
-
-
-@strawberry.input(
-    description="An atlas over a shared frame, with its structures. With a `reference`, returns the atlas already holding it"
+    description="An atlas over a shared frame; its structures are the rows of its structure table. With a `reference`, returns the atlas already holding it"
 )
 class CreateAtlasInput:
     name: str
@@ -39,9 +26,8 @@ class CreateAtlasInput:
     )
     structure_table: strawberry.ID | None = strawberry.field(
         default=None,
-        description="A table dataset whose one coordinate is an INDEX column: the structure index. None: a template (MNI152), no structures",
+        description="A table dataset whose one coordinate is an INDEX column: the structure index. A PARENT column makes it a tree. None: a template (MNI152), no structures",
     )
-    structures: list[AtlasStructureInput] = strawberry.field(default_factory=list)
     version: str | None = None
     description: str | None = None
     source: str | None = None
@@ -60,16 +46,6 @@ def create_atlas(info: Info, input: CreateAtlasInput) -> types.Atlas:
             name=input.name,
             frame=input.frame,
             structure_table=input.structure_table,
-            structures=[
-                logic.StructureRow(
-                    index=s.index,
-                    acronym=s.acronym,
-                    name=s.name,
-                    color=s.color,
-                    parent=s.parent,
-                )
-                for s in input.structures
-            ],
             version=input.version,
             description=input.description,
             source=input.source,
@@ -146,7 +122,7 @@ def remove_atlas_volume(info: Info, input: RemoveAtlasVolumeInput) -> strawberry
 
 
 @strawberry.input(
-    description="Delete an atlas and its structures. Its frame, structure table and datasets stay"
+    description="Delete an atlas. Its frame, structure table and datasets stay"
 )
 class DeleteAtlasInput:
     id: strawberry.ID
@@ -169,7 +145,14 @@ def delete_atlas(info: Info, input: DeleteAtlasInput) -> strawberry.ID:
 )
 class ClaimAtlasStructureInput:
     dataset: strawberry.ID
-    structure: strawberry.ID
+    atlas: strawberry.ID
+    index: int = strawberry.field(
+        description="The structure: a row of the atlas's structure table"
+    )
+    name: str | None = strawberry.field(
+        default=None,
+        description="What to call the claim edge (the acronym); default the index",
+    )
 
 
 def claim_atlas_structure(
@@ -177,7 +160,13 @@ def claim_atlas_structure(
 ) -> core_types.Transformation:
     return cast(
         core_types.Transformation,
-        logic.claim_structure(info, dataset=input.dataset, structure=input.structure),
+        logic.claim_structure(
+            info,
+            dataset=input.dataset,
+            atlas=input.atlas,
+            index=input.index,
+            name=input.name,
+        ),
     )
 
 

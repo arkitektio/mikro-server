@@ -16,7 +16,7 @@ mutation Setup($frame: CreateCoordinateSystemInput!) {
 
 CREATE_ATLAS = """
 mutation Atlas($input: CreateAtlasInput!) {
-  createAtlas(input: $input) { id structures { id index acronym } }
+  createAtlas(input: $input) { id }
 }
 """
 
@@ -30,10 +30,9 @@ mutation Claim($input: ClaimAtlasStructureInput!) {
 """
 
 READ = """
-query Read($dataset: ID!, $root: ID!) {
+query Read($dataset: ID!, $atlas: ID!, $subtree: [Int!]!) {
   arrayDataset(id: $dataset) { derivedFrom { id } }
-  atlasStructure(id: $root) { claimedDatasets { id } }
-  atlasStructures(filters: {claimedBy: $dataset}) { acronym }
+  atlas(id: $atlas) { claimedDatasets(indices: $subtree) { id } claims(dataset: $dataset) }
 }
 """
 
@@ -56,7 +55,8 @@ async def test_a_region_claim_keys_the_structure_space_and_is_no_derivation(
         "structures",
         [
             {"name": "i", "dtype": "BIGINT", "role": "COORDINATE", "axisType": "INDEX"},
-            {"name": "acronym", "dtype": "VARCHAR", "role": "ATTRIBUTE"},
+            {"name": "acronym", "dtype": "VARCHAR", "role": "LABEL"},
+            {"name": "parent", "dtype": "BIGINT", "role": "PARENT"},
         ],
     )
     frame = await _run(
@@ -74,26 +74,29 @@ async def test_a_region_claim_keys_the_structure_space_and_is_no_derivation(
             "name": "Allen",
             "frame": frame["createCoordinateSystem"]["id"],
             "structureTable": table["id"],
-            "structures": [
-                {"index": 1089, "acronym": "HPF", "name": "Hippocampal formation"},
-                {"index": 382, "acronym": "CA1", "name": "Field CA1", "parent": 1089},
-            ],
         },
     )
-    by_acronym = {s["acronym"]: s["id"] for s in atlas["createAtlas"]["structures"]}
+    allen = atlas["createAtlas"]["id"]
     stack = await seed.create_array_dataset(ctx, "confocal", axes=seed.ZYX_AXES)
 
     claim = await _run(
-        ctx, CLAIM, input={"dataset": str(stack.pk), "structure": by_acronym["CA1"]}
+        ctx,
+        CLAIM,
+        input={"dataset": str(stack.pk), "atlas": allen, "index": 382, "name": "CA1"},
     )
     assert claim["claimAtlasStructure"]["parts"] == [
         {"kind": "CONSTANT", "constant": [382]}
     ]
 
-    read = await _run(ctx, READ, dataset=str(stack.pk), root=by_acronym["HPF"])
+    # "HPF or below" is a subtree the caller read off the PARENT column.
+    read = await _run(
+        ctx, READ, dataset=str(stack.pk), atlas=allen, subtree=[1089, 382]
+    )
     assert read["arrayDataset"]["derivedFrom"] == [], "a claim is a key, not lineage"
-    assert read["atlasStructure"]["claimedDatasets"] == [{"id": str(stack.pk)}]
-    assert read["atlasStructures"] == [{"acronym": "CA1"}]
+    assert read["atlas"]["claimedDatasets"] == [{"id": str(stack.pk)}]
+    assert read["atlas"]["claims"] == [382]
+    only_hpf = await _run(ctx, READ, dataset=str(stack.pk), atlas=allen, subtree=[1089])
+    assert only_hpf["atlas"]["claimedDatasets"] == [], "a claim is not its parent's"
 
 
 SPECIMEN = """
@@ -142,7 +145,6 @@ async def test_an_entity_finds_its_atlas_up_part_of_the_used_one_first(
                 "frame": frame["createCoordinateSystem"]["id"],
                 "structureTable": table["id"],
                 "species": mouse,
-                "structures": [{"index": 1, "acronym": "root", "name": "root"}],
             },
         )
         return created["createAtlas"]
@@ -182,7 +184,7 @@ async def test_an_entity_finds_its_atlas_up_part_of_the_used_one_first(
     await _run(
         ctx,
         CLAIM,
-        input={"dataset": str(stack.pk), "structure": lateral["structures"][0]["id"]},
+        input={"dataset": str(stack.pk), "atlas": lateral["id"], "index": 1},
     )
     assert names(await _run(ctx, SUGGESTED, e=second)) == ["B lateralized", "A plain"]
 
@@ -192,7 +194,7 @@ query V($e: ID!) {
   previewEntityAtlas(entity: $e) {
     atlas { name }
     scene { id layers { id } }
-    data { dataset { id } structures { acronym } placed }
+    data { dataset { id } indices placed }
   }
 }
 """
@@ -200,14 +202,9 @@ query V($e: ID!) {
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_an_entity_in_its_atlas_lights_its_claims_and_everything_below(
+async def test_an_entity_in_its_atlas_lists_its_claims(
     authenticated_context: HttpContext,
 ) -> None:
-    from asgiref.sync import sync_to_async
-
-    from atlas import models as atlas_models
-    from atlas.scene import lit_indices
-
     ctx = authenticated_context
     mouse = (await _run(ctx, SPECIMEN, key="Mouse"))["ensureEntityKind"]["id"]
     table = await _table(
@@ -232,25 +229,9 @@ async def test_an_entity_in_its_atlas_lights_its_claims_and_everything_below(
                 "frame": frame["createCoordinateSystem"]["id"],
                 "structureTable": table["id"],
                 "species": mouse,
-                "structures": [
-                    {"index": 1089, "acronym": "HPF", "name": "Hippocampal formation"},
-                    {
-                        "index": 382,
-                        "acronym": "CA1",
-                        "name": "Field CA1",
-                        "parent": 1089,
-                    },
-                    {
-                        "index": 391,
-                        "acronym": "CA1sp",
-                        "name": "CA1 pyramidal",
-                        "parent": 382,
-                    },
-                ],
             },
         )
     )["createAtlas"]
-    by_acronym = {s["acronym"]: s["id"] for s in atlas["structures"]}
 
     animal = (await _run(ctx, ENTITY, input={"kindKey": "Mouse", "name": "Mouse 7"}))[
         "createEntity"
@@ -275,7 +256,7 @@ async def test_an_entity_in_its_atlas_lights_its_claims_and_everything_below(
         },
     )
     await _run(
-        ctx, CLAIM, input={"dataset": str(stack.pk), "structure": by_acronym["CA1"]}
+        ctx, CLAIM, input={"dataset": str(stack.pk), "atlas": atlas["id"], "index": 382}
     )
 
     view = (await _run(ctx, VIEW, e=animal))["previewEntityAtlas"]
@@ -285,15 +266,8 @@ async def test_an_entity_in_its_atlas_lights_its_claims_and_everything_below(
     assert view["data"] == [
         {
             "dataset": {"id": str(stack.pk)},
-            "structures": [{"acronym": "CA1"}],
+            "indices": [382],
             "placed": False,
         }
     ]
     assert view["scene"]["layers"] == [], "no volume, nothing placed: an empty frame"
-
-    ca1 = await sync_to_async(atlas_models.AtlasStructure.objects.get)(
-        pk=by_acronym["CA1"]
-    )
-    assert await sync_to_async(lit_indices)({ca1.pk}) == [382, 391], (
-        "voxels hold leaves"
-    )

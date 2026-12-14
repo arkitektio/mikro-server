@@ -49,6 +49,8 @@ class LabelRenderModel(BaseModel):
     selected: list[int] = Field(default_factory=list)
     selection_color: list[int] | None = None
     show_unselected: bool = True
+    # The keyed table's PARENT column says what is below; the renderer walks it.
+    select_descendants: bool = False
     # The published colour picker, in the order a menu should show it. Empty means the ids are
     # hashed to colours, which is what having no colouring has always meant.
     color_bys: list[LabelColorByModel] = Field(default_factory=list)

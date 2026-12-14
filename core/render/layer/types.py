@@ -577,6 +577,10 @@ class LabelRender:
     show_unselected: bool = strawberry.field(
         description="Whether ids outside the selection still render. False isolates the selection"
     )
+    select_descendants: bool = strawberry.field(
+        default=False,
+        description="Whether each selected id also selects every row below it in the keyed table's PARENT column (an atlas structure and its substructures). The renderer walks it",
+    )
     color_bys: list[LabelColorBy] = strawberry.field(
         description="The colourings this layer offers, in the order a picker should show them. Each is a column of a table this mask's FIELD edge keys into, already checked to be reachable and to exist -- the distinction between an instance map and a semantic one, expressed where it belongs. Empty means there is nothing to pick and each id is hashed to a colour"
     )

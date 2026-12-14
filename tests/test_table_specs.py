@@ -296,3 +296,44 @@ async def test_a_stored_spec_this_build_does_not_know_is_left_out(
     )
     assert not result.errors, result.errors
     assert result.data["tableDataset"]["spec"] == ["POINTS_2D"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_parent_column_names_rows_by_the_tables_key(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    by_index = [
+        {"name": "i", "dtype": "BIGINT", "role": "COORDINATE", "axisType": "INDEX"},
+        {"name": "parent", "dtype": "BIGINT", "role": "PARENT"},
+    ]
+    assert "HIERARCHICAL" in (await _create(ctx, "atlas", by_index))["spec"]
+    # Any type the key has: a string ontology keyed by its ID column.
+    by_id = [
+        {"name": "term", "dtype": "VARCHAR", "role": "ID"},
+        {"name": "parent", "dtype": "VARCHAR", "role": "PARENT"},
+    ]
+    assert "HIERARCHICAL" in (await _create(ctx, "ontology", by_id))["spec"]
+    # Both declared: the INDEX column is the key, where claims and label keys live.
+    both = [*by_index[:1], {"name": "term", "dtype": "VARCHAR", "role": "ID"}, by_index[1]]
+    assert "HIERARCHICAL" in (await _create(ctx, "atlas with ids", both))["spec"]
+
+    for name, columns, says in [
+        (
+            "keyless",
+            [{"name": "parent", "dtype": "BIGINT", "role": "PARENT"}],
+            "declare the key",
+        ),
+        (
+            "mistyped",
+            [by_index[0], {"name": "parent", "dtype": "VARCHAR", "role": "PARENT"}],
+            "keyed by 'i'",
+        ),
+    ]:
+        result = await schema.execute(
+            CREATE,
+            context_value=ctx,
+            variable_values={"input": await seed.table_input(ctx, name, columns)},
+        )
+        assert result.errors and says in result.errors[0].message, name

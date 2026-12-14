@@ -490,7 +490,7 @@ class Query:
         description="Search a public database (PubChem, UniProt, FPbase, Antibody Registry) for entries to name a kind by, with the facts they bring: structure, peaks, host and target. Nothing is stored",
     )
     atlases: list[atlas_types.Atlas] = field(
-        description="List atlases: shared frames with their volumes and structure trees"
+        description="List atlases: shared frames with their volumes and structure tables"
     )
     atlas: atlas_types.Atlas = field(description="Get an atlas by ID")
     preview_entity_atlas = field(
@@ -500,12 +500,6 @@ class Query:
     suggested_atlases = field(
         resolver=atlas_mutations.suggested_atlases,
         description="Atlases of the species of what a dataset measures, or of an entity, found up its part_of chain; the one its subject's other data is registered in comes first",
-    )
-    atlas_structures: list[atlas_types.AtlasStructure] = field(
-        description="List atlas structures"
-    )
-    atlas_structure: atlas_types.AtlasStructure = field(
-        description="Get an atlas structure by ID"
     )
 
     # Unoptimized: the optimizer cannot follow a polymorphic interface to its kinds' own tables.
@@ -1839,7 +1833,7 @@ class Mutation:
     )
     create_atlas = mutation(
         resolver=atlas_mutations.create_atlas,
-        description="Create an atlas with its structures; with a `reference`, return the one holding it",
+        description="Create an atlas over a structure table; with a `reference`, return the one holding it",
     )
     create_entity_atlas_scene = mutation(
         resolver=atlas_mutations.create_entity_atlas_scene,
@@ -1852,7 +1846,7 @@ class Mutation:
     delete_atlas = mutation(
         scope=DELETE_OWN,
         resolver=atlas_mutations.delete_atlas,
-        description="Delete an atlas and its structures",
+        description="Delete an atlas",
     )
     add_atlas_volume = mutation(
         resolver=atlas_mutations.add_atlas_volume,
@@ -1865,7 +1859,7 @@ class Mutation:
     )
     claim_atlas_structure = mutation(
         resolver=atlas_mutations.claim_atlas_structure,
-        description="Claim a dataset lies within an atlas structure: a CONSTANT key from its space into the structure space",
+        description="Claim a dataset lies within an atlas structure (a row of its table): a CONSTANT key from its space into the structure space",
     )
 
     auto_visualize = mutation(

@@ -587,6 +587,8 @@ def specs_for_columns(
         specs.append(enums.TableDatasetSpec.TRACKED)
     if enums.ColumnRoleChoices.GROUP_ID.value in roles:
         specs.append(enums.TableDatasetSpec.GROUPED)
+    if enums.ColumnRoleChoices.PARENT.value in roles:
+        specs.append(enums.TableDatasetSpec.HIERARCHICAL)
     if any(column.references for column in columns):
         specs.append(enums.TableDatasetSpec.KEYED)
     if 1 in node_columns:

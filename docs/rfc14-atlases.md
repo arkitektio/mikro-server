@@ -6,7 +6,8 @@
 
 - An **atlas is a bundle object**, not a space kind. Its frame stays a plain shared space found by
   `reference` (2026-10 decision: no ATLAS space type).
-- **Structures are their own table**, not EntityKinds.
+- **Structures are rows of a table**, not EntityKinds and not database rows (amended 2026-12-14).
+  A structure is (structure table, index). The tree is the table's `PARENT` column.
 - **The annotation volume is a segmentation mask.** Its values are structure indices, and it keys the
   structure table the way any label mask keys its table (`docs/field-transforms-api.md`).
 - **Every alignment tier is a Transformation.** There is no alignment row: an edge already has input,
@@ -36,19 +37,20 @@ New Django app `atlas/`. It depends on core only; core never imports it.
 
 | Row | Holds |
 |---|---|
-| `Atlas` | `frame` → CoordinateSystem (PROTECT), `structures` → TableDataset (PROTECT), `name`, `version`, `source`, `reference` get-or-create |
+| `Atlas` | `frame` → CoordinateSystem (PROTECT), `structure_table` → TableDataset (PROTECT), `name`, `version`, `source`, `reference` get-or-create |
 | `AtlasVolume` | `atlas`, `dataset`, `role` (TEMPLATE, ANNOTATION), `resolution` |
-| `AtlasStructure` | `atlas` (CASCADE), `index`, `acronym`, `name`, `color`, `parent` → self (part_of) |
 
-- **The structure table** is an ordinary TableDataset. Columns: `i` (COORDINATE, `axisType: INDEX`),
-  `acronym`, `name`, `color`, and `parent` (a plain column: a table cannot reference itself at creation). Its space is the **structure space**:
-  one INDEX axis, one point per structure.
+- **The structure table** is an ordinary TableDataset: `i` (COORDINATE, `axisType: INDEX`), `acronym`
+  (LABEL), `name`, `color`, and `parent` (PARENT). Its space is the **structure space**: one INDEX
+  axis, one point per structure. A flat atlas (Harvard-Oxford) has no PARENT column.
+- **`PARENT` is a core column role**, not an atlas one: the row's parent, named by the table's row
+  key (its one INDEX coordinate column, else its ID column), any type the key has. It makes any table a tree (spec `HIERARCHICAL`): an atlas, a lineage of dividing
+  cells, a label hierarchy (BraTS: whole tumour ⊃ core ⊃ enhancing).
 - **The annotation volume keys it** with the existing self-FIELD edge (volume CS → structure space).
-  This already pays off with no server change: hovering an annotation layer in a scene returns the
-  structure's row through `attributePlans`, and its `parent` hop up to `maxJoinDepth`.
-- **`AtlasStructure` is the Postgres copy** of the same rows, for what a parquet cannot serve: the
-  tree, search, the picker, and descendant filters. The importer writes both from one source, with
-  `index` = `i`.
+  Hovering an annotation layer returns the structure's row through `attributePlans`.
+- **One copy.** The server never reads the table, so it never walks the tree: callers expand
+  subtrees (`mikro` `subtree()`, Orkestrator over DuckDB) and hand the server indices. The server
+  keeps the books: atlases, volumes, claims.
 - **One frame, many atlases.** CCFv3 2017 and 2022 share a template, so both bundles point at one frame.
   Each has its own structure table and annotation volume.
 - **Resolutions share the frame.** 10/25/50 µm volumes are datasets in one atlas, each registered into
@@ -79,8 +81,9 @@ kind. Its output axes are given by values on the part (`values: [382]`), and it 
     INDEX outputs only, non-negative ids.
   - `is_dereference` / `dereference_q` and the lineage SQL count it as a key, so it is never lineage,
     placement or fact-walk connectivity. Plans and `table_keys` stay FIELD-only.
-  - Written by `claimAtlasStructure(dataset, structure)`, which rewrites the dataset's one claim
-    per atlas. `updateTransformation` can't refine it (no updatable params).
+  - Written by `claimAtlasStructure(dataset, atlas, index)`, which rewrites the dataset's one claim
+    per atlas. The index is checked only against the INDEX column's footer range: the server does
+    not read rows. `updateTransformation` can't refine it (no updatable params).
 - **Deferred:** a region-tier plan. It would make `SampleStep` nullable (breaking); a client reads
   `constant` off the edge.
 
@@ -144,16 +147,16 @@ Limit: kinds have no is-a. A subject of kind "Thy1-YFP mouse" doesn't find a Mou
 - the template at the same resolution as INTENSITY;
 - datasets of the entity's tree with an edge straight into the frame.
 
-The regions that tree's data claims are the label layer's `selected`, expanded down the tree because voxels hold leaves. `data` lists each dataset with its claims and whether it is placed. `createEntityAtlasScene` saves the same view.
+The regions that tree's data claims are the label layer's `selected`, with `selectDescendants` set: voxels hold leaves, so the renderer is to light each claimed index and everything below it, walking the keyed table's PARENT column (not drawn yet: Orkestrator draws no label selection). `data` lists each dataset with its claimed indices and whether it is placed. `createEntityAtlasScene` saves the same view.
 
 ## Queries
 
-- `atlases`, `atlas { structures(roots, search) volumes structureTable }`, `atlasStructures(filters: {atlas, below, roots, search})`
+- `atlases`, `atlas { volumes structureTable }`; the structures are the table's rows.
 - `transformations(filters: {output: frame})` lists the pixel-aligned spaces.
-- `atlasStructure { claimedDatasets(below: true, coarser: false) }` finds region-tier claims on it
-  (or below it). A claim on the hippocampus is not returned for CA1 unless `coarser: true`.
-  `atlasStructures(filters: {claimedBy: dataset})` goes the other way. Both live on the atlas side:
-  core never imports `atlas/`. Pixel-tier data is found through assignment tables.
+- `atlas { claimedDatasets(indices: [...]) }` finds region-tier claims on those indices; the caller
+  passes a subtree for "CA1 or below", and adds the ancestors for coarser claims.
+  `atlas { claims(dataset) }` goes the other way. Both live on the atlas side: core never imports
+  `atlas/`. Pixel-tier data is found through assignment tables.
 
 ## Bounded transformations (amendment, 2026-12-14)
 
@@ -172,20 +175,23 @@ Three things, kept apart:
 A section is therefore a specimen (labelled, stained), and its outline on the slide image is a region.
 No structure owns a frame; "the whole image" is a transformation with no boundary.
 
-### The selector, generalised
+### The selector, generalised (built)
 
 `Transformation.selector` already scopes an edge to one index (`{"axis": "c", "index": 2}`), and
-several such edges form a piecewise map. It gains a region:
+several such edges form a piecewise map. It now also holds a region, written through
+`createTransformation(region:)` and read back as `Transformation.region`:
 
 ```
-{"axis": "c", "index": 2}                       # today
-{"region": {"annotation": <id>}}                # inside a drawn shape
-{"region": {"mask": <dataset id>, "label": 7}}  # inside one label of a mask
+{"axis": "c", "index": 2}                       # an index
+{"region": {"annotation": <pk>}}                # inside an area annotation
+{"region": {"mask": <dataset pk>, "label": 7}}  # inside one label of a mask
 ```
 
-The map holds for input points inside the region and claims nothing elsewhere. A walk crosses a
-bounded edge only when the query names a point inside it. Without one, the layer is CONDITIONAL
-(the existing state): where a slide pixel lands depends on which section it is in.
+The map holds inside the region and claims nothing elsewhere. A walk crosses a bounded edge only
+when the query says it stands inside, with `within: [RegionInput!]` beside `at` on every placement
+field and `inView`. **`within` is the caller's declaration, not a point test**: the server composes
+forward and never sees the point in the edge's frame, so the client decides membership (a polygon
+test on the annotation, a pixel read of the mask). Without `within` the layer reads CONDITIONAL.
 
 ### Rules
 
@@ -206,30 +212,32 @@ is forward: drawing the section in the atlas, looking up a pixel's structure, re
 under the section. Non-linear in-plane correction (VisuAlign, BigWarp) is a 2D FIELD into a corrected
 section space, followed by the plane edge.
 
-### Where the region test runs
+### Planes
 
-Annotations (shapes) are tested on the server. A mask label needs the pixel value, so that test is
-composed on the client, like the pixel-tier structure lookup. `at` carries indices today; a
-region test needs a position, so `at` gains positions on SPACE axes.
+A BY_DIMENSION AFFINE part that adds axes may hold a constant row ("z = 200"): the part names that
+axis, so it is a claim. Its input columns must stay independent instead. A whole AFFINE keeps the
+old rule (a zero row is filler there).
 
 ### Build order
 
-1. An importer for QuickNII/VisuAlign and ABBA files: bounded plane edges from tools people
-   already use, which tests the model on real slides before any UI.
+1. Built: `apps/quint-importer` (QuickNII/DeepSlice JSON → one plane per section image,
+   refined in place; VisuAlign markers not yet). ABBA's transforms are a composite sequence
+   meant for its own readers: later.
 2. The section scene: one section with the atlas resliced under it.
 3. The atlas scene with a whole slide clipped per region, and the "Place in atlas" dialog (click,
    plane picker, landmarks, series interpolation).
 
 ## UI (orkestrator)
 
-- An atlas page: template preview, structure tree, aligned samples.
+- An atlas page: template preview, structure tree (from the table), aligned samples. A structure's
+  page is keyed by (atlas, index).
 - An atlas scene: `createSceneFromCoordinateSystem` over the frame, with a structure-tree picker. Hover
   names come from plans.
 - "Claim region…" (writes the constant key) and "Align to atlas…" on a dataset.
 
 ## Phases
 
-1. `Atlas`, `AtlasVolume`, `AtlasStructure`, and a brainglobe importer app (template, annotation volume
+1. `Atlas`, `AtlasVolume`, and a brainglobe importer app (template, annotation volume
    + its key edge, structure table, meshes). Hover names work from here.
 2. The `CONSTANT` part, its plan, and the structure filter with descendants.
 3. Affine (freesurfer `register`, landmark affine), and `assign_structures`.
@@ -237,8 +245,10 @@ region test needs a position, so `at` gains positions on SPACE axes.
 
 ## Open questions
 
-- **Two copies of the structures.** The parquet serves plans; Postgres serves trees and filters. Is
-  an import-time check enough, or should the server write the parquet from `AtlasStructure`?
+- **Two copies of the structures** (resolved 2026-12-14): one copy, the table. `AtlasStructure` is
+  dropped; the lab migration turns each structure table's `parent` into a PARENT column.
+- **Per-structure geometry** (centroid, box, voxel count) goes in the table as columns: a rough
+  placement on click is written by the caller.
 - **A region-only layer on the scene**: badge it, or draw the structure's mask as a stand-in?
 - **Reverse edges.** Still to check: a frame → sample FIELD edge beside a sample → frame edge must
   give exactly one route each way (placement + scene tests).
@@ -247,7 +257,7 @@ region test needs a position, so `at` gains positions on SPACE axes.
   under one reference.
 - **Frame reference strings** for brainglobe atlases: `brainglobe:allen_mouse` (family, no resolution)?
 - **Staleness**: assignments record `edge_version`. Should anything flag them once the edge moves?
-- **Bounded edges and the client walk.** `mikro.traits._bfs_path` ignores `selector` today, so it
-  crosses per-index edges a server walk would not. It must learn selectors before regions exist.
-- **Annotation overlap** (rule 2) needs polygon intersection on the server; boxes and circles are
-  easy, free polygons may need shapely.
+- **Client walk** (fixed): `mikro.traits._bfs_path` now ranks like the server (weakest validity,
+  then hops) and crosses scoped edges only with `at` / `within`.
+- **Region checks are pure Python** (no shapely): boundaries into one space come from one
+  collection or one mask; 3D shapes are compared by box.

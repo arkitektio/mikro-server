@@ -23,7 +23,7 @@ SELECTION_COLOR = [255, 196, 0, 255]
 @dataclasses.dataclass
 class AtlasData:
     dataset: core_models.ArrayDataset
-    structures: list[models.AtlasStructure]
+    indices: list[int]
     placed: bool
 
 
@@ -51,15 +51,6 @@ def _layers(
         kind=kind, skip_unplaceable=True, transform_tables=False
     )
     return scene_logic.materialize_source(source, scene, ctx, policy, order=order)
-
-
-def lit_indices(claimed: set[int]) -> list[int]:
-    """The annotation values of the claimed structures and all below them: voxels hold leaves."""
-    return sorted(
-        models.AtlasStructure.objects.filter(
-            pk__in=logic.structure_tree(claimed, down=True)
-        ).values_list("index", flat=True)
-    )
 
 
 def resolve_atlas(entity: entity_models.Entity, atlas_id: str | None) -> models.Atlas:
@@ -100,7 +91,7 @@ def entity_atlas_view(
     data = [
         AtlasData(
             dataset=d,
-            structures=logic.claimed_structures(
+            indices=logic.claimed_indices(
                 [] if d.coordinate_system_id is None else [d.coordinate_system_id],
                 atlas,
             ),
@@ -109,7 +100,7 @@ def entity_atlas_view(
         for d in datasets
     ]
 
-    lit = lit_indices({s.pk for row in data for s in row.structures})
+    lit = sorted({i for row in data for i in row.indices})
 
     annotation = _finest([v for v in volumes if v.role == enums.VolumeRole.ANNOTATION])
     templates = [v for v in volumes if v.role == enums.VolumeRole.TEMPLATE]
@@ -147,6 +138,8 @@ def entity_atlas_view(
                 layer.label_render = render.model_copy(
                     update={
                         "selected": lit,
+                        # Voxels hold leaves: the renderer lights what is below each claim.
+                        "select_descendants": True,
                         "selection_color": SELECTION_COLOR,
                         "show_unselected": True,
                         "opacity": 0.5,
