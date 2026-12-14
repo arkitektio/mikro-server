@@ -210,6 +210,32 @@ class PlacementGraph:
             self.world.pk,
         )
 
+    def bounded_edges(
+        self, source: "models.CoordinateSystem | None"
+    ) -> list["models.Transformation"]:
+        """The region-bounded edges a source is placed through: one per region (RFC-14).
+
+        Read off the representative route: its bounded edge, and every sibling bounding the
+        same frame into the same space. Empty when the source has an unconditional path.
+        """
+        if source is None or self.path(source) is not None:
+            return []
+        route = self.representative_path(source) or []
+        bounded = next(
+            (edge for edge, _ in route if (edge.selector or {}).get("region")), None
+        )
+        if bounded is None:
+            return []
+        adjacency = self.adjacency(self.container_of(source), admit_scoped=True)
+        siblings = {
+            edge.pk: edge
+            for edge, inverted, _ in adjacency.get(bounded.input_id, [])
+            if not inverted
+            and edge.output_id == bounded.output_id
+            and (edge.selector or {}).get("region")
+        }
+        return sorted(siblings.values(), key=lambda edge: edge.pk)
+
     def validity(
         self,
         source: "models.CoordinateSystem | None",

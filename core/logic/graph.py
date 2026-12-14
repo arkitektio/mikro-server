@@ -28,6 +28,7 @@ from core.inputs.coords import (
     assert_nonsingular_matrix,
 )
 from core.logic import coords as coords_logic
+from core.logic import regions as regions_logic
 from kanne_server import scalars as kanne_scalars
 
 if TYPE_CHECKING:
@@ -1326,6 +1327,8 @@ def selector_admits(
         return True
     if not at:
         return False
+    if "region" in selector:
+        return regions_logic.admits(selector["region"], at)
     axis = selector.get("axis")
     return axis in at and at[axis] == selector.get("index")
 
@@ -1340,8 +1343,8 @@ def assert_selector(
     say -- a per-channel correction into a world with no channel axis is exactly the ordinary
     case, and requiring the axis on both sides would refuse it.
     """
-    if selector is None:
-        return
+    if selector is None or (isinstance(selector, dict) and set(selector) == {"region"}):
+        return  # a region is checked by `regions_logic.assert_region`
     if not isinstance(selector, dict) or set(selector) != {"axis", "index"}:
         raise ValueError(
             "A selector is {'axis': <name>, 'index': <int>} and takes no other keys: it names one discrete position along one axis of the input system."
@@ -1992,6 +1995,7 @@ def _assemble_edge_params(
     input_axes: list[str] | None,
     output_axes: list[str] | None,
     reason: str | None,
+    embeds: bool = False,
 ) -> dict:
     """The params dict an edge of ``kind`` stores -- exactly what the kind reads, or an error.
 
@@ -2034,11 +2038,13 @@ def _assemble_edge_params(
     if reason:
         params["reason"] = reason
 
-    assert_edge_values(params, noun=noun)
+    assert_edge_values(params, noun=noun, embeds=embeds)
     return params
 
 
-def assert_edge_values(params: dict, *, noun: str = "transformation") -> None:
+def assert_edge_values(
+    params: dict, *, noun: str = "transformation", embeds: bool = False
+) -> None:
     """Reject parameters that describe a map collapsing an axis.
 
     The same two rules the transform union's members enforce above the API
@@ -2064,7 +2070,7 @@ def assert_edge_values(params: dict, *, noun: str = "transformation") -> None:
 
     affine = params.get("affine")
     if affine is not None:
-        assert_no_collapsed_rows(affine, noun=noun)
+        assert_no_collapsed_rows(affine, noun=noun, embeds=embeds)
         assert_nonsingular_matrix(affine, noun=noun)
 
 
@@ -2435,6 +2441,7 @@ def assert_parts(
             input_axes=None,
             output_axes=None,
             reason=None,
+            embeds=True,
         )
         if kind in _SQUARE_PART_KINDS and len(consumed) != len(produced):
             raise ValueError(
@@ -2672,6 +2679,11 @@ def build_registration_edge(
     # Orthogonal to kind and to rank -- *where* the map applies rather than what it is -- so it
     # is checked beside them rather than inside the per-kind branches.
     assert_selector(selector, input_system)
+    region = regions_logic.region_of(selector)
+    if region is not None:
+        regions_logic.assert_region(region, input_system, output_system)
+    elif selector is None:
+        regions_logic.assert_unbounded(input_system, output_system)
 
     # No collision guard, and no registration/derivation split (RFC-9). A space may hold
     # rival edges about one dataset and every one of them is exposed; which route a placement

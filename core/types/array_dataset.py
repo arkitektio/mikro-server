@@ -16,7 +16,7 @@ from strawberry_django.pagination import OffsetPaginationInput
 from core import base_models, enums, filters, models, order, scalars
 from core import descriptors as descriptors_logic
 from core.inputs import SliceInput, WindowInput
-from core.inputs.coords import CoordinateInput, at_map
+from core.inputs.coords import CoordinateInput, RegionInput, at_map
 from core.logic import compositions, scene_graph, space_graph
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
@@ -26,6 +26,7 @@ from core.logic import graph as graph_logic
 from core.logic import instrument as instrument_logic
 from core.logic import lineage as lineage_logic
 from core.logic import phasor as phasor_logic
+from core.logic import regions as regions_logic
 from core.logic import scene as scene_logic
 from core.logic.sizes import array_dataset_size_bytes
 from core.render import color_by as color_by_models
@@ -59,12 +60,14 @@ from core.types.coords import (
     AffinePlacement,
     AxisVoxelSize,
     CoordinateSystem,
+    EdgeRegion,
     Fixture,
     LensPlacement,
     MeshCollection,
     NetworkCollection,
     PlacementField,
     PlacementStep,
+    RegionPlacement,
     Resident,
     Transformation,
     VoxelSize,
@@ -1049,7 +1052,9 @@ class Setup(OrgScoped):
     )
     def frames(self, root: models.Setup, info: Info) -> list[models.CoordinateSystem]:
         return list(
-            models.CoordinateSystem.objects.filter(setup_frame__setup=root).order_by("pk")
+            models.CoordinateSystem.objects.filter(setup_frame__setup=root).order_by(
+                "pk"
+            )
         )
 
     @kante.django_field(
@@ -2439,11 +2444,14 @@ class Layer:
         description="The path of transformation edges from this layer's source coordinate system to its scene's world system. A layer belongs to exactly one scene, so this is the one 'to world' question with a single right answer -- the path uses the layer's dataset facts plus the world's registrations, which are the same for every scene over that space. Null when the layer is unregistered or has no source system; empty when the source already is the world system. Every step is here in full, with its own validity, invariance and provenance, which is what to ask for when you care *how* the data got placed; `asAffine` is the same path composed, for when you only need the map",
     )
     def path_to_world(
-        self, info: Info, at: list[CoordinateInput] | None = None
+        self,
+        info: Info,
+        at: list[CoordinateInput] | None = None,
+        within: list[RegionInput] | None = None,
     ) -> list[PlacementStep] | None:
         """The layer's placement path, as (edge, inverted) steps."""
         steps = scene_graph.for_request(info, self.scene).placement_path(
-            self, at=at_map(at)
+            self, at=at_map(at, within)
         )
         if steps is None:
             return None
@@ -2463,11 +2471,15 @@ class Layer:
         ),
     )
     def as_affine(
-        self, info: Info, strict: bool = False, at: list[CoordinateInput] | None = None
+        self,
+        info: Info,
+        strict: bool = False,
+        at: list[CoordinateInput] | None = None,
+        within: list[RegionInput] | None = None,
     ) -> AffinePlacement | None:
         """The layer's placement path composed into one labelled affine map."""
         condensed = scene_graph.for_request(info, self.scene).condensed_placement(
-            self, at=at_map(at)
+            self, at=at_map(at, within)
         )
         if condensed is None:
             return None
@@ -2488,16 +2500,45 @@ class Layer:
                 "That is an honest partial registration, not a failure -- drop `strict` to read the map over the axes it does name, or author a registration that places the data along the rest."
             )
 
-        return AffinePlacement(
-            matrix=condensed.matrix,
-            input_axes=condensed.input_axes,
-            output_axes=condensed.output_axes,
-            total=condensed.total,
-            fields=[
-                PlacementField.from_form(axis, form, condensed.input_axes)
-                for axis, form in condensed.fields.items()
-            ],
+        return _affine_placement(condensed)
+
+    @kante.django_field(
+        description=(
+            "(CONDITIONAL layers) The regions this layer is placed through, one per region-bounded edge, each with the map that holds inside it. "
+            "A slide whose sections each have their own plane is drawn once per region, clipped to it. Empty for a layer with one placement"
         )
+    )
+    def region_placements(self, info: Info) -> list[RegionPlacement]:
+        graph = scene_graph.for_request(info, self.scene)
+        edges = graph.placement_regions(self)
+        shapes = {
+            a.pk: a
+            for a in models.Annotation.objects.filter(
+                pk__in=[
+                    e.selector["region"]["annotation"]
+                    for e in edges
+                    if "annotation" in e.selector["region"]
+                ]
+            ).select_related("collection")
+        }
+        placements = []
+        for edge in edges:
+            region = edge.selector["region"]
+            condensed = graph.condensed_placement(self, at=regions_logic.pins([region]))
+            shape = shapes.get(region.get("annotation"))
+            box = shape.intrinsic_bbox if shape is not None else None
+            frame = shape.collection.effective_bbox_system if box else None
+            placements.append(
+                RegionPlacement(
+                    region=_edge_region(region),
+                    transformation=edge,  # type: ignore[arg-type]
+                    as_affine=_affine_placement(condensed) if condensed else None,
+                    box_min=box["min"] if box else None,
+                    box_max=box["max"] if box else None,
+                    box_system=strawberry.ID(str(frame.pk)) if frame else None,
+                )
+            )
+        return placements
 
     @kante.django_field(
         description=(
@@ -2508,12 +2549,15 @@ class Layer:
         ),
     )
     def placement(
-        self, info: Info, at: list[CoordinateInput] | None = None
+        self,
+        info: Info,
+        at: list[CoordinateInput] | None = None,
+        within: list[RegionInput] | None = None,
     ) -> enums.PlacementState:
         """PLACED, CONDITIONAL, UNREGISTERED or UNMAPPABLE."""
         return enums.PlacementState(
             scene_graph.for_request(info, self.scene).placement_state(
-                self, at=at_map(at)
+                self, at=at_map(at, within)
             )
         )
 
@@ -2526,12 +2570,15 @@ class Layer:
         ),
     )
     def placement_validity(
-        self, info: Info, at: list[CoordinateInput] | None = None
+        self,
+        info: Info,
+        at: list[CoordinateInput] | None = None,
+        within: list[RegionInput] | None = None,
     ) -> enums.PlacementValidity:
         """The weakest validity on the layer's placement path."""
         return enums.PlacementValidity(
             scene_graph.for_request(info, self.scene).placement_validity(
-                self, at=at_map(at)
+                self, at=at_map(at, within)
             )
         )
 
@@ -2546,12 +2593,15 @@ class Layer:
         ),
     )
     def placement_invariance(
-        self, info: Info, at: list[CoordinateInput] | None = None
+        self,
+        info: Info,
+        at: list[CoordinateInput] | None = None,
+        within: list[RegionInput] | None = None,
     ) -> enums.TransformInvariance:
         """The weakest invariance class on the layer's placement path."""
         return enums.TransformInvariance(
             scene_graph.for_request(info, self.scene).placement_invariance(
-                self, at=at_map(at)
+                self, at=at_map(at, within)
             )
         )
 
@@ -3735,3 +3785,26 @@ ArrayDatasetStats, ArrayDatasetStatsResolver = create_stats_type(
     allowed_datetime_fields={"created_at": "created_at"},
     filters=filters.ArrayDatasetFilter,
 )
+
+
+def _affine_placement(condensed: "graph_logic.CondensedPlacement") -> AffinePlacement:
+    return AffinePlacement(
+        matrix=condensed.matrix,
+        input_axes=condensed.input_axes,
+        output_axes=condensed.output_axes,
+        total=condensed.total,
+        fields=[
+            PlacementField.from_form(axis, form, condensed.input_axes)
+            for axis, form in condensed.fields.items()
+        ],
+    )
+
+
+def _edge_region(region: dict) -> EdgeRegion:
+    return EdgeRegion(
+        annotation=strawberry.ID(str(region["annotation"]))
+        if "annotation" in region
+        else None,
+        mask=strawberry.ID(str(region["mask"])) if "mask" in region else None,
+        label=region.get("label"),
+    )

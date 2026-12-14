@@ -129,6 +129,10 @@ class SceneGraph(placement.PlacementGraph):
         """
         return self.condensed(graph_logic.layer_source_system(layer), at=at)
 
+    def placement_regions(self, layer: "models.Layer") -> list["models.Transformation"]:
+        """The region-bounded edges this layer is placed through; see `bounded_edges`."""
+        return self.bounded_edges(graph_logic.layer_source_system(layer))
+
     def placement_validity(
         self, layer: "models.Layer", *, at: dict[str, int] | None = None
     ) -> str:

@@ -74,14 +74,31 @@ def assert_no_collapsed_factors(
 
 
 def assert_no_collapsed_rows(
-    affine: list[list[float]], *, noun: str = "transformation"
+    affine: list[list[float]], *, noun: str = "transformation", embeds: bool = False
 ) -> None:
     """Reject an affine row whose linear part is all zeros, which collapses an output axis.
 
     The last column is the translation and is deliberately excluded -- a row that is all
     zeros *but* for its offset is a constant, which is the same collapse; a row whose only
     non-zero entry *is* in the linear part is fine at any magnitude.
+
+    ``embeds``: a BY_DIMENSION part that adds axes (a section onto a plane of an atlas) may
+    hold a constant row, because the part names that output axis, so "z = 200" is a claim and
+    not filler. There the collapse to refuse is of the inputs: its columns must be independent.
+    A whole AFFINE covers every output axis whether meant or not, so it gets no such pass.
     """
+    if embeds and affine and len(affine) > len(affine[0]) - 1:
+        linear = [row[:-1] for row in affine]
+        columns = len(linear[0])
+        gram = [
+            [sum(row[i] * row[j] for row in linear) for j in range(columns)]
+            for i in range(columns)
+        ]
+        if coords_logic.is_singular(gram):
+            raise ValueError(
+                f"A {noun}'s `affine` adds axes, so its input axes must stay independent, but its linear part {linear} maps two of them onto one direction."
+            )
+        return
     collapsed = [
         index
         for index, row in enumerate(affine)
@@ -258,15 +275,58 @@ class DescendantOfInput:
     )
 
 
-def at_map(at: "list[CoordinateInput] | None") -> dict[str, int] | None:
-    """The `at` argument as the plain mapping the graph layer takes.
+class RegionInputModel(BaseModel):
+    """A boundary: one area annotation, or one label of a mask."""
 
-    Beside the input it reads rather than in either of the two type modules that take one:
-    a layer's placement questions and a space's `inView` both accept `at`, and two copies of
-    this three-line conversion are two chances for one of them to key the mapping differently
-    from the selectors it is matched against.
-    """
-    return {pin.name: pin.value for pin in at} if at else None
+    annotation: str | None = None
+    mask: str | None = None
+    label: int | None = None
+
+    @model_validator(mode="after")
+    def _one(self) -> "RegionInputModel":
+        if (self.annotation is None) == (self.mask is None):
+            raise ValueError("A region is an annotation or a mask label, exactly one")
+        if (self.mask is None) != (self.label is None):
+            raise ValueError(
+                "A mask region names its label, and only a mask region does"
+            )
+        return self
+
+    def stored(self) -> dict:
+        if self.annotation is not None:
+            return {"annotation": int(self.annotation)}
+        return {"mask": int(self.mask), "label": self.label}  # type: ignore[arg-type]
+
+
+@kante.pydantic_input(
+    RegionInputModel,
+    description="A boundary in a coordinate system: an area annotation, or one label of a label mask",
+)
+class RegionInput:
+    """Input naming one region."""
+
+    annotation: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="An area annotation (polygon, rectangle, circle, ellipse, cube, sphere, ellipsoid)",
+    )
+    mask: strawberry.ID | None = strawberry.field(
+        default=None, description="A label mask (an array dataset of label values)"
+    )
+    label: int | None = strawberry.field(
+        default=None, description="With `mask`: the label whose pixels are the region"
+    )
+
+
+def at_map(
+    at: "list[CoordinateInput] | None",
+    within: "list[RegionInput] | None" = None,
+) -> dict[str, int] | None:
+    """`at` and `within` as the one mapping `selector_admits` reads (regions under `@` keys)."""
+    from core.logic import regions as regions_logic
+
+    pins = {pin.name: pin.value for pin in at or []}
+    pins.update(regions_logic.pins([r.to_pydantic().stored() for r in within or []]))
+    return pins or None
 
 
 class SelectorInputModel(BaseModel):
@@ -580,7 +640,7 @@ class DimensionPartInputModel(BaseModel):
         if self.scale is not None:
             assert_no_collapsed_factors(self.scale, noun="part")
         if self.affine is not None:
-            assert_no_collapsed_rows(self.affine, noun="part")
+            assert_no_collapsed_rows(self.affine, noun="part", embeds=True)
             if len(self.affine) == len(self.affine[0]) - 1:
                 assert_nonsingular_matrix(self.affine, noun="part")
         if self.kind == "ROTATION" and self.affine is not None:

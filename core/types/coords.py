@@ -36,7 +36,7 @@ from strawberry import auto
 from strawberry.scalars import JSON
 
 from core import enums, filters, models, order, scalars
-from core.inputs.coords import BoundingBoxInput, CoordinateInput, at_map
+from core.inputs.coords import BoundingBoxInput, CoordinateInput, RegionInput, at_map
 from core.logic import compositions, space_graph
 from core.logic import coords as coords_logic
 from core.logic import file_link as file_link_logic
@@ -367,6 +367,7 @@ class CoordinateSystem(OrgScoped):
         info: Info,
         region: BoundingBoxInput,
         at: list[CoordinateInput] | None = None,
+        within: list[RegionInput] | None = None,
     ) -> list["SourcePlacement"]:
         """The sources whose extent meets a region asked in this system; see `core.logic.space_graph`."""
         graph = space_graph.for_request(info, self)
@@ -381,7 +382,9 @@ class CoordinateSystem(OrgScoped):
         )
 
         placements = []
-        for hit in graph.in_view(keyed, with_anchors=wants_anchors, at=at_map(at)):
+        for hit in graph.in_view(
+            keyed, with_anchors=wants_anchors, at=at_map(at, within)
+        ):
             path = [
                 PlacementStep(transformation=edge, inverted=inverted)
                 for edge, inverted in hit.path
@@ -441,6 +444,19 @@ class Selector:
     )
     index: int = strawberry.field(
         description="The position along that axis at which this map holds"
+    )
+
+
+@strawberry.type(description="The boundary an edge holds inside")
+class EdgeRegion:
+    annotation: strawberry.ID | None = strawberry.field(
+        description="The area annotation bounding the edge"
+    )
+    mask: strawberry.ID | None = strawberry.field(
+        description="The label mask bounding the edge"
+    )
+    label: int | None = strawberry.field(
+        description="With `mask`: the label whose pixels the edge holds on"
     )
 
 
@@ -544,7 +560,27 @@ class Transformation(OrgScoped):
     def selector(self, info: Info) -> Selector | None:
         """The edge's per-index scope, unpacked from the stored JSON."""
         stored = self.selector  # type: ignore[attr-defined]
-        return Selector(axis=stored["axis"], index=stored["index"]) if stored else None
+        if not stored or "region" in stored:
+            return None
+        return Selector(axis=stored["axis"], index=stored["index"])
+
+    @kante.field(
+        description=(
+            "Where in the input system this edge holds, or null when it is not bounded by a region: an area annotation, or one label of a mask. "
+            "A path query crosses a bounded edge only when it stands inside with `within`"
+        )
+    )
+    def region(self, info: Info) -> EdgeRegion | None:
+        stored = (self.selector or {}).get("region")  # type: ignore[attr-defined]
+        if not stored:
+            return None
+        return EdgeRegion(
+            annotation=strawberry.ID(str(stored["annotation"]))
+            if "annotation" in stored
+            else None,
+            mask=strawberry.ID(str(stored["mask"])) if "mask" in stored else None,
+            label=stored.get("label"),
+        )
 
     value_relation: enums.ValueRelation | None = kante.django_field(
         description="(derivation edges) What the operation this edge records did to the *values*, orthogonal to `kind`: IDENTICAL (a crop -- statistics transfer), TRANSFORMED (a deconvolution -- same quantity, new numbers), CATEGORIZED (a threshold -- values became labels, and a bootstrapped scene renders the data as a label map). Null when unstated, and never present on a registration -- values do not cross a claim between spaces"
@@ -1166,6 +1202,28 @@ class AffinePlacement:
     fields: list["PlacementField"] = strawberry.field(
         default_factory=list,
         description="The destination axes given by an array's values rather than by a row of `matrix`: the time of each frame of an event-triggered movie, the positions a warp field gives. An axis is in `outputAxes` or here, never both",
+    )
+
+
+@strawberry.type(
+    description="One region of a layer placed per region: the boundary, the edge that holds inside it, and the map that edge gives"
+)
+class RegionPlacement:
+    region: EdgeRegion = strawberry.field(description="The boundary")
+    transformation: "Transformation" = strawberry.field(
+        description="The edge that holds inside the boundary"
+    )
+    as_affine: AffinePlacement | None = strawberry.field(
+        description="The layer's placement standing inside the region: `asAffine(within:)`"
+    )
+    box_min: list[float] | None = strawberry.field(
+        description="The boundary's box, lower corner, in `boxSystem` (an annotation's bounding box). Null for a mask label"
+    )
+    box_max: list[float] | None = strawberry.field(
+        description="The boundary's box, upper corner, in `boxSystem`"
+    )
+    box_system: strawberry.ID | None = strawberry.field(
+        description="The coordinate system the box is in: draw the layer clipped to it when it is the layer's dataset grid"
     )
 
 

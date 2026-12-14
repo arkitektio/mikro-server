@@ -25,11 +25,13 @@ import strawberry
 from django.db import transaction
 from django.db.models import Q
 from kante.types import Info
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from core import enums, models, types
 from core.creation import CreationContext
 from core.inputs.coords import (
+    RegionInput,
+    RegionInputModel,
     SelectorInput,
     SelectorInputModel,
     TransformInput,
@@ -56,6 +58,13 @@ class CreateTransformationInputModel(BaseModel):
     validity: enums.PlacementValidity | None = None
     value_relation: enums.ValueRelation | None = None
     selector: SelectorInputModel | None = None
+    region: RegionInputModel | None = None
+
+    @model_validator(mode="after")
+    def _one_scope(self) -> "CreateTransformationInputModel":
+        if self.selector is not None and self.region is not None:
+            raise ValueError("An edge is scoped by an index or by a region, not both")
+        return self
 
 
 @kante.pydantic_input(
@@ -93,6 +102,26 @@ class CreateTransformationInput:
             "coordinate with `at`, because without it where the data sits genuinely has no single answer"
         ),
     )
+    region: RegionInput | None = strawberry.field(
+        default=None,
+        description=(
+            "Where in the input system this edge holds: inside an area annotation or one label of a mask (a section on a slide, a brain mask). "
+            "Several bounded edges from one frame into one space are one piecewise map; they may not overlap, and none may hold everywhere beside them. "
+            "A path query crosses one only when it says it stands inside with `within`"
+        ),
+    )
+
+
+def _scope(info: Info, model: CreateTransformationInputModel) -> dict | None:
+    """The stored selector: an index, a region (its boundary checked against the org), or none."""
+    if model.region is not None:
+        region = model.region.stored()
+        if "annotation" in region:
+            get_for_org(models.Annotation, info, id=region["annotation"])
+        else:
+            get_for_org(models.ArrayDataset, info, id=region["mask"])
+        return {"region": region}
+    return model.selector.model_dump() if model.selector else None
 
 
 def create_transformation(
@@ -124,7 +153,7 @@ def create_transformation(
         scale=lowered.scale,
         translation=lowered.translation,
         affine=lowered.affine,
-        selector=model.selector.model_dump() if model.selector else None,
+        selector=_scope(info, model),
         input_axes=lowered.input_axes,
         output_axes=lowered.output_axes,
         parts=graph_logic.resolve_part_fields(
