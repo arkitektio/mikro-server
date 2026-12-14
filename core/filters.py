@@ -31,6 +31,7 @@ from enum import Enum
 
 import kante
 from arkitekt_service.collaborations.filters import SharingFilterMixin
+from django.apps import apps as django_apps
 from django.db.models import (
     BooleanField,
     Count,
@@ -1392,6 +1393,24 @@ class LensFilter(
     @kante.filter_field(description="Filter to the array lenses over this dataset")
     def dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}arraylens__dataset_id": value})
+
+    @kante.filter_field(
+        description="Filter to the array lenses over data that measured the same specimen in the same session (MEASUREMENT event) as this lens' dataset: the other contrasts of one MRI session. Nothing when that dataset measured nothing"
+    )
+    def measured_with(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        # Mentions belong to the entity app, which core never imports: reached by name.
+        mention = django_apps.get_model("entity", "InstanceMention")
+        measures = mention.objects.filter(verb="MEASURES")
+        datasets = models.ArrayLens.objects.filter(pk=value).values("dataset_id")
+        pairs = set(
+            measures.filter(anchor__dataset_id__in=datasets).values_list("entity_id", "event_id")
+        )
+        if not pairs:
+            return Q(pk__in=[])
+        same = Q()
+        for entity, event in pairs:
+            same |= Q(entity_id=entity, event_id=event)
+        return Q(**{f"{prefix}arraylens__dataset_id__in": measures.filter(same).values("anchor__dataset_id")})
 
     @kante.filter_field(description="Filter to the lenses over this table dataset")
     def table_dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
