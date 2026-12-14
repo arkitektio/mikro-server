@@ -1906,6 +1906,12 @@ class TransformationFilter(
         return Q(**{f"{prefix}validity": value.value})
 
     @kante.filter_field(
+        description="Only edges that keep this: ACROSS lists every registration joining two specimens directly"
+    )
+    def frame_relation(self, info: Info, value: enums.FrameRelation, prefix: str) -> Q:
+        return Q(**{f"{prefix}frame_relation": value.value})
+
+    @kante.filter_field(
         description="Filter by the coordinate system this transformation maps from"
     )
     def input(self, info: Info, value: strawberry.ID, prefix: str) -> Q:

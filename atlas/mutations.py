@@ -37,10 +37,11 @@ class CreateAtlasInput:
     frame: strawberry.ID = strawberry.field(
         description="The shared coordinate system its volumes are registered into"
     )
-    structure_table: strawberry.ID = strawberry.field(
-        description="A table dataset whose one coordinate is an INDEX column: the structure index"
+    structure_table: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="A table dataset whose one coordinate is an INDEX column: the structure index. None: a template (MNI152), no structures",
     )
-    structures: list[AtlasStructureInput]
+    structures: list[AtlasStructureInput] = strawberry.field(default_factory=list)
     version: str | None = None
     description: str | None = None
     source: str | None = None

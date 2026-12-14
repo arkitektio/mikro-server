@@ -21,6 +21,7 @@ from core.logic import compositions, scene_graph, space_graph
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import file_link as file_link_logic
+from core.logic import frame_relation as frame_relation_logic
 from core.logic import graph as graph_logic
 from core.logic import instrument as instrument_logic
 from core.logic import lineage as lineage_logic
@@ -1041,6 +1042,15 @@ class Setup(OrgScoped):
     )
     def revisions(self, root: models.Setup, info: Info) -> list[models.Instrument]:
         return instrument_logic.revisions(root)
+
+    @kante.django_field(
+        description="Its own frames (its stage, its bore): they hold whatever was mounted",
+        graphql_type=list[CoordinateSystem],
+    )
+    def frames(self, root: models.Setup, info: Info) -> list[models.CoordinateSystem]:
+        return list(
+            models.CoordinateSystem.objects.filter(setup_frame__setup=root).order_by("pk")
+        )
 
     @kante.django_field(
         description="The array datasets acquired on any of its revisions. Newest first",
@@ -2543,6 +2553,29 @@ class Layer:
             scene_graph.for_request(info, self.scene).placement_invariance(
                 self, at=at_map(at)
             )
+        )
+
+    @kante.django_field(
+        description=(
+            "Who this layer shows against whose frame its scene's world is: the first and last owned frames on its placement path compared. WITHIN (the "
+            "same specimen: its own measurement), NORMALIZING (into an atlas), ACROSS (another specimen). UNKNOWN through a frame no one owns. Null without a path. With `placementInvariance`: "
+            "a length is the specimen's own only WITHIN and from SIMILARITY up"
+        ),
+    )
+    def placement_relation(self, info: Info) -> enums.FrameRelation | None:
+        layer = cast(models.Layer, self)
+        path = scene_graph.for_request(info, layer.scene).placement_path(layer)
+        if path is None:
+            return None
+        ids = [graph_logic.layer_source_system(layer).pk] + [
+            edge.input_id if inverted else edge.output_id for edge, inverted in path
+        ]
+        systems = models.CoordinateSystem.objects.filter(pk__in=ids).prefetch_related(
+            "specimen_frame", "setup_frame", "atlases"
+        )
+        by_pk = {system.pk: system for system in systems}
+        return frame_relation_logic.of_path(
+            [by_pk[pk] for pk in ids], [edge for edge, _ in path]
         )
 
 

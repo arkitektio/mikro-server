@@ -79,7 +79,7 @@ def create_atlas(
     *,
     name: str,
     frame: str,
-    structure_table: str,
+    structure_table: str | None,
     structures: list[StructureRow],
     version: str | None = None,
     description: str | None = None,
@@ -90,7 +90,21 @@ def create_atlas(
     """A new atlas with its structures, or the one already holding ``reference``."""
     ctx = CreationContext.from_info(info)
     space = get_for_org(core_models.CoordinateSystem, info, pk=frame)
-    table = get_for_org(core_models.TableDataset, info, pk=structure_table)
+    if (
+        core_models.CoordinateSystem.objects.filter(pk=space.pk)
+        .filter(Q(specimen_frame__isnull=False) | Q(setup_frame__isnull=False))
+        .exists()
+    ):
+        raise ValueError(
+            f"'{space.name}' is a specimen's or setup's frame, not an atlas's"
+        )
+    table = (
+        get_for_org(core_models.TableDataset, info, pk=structure_table)
+        if structure_table
+        else None
+    )
+    if table is None and structures:
+        raise ValueError("Structures need a structure table to index them")
     kind = get_for_org(entity_models.EntityKind, info, pk=species) if species else None
 
     app = None
@@ -104,8 +118,9 @@ def create_atlas(
         if existing is not None:
             return _same_atlas(existing, space, table)
 
-    assert_structure_table(table)
-    _check_rows(structures)
+    if table is not None:
+        assert_structure_table(table)
+        _check_rows(structures)
     try:
         with transaction.atomic():
             atlas = models.Atlas.objects.create(
@@ -135,9 +150,11 @@ def create_atlas(
 def _same_atlas(
     existing: models.Atlas,
     frame: core_models.CoordinateSystem,
-    table: core_models.TableDataset,
+    table: core_models.TableDataset | None,
 ) -> models.Atlas:
-    if existing.frame_id != frame.pk or existing.structure_table_id != table.pk:
+    if existing.frame_id != frame.pk or existing.structure_table_id != (
+        table.pk if table else None
+    ):
         raise ValueError(
             f"Atlas {existing.pk} holds the reference {existing.reference!r} over another frame or structure table"
         )
@@ -180,6 +197,10 @@ def add_volume(
     owner = get_for_org(models.Atlas, info, pk=atlas)
     data = get_for_org(core_models.ArrayDataset, info, pk=dataset)
     if role == enums.VolumeRoleChoices.ANNOTATION.value:
+        if owner.structure_table is None:
+            raise ValueError(
+                f"'{owner.name}' is a template: it has no structures to annotate"
+            )
         keys = core_models.Transformation.objects.filter(
             graph_logic.dereference_q(),
             graph_logic.field_part_q(),
@@ -293,6 +314,8 @@ def claimed_structures(
         _constant_q(), input_id__in=list(input_ids)
     )
     if atlas is not None:
+        if atlas.structure_table is None:
+            return []
         edges = edges.filter(output_id=atlas.structure_table.coordinate_system_id)
     wanted: dict[int, set[int]] = {}
     for edge in edges:
@@ -361,7 +384,9 @@ def atlases_for_entities(
         ).values_list("anchor__dataset__coordinate_system_id", flat=True)
     )
     targets = {
-        a.pk: {a.frame_id, a.structure_table.coordinate_system_id} for a in candidates
+        a.pk: {a.frame_id}
+        | ({a.structure_table.coordinate_system_id} if a.structure_table else set())
+        for a in candidates
     }
     outputs = list(
         core_models.Transformation.objects.filter(

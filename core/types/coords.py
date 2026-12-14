@@ -20,7 +20,7 @@ are registered in :data:`transformation_types` and threaded into the schema's
 """
 
 import datetime
-from typing import TYPE_CHECKING, Annotated, Union
+from typing import TYPE_CHECKING, Annotated, Union, cast
 
 import kante
 import strawberry
@@ -616,6 +616,17 @@ class Transformation(OrgScoped):
     def invariance(self, info: Info) -> enums.TransformInvariance:
         """The invariance class of this edge's map; see `graph_logic.invariance_of`."""
         return enums.TransformInvariance(graph_logic.invariance_of(self))
+
+    @kante.django_field(
+        description=(
+            "Who this edge keeps, from the owners of its two ends (a specimen at a time, a setup, an atlas): WITHIN one owner, MOUNTING, NORMALIZING, "
+            "CROSSWALK, or ACROSS two specimens. An end with no owner (a grid, a lens) sits in the other's frame, so placements and derivations are WITHIN. "
+            "Null for a key. Stored: set on save and when an end's owner changes"
+        ),
+    )
+    def frame_relation(self, info: Info) -> enums.FrameRelation | None:
+        value = cast(models.Transformation, self).frame_relation
+        return enums.FrameRelation(value) if value else None
 
 
 @kante.django_type(

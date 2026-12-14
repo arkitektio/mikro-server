@@ -51,6 +51,10 @@ from mikro_server.vocabulary import (
 #: What a delete asks of the app: its own rows, or any.
 DELETE_OWN = "mikro_delete_own"
 DELETE_OTHER = "mikro_delete_other"
+#: What revealing who someone is asks: of the app this scope (never granted by `mikro_all`),
+#: of the person this role.
+IDENTITIES = "mikro_identities"
+CUSTODIAN = "mikro_custodian"
 
 #: What an app may do here on a user's behalf: defined at the coordination server when the hub
 #: enrols. Every root field of the schema asks for one of them (`AuthExtension(scopes=...)`).
@@ -80,6 +84,10 @@ SCOPES = [
         description="Share images and datasets with people outside your organization through collaborations.",
     ),
     Scope(
+        key=IDENTITIES,
+        description="See and store who people are (names, addresses, patient identifiers), where the server keeps them. Never part of mikro_all.",
+    ),
+    Scope(
         key="mikro_all",
         description="Do everything in Mikro on your behalf.",
         is_all_scope=True,
@@ -101,6 +109,10 @@ ROLES = [
     Role(
         key="mikro_annotator",
         description="Annotate images, also as a guest in a collaboration.",
+    ),
+    Role(
+        key=CUSTODIAN,
+        description="See and store who the people measured are, where the server keeps it; every look is logged.",
     ),
     Role(
         key="mikro_curator",

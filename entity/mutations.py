@@ -21,6 +21,8 @@ from entity import (
     deletion,
     enums,
     features,
+    frames,
+    identities,
     logic,
     marking,
     measuring,
@@ -33,6 +35,13 @@ from entity import (
 )
 from entity import stock as stock_logic
 from entity import tags as kind_tags
+from entity.identity_types import (
+    BirthDate,
+    IdentitySupport,
+    PersonalAddress,
+    PersonalName,
+    PersonIdentifierInput,
+)
 from entity.inputs import KindIdentifierInput
 from kanne_server import scalars as kanne_scalars
 
@@ -177,9 +186,17 @@ class OrderableInput:
     url: str | None = strawberry.field(default=None, description="Its shop page")
 
 
+@strawberry.input(description="How the server names a person: its pseudonym template")
+class IdentifiableInput:
+    template: str | None = strawberry.field(
+        default=None,
+        description="`sub-{n:03}` (a counter that never repeats), `{codename}` (`quiet heron`) or `{reference}` (its code without the scheme: `epigliom:EPI-017` → `EPI-017`), around any text; default `<kind key>-{n:04}`",
+    )
+
+
 @strawberry.input(
     one_of=True,
-    description="One thing a kind does: exactly one of fluoresces, stains, binds, bears, expires, relates, storable, orderable (the same for every one of its entities), or each (different for each)",
+    description="One thing a kind does: exactly one of fluoresces, stains, binds, bears, expires, relates, storable, orderable, identifiable (the same for every one of its entities), or each (different for each)",
 )
 class BehaviourInput:
     fluoresces: FluorescesInput | None = strawberry.UNSET
@@ -214,6 +231,10 @@ class BehaviourInput:
     each: EachOwnInput | None = strawberry.field(
         default=strawberry.UNSET,
         description="Different for each of its entities: a reporter mouse bears its own YFP, each lot expires on its own day, each cell synapses onto cells of its own",
+    )
+    identifiable: "IdentifiableInput | None" = strawberry.field(
+        default=strawberry.UNSET,
+        description="Each one is a person (a specimen kind, before its first entity): the server names it by this template",
     )
 
 
@@ -256,9 +277,11 @@ def _behaviour(b: BehaviourInput) -> dict:
             "pack_size": b.orderable.pack_size,
             "order_url": b.orderable.url,
         }
+    if b.identifiable:
+        return {"type": "IDENTIFIABLE", "pseudonym_template": b.identifiable.template}
     if not b.each:
         raise ValueError(
-            "Say one thing it does: fluoresces, stains, binds, bears, expires, relates, storable, orderable or each"
+            "Say one thing it does: fluoresces, stains, binds, bears, expires, relates, storable, orderable, identifiable or each"
         )
     return {
         "type": b.each.type.value,
@@ -389,6 +412,9 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
         )
     if input.category is not None:
         measuring.check_recategorized(kind, input.category.value)
+        frames.check_recategorized(kind, input.category.value)
+        if input.category != enums.KindCategory.SPECIMEN and identities.template_of(kind):
+            raise ValueError(f"{kind.key} is IDENTIFIABLE: only a specimen kind is; drop that first")
         models.EntityKind.objects.filter(pk=kind.pk).update(
             category=input.category.value
         )
@@ -404,7 +430,10 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
     description="An entity; with a `reference`, the one already holding it is returned"
 )
 class CreateEntityInput:
-    name: str
+    name: str | None = strawberry.field(
+        default=None,
+        description="Its name; none: the kind's next (`Sample 13`). An IDENTIFIABLE kind's are the server's pseudonyms, never given",
+    )
     kind: strawberry.ID | None = strawberry.field(
         default=None, description="Its kind, by id"
     )
@@ -476,11 +505,124 @@ def update_entity(info: Info, input: UpdateEntityInput) -> types.Entity:
             raise ValueError(f"You are blind to {', '.join(hidden)} of this entity")
         logic.set_attributes(entity, given)
     if input.name is not None:
+        if identities.template_of(entity.kind):
+            raise ValueError(
+                f"A {entity.kind.key} is named by its pseudonym; who it is goes in `setIdentity`"
+            )
         entity.name = input.name
     if input.frame is not None:
-        entity.frame = get_for_org(core_models.CoordinateSystem, info, pk=input.frame)
+        frames.bind(
+            entity,
+            get_for_org(core_models.CoordinateSystem, info, pk=input.frame),
+            main=True,
+        )
     entity.save()
     return cast(types.Entity, entity)
+
+
+@strawberry.input(
+    description="Store who an IDENTIFIABLE entity is (a custodian, where the server stores identities); a field left out stays, a null clears it"
+)
+class SetIdentityInput:
+    entity: strawberry.ID
+    name: PersonalName | None = strawberry.UNSET  # pyright: ignore[reportInvalidTypeForm]
+    birth_date: BirthDate | None = strawberry.UNSET  # pyright: ignore[reportInvalidTypeForm]
+    address: PersonalAddress | None = strawberry.UNSET  # pyright: ignore[reportInvalidTypeForm]
+    identifiers: list[PersonIdentifierInput] | None = strawberry.field(
+        default=strawberry.UNSET, description="All of its identifiers: replaces the stored ones"
+    )
+
+
+def set_identity(info: Info, input: SetIdentityInput) -> types.Entity:
+    entity = get_for_org(models.Entity, info, pk=input.entity)
+    given: dict = {}
+    for field in ("name", "address"):
+        value = getattr(input, field)
+        if value is not strawberry.UNSET:
+            given[field] = value
+    if input.birth_date is not strawberry.UNSET:
+        given["birth_date"] = input.birth_date.isoformat() if input.birth_date else None
+    if input.identifiers is not strawberry.UNSET:
+        given["identifiers"] = (
+            [(i.issuer.strip(), str(i.value)) for i in input.identifiers]
+            if input.identifiers
+            else None
+        )
+    with transaction.atomic():
+        identities.store(info, entity, given)
+    return cast(types.Entity, entity)
+
+
+@strawberry.input(
+    description="Give an entity its code, once: a study code from the clinic's key list (`epigliom:EPI-017`), never a patient number"
+)
+class SetReferenceInput:
+    entity: strawberry.ID
+    reference: str = strawberry.field(
+        description="A URI (`epigliom:EPI-017`) is global per organization, a plain key your app's"
+    )
+
+
+def set_reference(info: Info, input: SetReferenceInput) -> types.Entity:
+    entity = get_for_org(models.Entity, info, pk=input.entity)
+    with transaction.atomic():
+        logic.set_reference(info, entity, input.reference)
+    return cast(types.Entity, entity)
+
+
+@strawberry.input(
+    description="Bind a frame to a specimen: the specimen at that event, in 3D. Its first frame becomes its main one"
+)
+class BindSpecimenFrameInput:
+    entity: strawberry.ID
+    frame: strawberry.ID = strawberry.field(description="The coordinate system")
+    event: strawberry.ID | None = strawberry.field(
+        default=None, description="When: the session it was measured at"
+    )
+    main: bool = strawberry.field(
+        default=False, description="Make it the main frame its other frames align to"
+    )
+
+
+def bind_specimen_frame(info: Info, input: BindSpecimenFrameInput) -> types.SpecimenFrame:
+    from core import models as core_models
+
+    entity = get_for_org(models.Entity, info, pk=input.entity)
+    frame = get_for_org(core_models.CoordinateSystem, info, pk=input.frame)
+    event = get_for_org(models.Event, info, pk=input.event) if input.event else None
+    return cast(types.SpecimenFrame, frames.bind(entity, frame, event, input.main))
+
+
+@strawberry.input(description="Unbind a frame from its specimen; a main one passes to its earliest other")
+class UnbindSpecimenFrameInput:
+    frame: strawberry.ID
+
+
+def unbind_specimen_frame(info: Info, input: UnbindSpecimenFrameInput) -> types.Entity:
+    held = models.SpecimenFrame.objects.select_related("entity").get(
+        frame_id=input.frame, organization=info.context.request.organization
+    )
+    frames.unbind(held)
+    held.entity.refresh_from_db(fields=["frame"])
+    return cast(types.Entity, held.entity)
+
+
+@strawberry.input(description="Forget who an entity is; it and its data stay, pseudonymous")
+class EraseIdentityInput:
+    entity: strawberry.ID
+
+
+def erase_identity(info: Info, input: EraseIdentityInput) -> types.Entity:
+    entity = get_for_org(models.Entity, info, pk=input.entity)
+    with transaction.atomic():
+        identities.erase(info, entity)
+    return cast(types.Entity, entity)
+
+
+def identity_support(info: Info) -> IdentitySupport:
+    return IdentitySupport(
+        enabled=identities.enabled(), may_reveal=identities.may_reveal(info)
+    )
 
 
 @strawberry.input(

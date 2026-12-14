@@ -19,8 +19,19 @@ from core import enums as core_enums
 from core import models as core_models
 from core.creation import CreationContext
 from core.logic import coordinate_system as coordinate_system_logic
+from core.logic import frame_relation
 from core.scoping import for_org, get_for_org
-from entity import ancestry, containment, enums, features, measuring, models, relations
+from entity import (
+    ancestry,
+    containment,
+    enums,
+    features,
+    frames,
+    identities,
+    measuring,
+    models,
+    relations,
+)
 from entity import tags as kind_tags
 from kanne_server.registry import get_registry
 from kanne_server.scalars import normalize_compact_units, parse_unit
@@ -125,6 +136,7 @@ STAINS = enums.BehaviourTypeChoices.STAINS.value
 DETECTABLE = (FLUORESCES, STAINS)
 STORABLE = enums.BehaviourTypeChoices.STORABLE.value
 ORDERABLE = enums.BehaviourTypeChoices.ORDERABLE.value
+IDENTIFIABLE = enums.BehaviourTypeChoices.IDENTIFIABLE.value
 QUANTIFIED = enums.BehaviourTypeChoices.QUANTIFIED.value
 #: What one tuple says, after (type, target, excitation, emission, expires on, column, relation, storage temperature, storage note, absorbance, stain vector).
 _OFFER = (None, None, None, None)
@@ -219,6 +231,12 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
             None,
             *_OFFER,
         )
+    if type_ == IDENTIFIABLE:
+        if spec.get("each"):
+            raise ValueError(
+                f"Every {kind.key} is named alike: IDENTIFIABLE is the kind's, its template one"
+            )
+        return (type_, *(None,) * 10, *_OFFER)
     if type_ == ORDERABLE:
         if spec.get("each"):
             raise ValueError(
@@ -416,7 +434,9 @@ def _write_behaviours(
     info: Info, kind: models.EntityKind, specs: list[dict], *, add: bool
 ) -> list[int]:
     """What `_set_behaviours` writes; the kinds its new behaviours target."""
-    wanted = {_behaviour_key(info, kind, spec) for spec in specs}
+    wanted = {
+        (*_behaviour_key(info, kind, spec), _template_of(kind, spec)) for spec in specs
+    }
     columns = [key[0] for key in wanted if key[5] is not None]
     if len(columns) != len(set(columns)):
         raise ValueError(f"{kind.key} marks one column for each thing each one does")
@@ -438,9 +458,11 @@ def _write_behaviours(
             r.catalog_number,
             r.pack_size,
             r.order_url,
+            r.pseudonym_template,
         ): r
         for r in rows
     }
+    _check_identifiable(kind, set(have), wanted, add=add)
     glows = {key for key in have if key[0] == FLUORESCES and key[5] is None}
     if (
         add
@@ -502,6 +524,7 @@ def _write_behaviours(
                 catalog_number=number,
                 pack_size=pack,
                 order_url=url,
+                pseudonym_template=template,
             )
             for (
                 t,
@@ -519,10 +542,39 @@ def _write_behaviours(
                 number,
                 pack,
                 url,
+                template,
             ) in wanted - set(have)
         ]
     )
     return [key[1] for key in wanted - set(have) if key[1] is not None]
+
+
+def _template_of(kind: models.EntityKind, spec: dict) -> str | None:
+    if spec["type"] != IDENTIFIABLE:
+        return None
+    return identities.check_template(
+        spec.get("pseudonym_template") or f"{kind.key.lower()}-{{n:04}}"
+    )
+
+
+def _check_identifiable(
+    kind: models.EntityKind, have: set[tuple], wanted: set[tuple], *, add: bool
+) -> None:
+    """IDENTIFIABLE is a specimen kind's, said before its first entity and kept while it has any:
+    names given before it may be real (their history keeps them), and a kind dropping it could be
+    renamed. Its template may change (`updateEntityKind`); one at a time."""
+    had = {key for key in have if key[0] == IDENTIFIABLE}
+    wants = {key for key in wanted if key[0] == IDENTIFIABLE}
+    if wants and kind.category != enums.KindCategoryChoices.SPECIMEN.value:
+        raise ValueError(f"Only a specimen kind is IDENTIFIABLE; {kind.key} is a {kind.category.lower()}")
+    if len(wants) > 1 or (add and len(had | wants) > 1):
+        raise ValueError(f"{kind.key} is named by one template; change it with `updateEntityKind`")
+    dropping = had and not wants and not add
+    if (wants and not had) or dropping:
+        if models.Entity.all_objects.filter(kind=kind).exists():
+            raise ValueError(
+                f"{kind.key} already has entities: IDENTIFIABLE is said before the first one and kept while any exist"
+            )
 
 
 def has_behaviour(kind: models.EntityKind, type_: str) -> bool:
@@ -699,14 +751,22 @@ def create_entity(
     info: Info,
     *,
     kind: models.EntityKind,
-    name: str,
+    name: str | None,
     part_of: str | None = None,
     frame: str | None = None,
     reference: str | None = None,
     attributes: dict | None = None,
 ) -> models.Entity:
-    """A new entity, or the one already holding ``reference`` (whose kind must agree; given attributes fill, never overwrite)."""
+    """A new entity, or the one already holding ``reference`` (whose kind must agree; given attributes fill, never overwrite).
+
+    No name: the kind's next. An IDENTIFIABLE kind's are its pseudonyms, and a given one is refused.
+    """
     ctx = CreationContext.from_info(info)
+    template = identities.template_of(kind)
+    if template is not None and name:
+        raise ValueError(
+            f"A {kind.key} is named by its pseudonym ({template}); who it is goes in `setIdentity`"
+        )
     values = checked_values(
         attributes or {}, kind.attributes, f"The kind {kind.key}", noun="attribute"
     )
@@ -720,12 +780,15 @@ def create_entity(
         kind=kind,
         name=name,
         part_of=parent,
-        frame=space,
         attributes=values,
         creator=ctx.user,
     )
     if reference is None:
-        return models.Entity.objects.create(**fields)
+        fields["name"] = _new_name(kind, name, template)
+        made = models.Entity.objects.create(**fields)
+        if space is not None:
+            frames.bind(made, space, main=True)
+        return made
 
     reference, app = coordinate_system_logic.resolve_reference(
         reference, ctx.app_identifier
@@ -733,11 +796,15 @@ def create_entity(
     lookup = dict(organization=ctx.organization, reference=reference, reference_app=app)
     existing = models.Entity.objects.filter(**lookup).first()
     if existing is None:
+        fields["name"] = _new_name(kind, name, template, reference)
         try:
             with transaction.atomic():
-                return models.Entity.objects.create(
+                made = models.Entity.objects.create(
                     **fields, reference=reference, reference_app=app
                 )
+                if space is not None:
+                    frames.bind(made, space, main=True)
+                return made
         except IntegrityError:
             existing = models.Entity.objects.get(**lookup)
     if existing.kind != kind:
@@ -749,11 +816,47 @@ def create_entity(
         raise ValueError(
             f"'{existing.name}' already has another {', '.join(clash)}; change it with `updateEntity`"
         )
+    if space is not None:
+        frames.bind(existing, space)
     missing = {k: v for k, v in values.items() if k not in existing.attributes}
     if missing:
         existing.attributes = {**existing.attributes, **missing}
         existing.save(update_fields=["attributes"])
     return existing
+
+
+def _new_name(
+    kind: models.EntityKind,
+    name: str | None,
+    template: str | None,
+    reference: str | None = None,
+) -> str:
+    """The given name; else, the kind locked, its next pseudonym or its next numbered name."""
+    if name:
+        return name
+    locked = lock_kind(kind)
+    if template:
+        return identities.issue(locked, template, reference)
+    return next_name(locked)
+
+
+def set_reference(info: Info, entity: models.Entity, reference: str) -> models.Entity:
+    """Give an entity its code, once: a code names one thing, so it is never moved or changed."""
+    reference, app = coordinate_system_logic.resolve_reference(
+        reference, CreationContext.from_info(info).app_identifier
+    )
+    if entity.reference is not None:
+        if (entity.reference, entity.reference_app) == (reference, app):
+            return entity
+        raise ValueError(f"'{entity.name}' already has its reference; a code is set once")
+    held = models.Entity.objects.filter(
+        organization_id=entity.organization_id, reference=reference, reference_app=app
+    ).first()
+    if held is not None:
+        raise ValueError(f"The reference {reference!r} already names '{held.name}'")
+    entity.reference, entity.reference_app = reference, app
+    entity.save(update_fields=["reference", "reference_app"])
+    return entity
 
 
 def set_attributes(entity: models.Entity, given: dict) -> None:
@@ -970,6 +1073,14 @@ def set_part_of(info: Info, *, entity: str, part_of: str) -> models.Entity:
     ancestry.attach(thing.pk, parent.pk)
     thing.part_of = parent
     thing.save(update_fields=["part_of"])
+    # ACROSS between it (or its parts) and what holds it is WITHIN now.
+    frame_relation.refresh(
+        set(
+            models.SpecimenFrame.objects.filter(
+                entity__ancestor_links__ancestor_id=thing.pk
+            ).values_list("frame_id", flat=True)
+        )
+    )
     return thing
 
 
@@ -1786,7 +1897,7 @@ def _participate(
         entity = create_entity(
             info,
             kind=kind,
-            name=spec.name or f"{kind.key} of {event}",
+            name=spec.name or (None if identities.template_of(kind) else f"{kind.key} of {event}"),
             part_of=spec.part_of,
             reference=spec.reference,
         )

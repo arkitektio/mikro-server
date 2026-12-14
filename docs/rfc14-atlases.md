@@ -17,7 +17,8 @@
   across the midline) would leave such a flag wrong, while sided labels come out of the pixel route.
   The brainglobe importer's `--lateralize` numbers the sided trees 1.. under the unsided root, with
   `side` and the source id as table columns (GraphQL `Int` is 32-bit: no id arithmetic).
-- **3D volumes first**: confocal stacks and MRI. True 2D images (rank-changing placement) are out of scope.
+- ~~**3D volumes first**~~ Superseded 2026-12-14: 2D sections are in scope early, as bounded
+  rank-changing transformations (see *Bounded transformations*).
 
 ## The model
 
@@ -154,6 +155,71 @@ The regions that tree's data claims are the label layer's `selected`, expanded d
   `atlasStructures(filters: {claimedBy: dataset})` goes the other way. Both live on the atlas side:
   core never imports `atlas/`. Pixel-tier data is found through assignment tables.
 
+## Bounded transformations (amendment, 2026-12-14)
+
+One frame may need several maps into an atlas: six sections on one slide lie on six planes; a
+brain mask goes into MNI and a tumour into a tumour atlas; an MRI affine is only valid inside the
+brain. A frame's transformation into an atlas therefore says **where it holds**.
+
+Three things, kept apart:
+
+- **The map**: a transformation from the specimen's frame (the slide, the session) into the atlas
+  frame. Its `frameRelation` is NORMALIZING, as for any edge into an atlas.
+- **Where it holds**: a boundary, a mask label or an annotation, in the input frame. Geometry only.
+- **What the region is**: said as anything else is, by a mention ("this region MEASURES section
+  15", "this label is the brain of EPI-017"). Optional; the boundary never depends on it.
+
+A section is therefore a specimen (labelled, stained), and its outline on the slide image is a region.
+No structure owns a frame; "the whole image" is a transformation with no boundary.
+
+### The selector, generalised
+
+`Transformation.selector` already scopes an edge to one index (`{"axis": "c", "index": 2}`), and
+several such edges form a piecewise map. It gains a region:
+
+```
+{"axis": "c", "index": 2}                       # today
+{"region": {"annotation": <id>}}                # inside a drawn shape
+{"region": {"mask": <dataset id>, "label": 7}}  # inside one label of a mask
+```
+
+The map holds for input points inside the region and claims nothing elsewhere. A walk crosses a
+bounded edge only when the query names a point inside it. Without one, the layer is CONDITIONAL
+(the existing state): where a slide pixel lands depends on which section it is in.
+
+### Rules
+
+1. Into one atlas, a frame has either one unbounded transformation or bounded ones, never both.
+2. Bounded transformations into one atlas do not overlap. Mask labels cannot. Annotations are
+   checked when the edge is written.
+3. The boundary lies in the input frame, or in data placed there by WITHIN edges (a shape drawn on
+   the slide image).
+4. Validity per edge: a click is UNKNOWN (a rough placement at the clicked structure). Drag,
+   landmarks and registration refine **the same edge** (MANUAL); approval makes it VALIDATED.
+
+### 2D sections
+
+A section region (y, x) maps onto a plane of the atlas (z, y, x) by one rectangular AFFINE part:
+an origin and two in-plane vectors, which is QuickNII's anchoring. The server already allows
+rank-changing AFFINE parts and composes them per output axis. The map is forward-only, and every use
+is forward: drawing the section in the atlas, looking up a pixel's structure, reslicing the atlas
+under the section. Non-linear in-plane correction (VisuAlign, BigWarp) is a 2D FIELD into a corrected
+section space, followed by the plane edge.
+
+### Where the region test runs
+
+Annotations (shapes) are tested on the server. A mask label needs the pixel value, so that test is
+composed on the client, like the pixel-tier structure lookup. `at` carries indices today; a
+region test needs a position, so `at` gains positions on SPACE axes.
+
+### Build order
+
+1. An importer for QuickNII/VisuAlign and ABBA files: bounded plane edges from tools people
+   already use, which tests the model on real slides before any UI.
+2. The section scene: one section with the atlas resliced under it.
+3. The atlas scene with a whole slide clipped per region, and the "Place in atlas" dialog (click,
+   plane picker, landmarks, series interpolation).
+
 ## UI (orkestrator)
 
 - An atlas page: template preview, structure tree, aligned samples.
@@ -181,3 +247,7 @@ The regions that tree's data claims are the label layer's `selected`, expanded d
   under one reference.
 - **Frame reference strings** for brainglobe atlases: `brainglobe:allen_mouse` (family, no resolution)?
 - **Staleness**: assignments record `edge_version`. Should anything flag them once the edge moves?
+- **Bounded edges and the client walk.** `mikro.traits._bfs_path` ignores `selector` today, so it
+  crosses per-index edges a server walk would not. It must learn selectors before regions exist.
+- **Annotation overlap** (rule 2) needs polygon intersection on the server; boxes and circles are
+  easy, free polygons may need shapely.

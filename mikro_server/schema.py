@@ -64,13 +64,22 @@ from entity import subjects as entity_subjects
 from entity import tags as entity_tags
 from entity import trash_api as entity_trash
 from entity import types as entity_types
+from entity.identity_types import IdentitySupport
 from grid import filters as grid_filters
 from grid import mutations as grid_mutations
 from grid import types as grid_types
 from kanne_server import scalars as kanne_scalars
 from lightpath.constants import interface_types
 from lightpath.inputs.types import element_union_types
-from mikro_server.contract import ADMIN, ANNOTATOR, CURATOR, DELETE_OWN, EDITOR
+from mikro_server.contract import (
+    ADMIN,
+    ANNOTATOR,
+    CURATOR,
+    CUSTODIAN,
+    DELETE_OWN,
+    EDITOR,
+    IDENTITIES,
+)
 from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
 from visualization import mutations as visualization_mutations
@@ -381,6 +390,11 @@ class Query:
         description="List entities: the things data is about and protocols happen to"
     )
     entity: entity_types.Entity = field(description="Get an entity by ID")
+    identity_support: IdentitySupport = strawberry_django.field(
+        resolver=entity_mutations.identity_support,
+        extensions=[AuthExtension(scopes=["mikro_read"])],
+        description="Whether this server stores identities (off: pseudonymised), and whether you may see them",
+    )
     relation_types: list[entity_types.RelationType] = field(
         description="List relation types: the curated ways entities relate (Synapses onto, Littermate of)"
     )
@@ -1582,6 +1596,30 @@ class Mutation:
         resolver=entity_mutations.update_entity,
         description="Rename or redescribe an entity, or set its frame",
     )
+    bind_specimen_frame = mutation(
+        resolver=entity_mutations.bind_specimen_frame,
+        description="Bind a frame to a specimen at an event; structures and reagents have none",
+    )
+    unbind_specimen_frame = mutation(
+        resolver=entity_mutations.unbind_specimen_frame,
+        description="Unbind a frame from its specimen",
+    )
+    set_reference = mutation(
+        resolver=entity_mutations.set_reference,
+        description="Give an entity its code, once (a study code, never a patient number)",
+    )
+    set_identity = mutation(
+        scope=IDENTITIES,
+        roles=[CUSTODIAN],
+        resolver=entity_mutations.set_identity,
+        description="Store who an IDENTIFIABLE entity is: a custodian, where identities are stored; logged",
+    )
+    erase_identity = mutation(
+        scope=IDENTITIES,
+        roles=[CUSTODIAN],
+        resolver=entity_mutations.erase_identity,
+        description="Forget who an entity is; it and its data stay, pseudonymous",
+    )
     set_part_of = mutation(
         resolver=entity_mutations.set_part_of,
         description="Say what a thing that is part of nothing is in; it and its parts go below it. Said once: a thing already in something is never moved, and a thing cannot be in its own part",
@@ -1889,6 +1927,14 @@ class Mutation:
     update_setup = mutation(
         resolver=mutations.update_setup,
         description="Rename or describe a setup",
+    )
+    bind_setup_frame = mutation(
+        resolver=mutations.bind_setup_frame,
+        description="Make a space a setup's own frame (its stage, its bore)",
+    )
+    unbind_setup_frame = mutation(
+        resolver=mutations.unbind_setup_frame,
+        description="Make a space no longer a setup's frame",
     )
     set_instrument_setup = mutation(
         resolver=mutations.set_instrument_setup,

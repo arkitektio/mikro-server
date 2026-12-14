@@ -443,6 +443,16 @@ class Transformation(Described, MadeWith, Assigned):
             "the server assumed says UNKNOWN"
         ),
     )
+    frame_relation = TextChoicesField(
+        choices_enum=enums.FrameRelationChoices,
+        null=True,
+        blank=True,
+        help_text=(
+            "Who this edge keeps, from the owners of its two ends: set on save, and again when an end's "
+            "owner changes (a frame bound, an atlas made, `part_of` said). Null for a key"
+        ),
+    )
+
     value_relation = TextChoicesField(
         choices_enum=enums.ValueRelationChoices,
         null=True,

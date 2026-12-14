@@ -271,9 +271,6 @@ def new_entity(
                 info, start, say="Name the one the new thing is in: `newEntity.partOf`"
             )
             part_of = str(sample.pk) if sample is not None else None
-    if name is None:
-        the_kind = logic.lock_kind(the_kind)
-        name = logic.next_name(the_kind)
     return logic.create_entity(info, kind=the_kind, name=name, part_of=part_of)
 
 

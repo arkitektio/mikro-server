@@ -99,6 +99,17 @@ class FileLinkDirectionChoices(TextChoices):
     RENDITION = "RENDITION", "Rendition (the file was written from the container)"
 
 
+class FrameRelationChoices(TextChoices):
+    """Who an edge keeps, from the owners of its two ends (`core.logic.frame_relation`)."""
+
+    WITHIN = "WITHIN", "Within one owner"
+    MOUNTING = "MOUNTING", "A specimen and a setup"
+    NORMALIZING = "NORMALIZING", "A specimen into an atlas"
+    CROSSWALK = "CROSSWALK", "Atlas to atlas, setup to setup"
+    ACROSS = "ACROSS", "Two specimens"
+    UNKNOWN = "UNKNOWN", "A frame no one owns: who is in it is not known"
+
+
 class TransformKindChoices(TextChoices):
     """The RFC-5 transformation kinds. One table, discriminated by this column.
 
@@ -1182,6 +1193,34 @@ _describe(
     AFFINE="Parallelism and area *ratios* transfer; angles and distances do not. A square may arrive a parallelogram, so an angle or a length read on one side means nothing on the other. Stated for every AFFINE edge, including one whose matrix happens to be rigid: telling those apart needs an SVD, which is numerics inside a metadata answer -- the same line the graph draws when it declines to catch a singular affine.",
     DIFFEOMORPHIC="Topology at best, and only locally: the Jacobian varies with position, so no distance, angle, area or ratio survives anywhere. A ceiling, not a guarantee -- a FIELD is many-to-one on purpose (an object is a set of pixels), and such a map is not a diffeomorphism at all.",
     NONE="Nothing corresponds. On an edge, an UNMAPPABLE: a declared non-correspondence. On a layer, no path to the world at all -- `placement` says which of the two reasons applies.",
+)
+
+
+@strawberry.enum(
+    description=(
+        "Who is in the frames an edge joins, by their owners: a specimen at a time, a setup, an atlas. Stored on the edge, set from its two ends' owners when either changes. "
+        "Orthogonal to `invariance`: a rigid edge can join two patients, an affine one stay within one"
+    )
+)
+class FrameRelation(str, Enum):
+    """Who an edge or path keeps: derived from frame owners (`core.logic.frame_relation`)."""
+
+    WITHIN = "WITHIN"
+    MOUNTING = "MOUNTING"
+    NORMALIZING = "NORMALIZING"
+    CROSSWALK = "CROSSWALK"
+    ACROSS = "ACROSS"
+    UNKNOWN = "UNKNOWN"
+
+
+_describe(
+    FrameRelation,
+    WITHIN="The same owner on both sides: one specimen (its sessions, its parts, data derived from it), one setup, one atlas. A derivation always is",
+    MOUNTING="A specimen and a setup's frame: where it sat on the instrument",
+    NORMALIZING="Anything into an atlas: comparable across specimens, no longer its own measurement",
+    CROSSWALK="Two frames that hold no one in particular: atlas to atlas, setup to setup",
+    ACROSS="Two specimens directly, neither part of the other: no atlas between them",
+    UNKNOWN="A registration with a frame no one owns yet (data converted without its specimen): binding the frame settles it",
 )
 
 

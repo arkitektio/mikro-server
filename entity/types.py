@@ -26,6 +26,8 @@ from entity import (
     enums,
     features,
     filters,
+    frames,
+    identities,
     labelling,
     logic,
     lookups,
@@ -38,6 +40,7 @@ from entity import (
     stock,
     storage,
 )
+from entity.identity_types import Identity, identity_of
 from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
 
@@ -382,6 +385,10 @@ class KindBehaviour:
     offer: Offer | None = strawberry.field(
         default=None, description="ORDERABLE: the vendor's offer"
     )
+    pseudonym_template: str | None = strawberry.field(
+        default=None,
+        description="IDENTIFIABLE: how the server names its entities (`sub-{n:03}`, `{codename}`)",
+    )
 
 
 @strawberry.type(description="What a kind or a protocol is drawn as: a LOGO blok")
@@ -491,6 +498,7 @@ class EntityKind(OrgScoped):
                 per_entity=r.each,
                 storage_conditions=_conditions(r.storage_temperature, r.storage_note),
                 offer=_offer(r),
+                pseudonym_template=r.pseudonym_template,
             )
             for r in rows.order_by("type", "target__key", "emission", "vendor")
         ]
@@ -661,6 +669,14 @@ class Entity(OrgScoped):
         return None if coded else entity.reference
 
     @kante.django_field(
+        description="Who it is: an IDENTIFIABLE entity's, where the server stores identities, for a custodian (logged); null otherwise"
+    )
+    def identity(self, info: Info) -> Identity | None:
+        entity = cast(models.Entity, self)
+        found = identities.reveal(info, entity)
+        return identity_of(found) if found is not None else None
+
+    @kante.django_field(
         description="Whether you see it by code: you are blind to a project it is in"
     )
     def blinded(self, info: Info) -> bool:
@@ -745,7 +761,10 @@ class Entity(OrgScoped):
         description="The things directly part of this one"
     )
     frame: core_types.CoordinateSystem | None = kante.django_field(
-        description="The thing's own frame, if it has one"
+        description="A specimen's main frame: what its other frames align to"
+    )
+    frames: list["SpecimenFrame"] = kante.django_field(
+        description="A specimen's frames, one per time it was measured; a structure's or reagent's: none"
     )
     creator: User | None
     creator_client: Client | None
@@ -2693,3 +2712,25 @@ class Placement(OrgScoped):
     def slot(self, info: Info) -> Slot | None:
         row = cast(models.Placement, self)
         return _slot(row.storage, storage.placement_slot(row))
+
+
+@kante.django_type(
+    models.SpecimenFrame,
+    description="A specimen at one time, in 3D: a frame its data of that event is placed in",
+)
+class SpecimenFrame(OrgScoped):
+    id: auto
+    entity: Entity
+    frame: core_types.CoordinateSystem
+    event: Event | None = kante.django_field(description="When: the session it was measured at")
+    created_at: datetime.datetime
+
+    @kante.django_field(description="It is its specimen's main frame")
+    def main(self, root: models.SpecimenFrame, info: Info) -> bool:
+        return root.entity.frame_id == root.frame_id
+
+    @kante.django_field(
+        description="An edge path joins it to the main frame through the specimen's own frames"
+    )
+    def aligned(self, root: models.SpecimenFrame, info: Info) -> bool:
+        return root.frame_id in frames.aligned(root.entity)

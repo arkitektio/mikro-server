@@ -6,3 +6,6 @@ class AtlasConfig(AppConfig):
 
     default_auto_field = "django.db.models.BigAutoField"
     name = "atlas"
+
+    def ready(self) -> None:
+        from atlas import signals  # noqa: F401 -- connects the receivers

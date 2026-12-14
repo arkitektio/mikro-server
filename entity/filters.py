@@ -21,10 +21,11 @@ from core.filters import (
 from core.logic import descriptor_filter
 from core.logic.descriptor_filter import DescriptorConstraintInput
 from core.scoping import for_org, get_for_org
-from entity import ancestry, enums, logic, models, storage
+from entity import ancestry, enums, identities, logic, models, storage
 from entity import carries as carrying
 from entity import measuring as measurements
 from entity import tags as kind_tags
+from entity.identity_types import IdentitySearchInput
 from entity.inputs import KindIdentifierInput
 
 
@@ -231,6 +232,15 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
             Q(**{f"{prefix}name__icontains": value})
             & ~Q(**{f"{prefix}pk__in": list(codes)})
         ) | Q(**{f"{prefix}pk__in": hits})
+
+    @kante.filter_field(
+        description="Only people by who they are (a custodian, where identities are stored; logged)"
+    )
+    def identity(self, info: Info, value: IdentitySearchInput, prefix: str) -> Q:
+        identifier = (
+            (value.identifier.issuer, str(value.identifier.value)) if value.identifier else None
+        )
+        return identities.matching(info, value.name, identifier, prefix)
 
     @kante.filter_field(
         description="Only entities a role admitting this can take: what recording an event offers for it"

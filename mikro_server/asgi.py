@@ -24,6 +24,15 @@ from django.core.asgi import get_asgi_application  # noqa: E402
 # is populated before importing code that may import ORM models.
 django_asgi_app = get_asgi_application()
 
+from concurrent.futures import ThreadPoolExecutor  # noqa: E402
+
+from entity import identities  # noqa: E402
+
+# Serving only (``migrate`` never imports this): a pseudonymised server holding identities
+# refuses to start. In a thread, as the ORM is sync and a server may import this in its loop.
+with ThreadPoolExecutor(1) as _pool:
+    _pool.submit(identities.assert_consistent).result()
+
 from embeddings import engine  # noqa: E402
 
 # The embedding model is loaded here, as the server starts, rather than under the first row or

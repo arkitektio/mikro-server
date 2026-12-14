@@ -20,7 +20,7 @@ from arkitekt_service.server.settings import (
     ServiceSettings,
 )
 from authentikate.base_models import AuthentikateSettings
-from pydantic import BaseModel, ByteSize, Field
+from pydantic import BaseModel, ByteSize, Field, SecretStr, model_validator
 
 
 class RedisSettings(shared.RedisSettings):
@@ -85,6 +85,30 @@ class EmbeddingsSettings(BaseModel):
     )
 
 
+class IdentitySettings(BaseModel):
+    """Whether this server stores who IDENTIFIABLE entities are. Off, it is pseudonymised: names,
+    addresses and patient identifiers cannot be stored at all."""
+
+    enabled: bool = Field(
+        default=False,
+        description="Store identities (names, birth dates, addresses, patient identifiers). Off: pseudonyms only. Turning it off while identities are stored stops the server until `manage.py purge_identities`.",
+    )
+    keys: list[SecretStr] = Field(
+        default_factory=list,
+        description="Fernet keys (`Fernet.generate_key()`): the first encrypts, all decrypt (rotation). Required when enabled; kept outside the database and its dumps.",
+    )
+    index_key: SecretStr | None = Field(
+        default=None,
+        description="Key of the hashes identities are searched by (whole words, identifiers). Required when enabled; never rotated without reindexing.",
+    )
+
+    @model_validator(mode="after")
+    def _keyed(self) -> "IdentitySettings":
+        if self.enabled and (not self.keys or self.index_key is None):
+            raise ValueError("identities.enabled needs identities.keys and identities.index_key")
+        return self
+
+
 class RekuestHookSettings(BaseModel):
     """How this process reaches the hub's rekuest: as a service (``rekuest_service``) and as a hook agent (``rekuest_hook``)."""
 
@@ -117,6 +141,10 @@ class Settings(ServiceSettings):
     owners_can_archive: bool = Field(
         default=True,
         description="Whether a project's owner may archive and unarchive it. Curators and admins always may.",
+    )
+    identities: IdentitySettings = Field(
+        default_factory=IdentitySettings,
+        description="Whether who IDENTIFIABLE entities are may be stored (off: pseudonymised).",
     )
     embeddings: EmbeddingsSettings = Field(
         default_factory=EmbeddingsSettings,

@@ -325,3 +325,42 @@ def unmerge_part(info: Info, input: UnmergePartInput) -> types.Part:
     part.alias = None
     part.save(update_fields=["alias"])
     return cast(types.Part, part)
+
+
+@strawberry.input(description="Make a space a setup's own frame: its stage, its bore")
+class BindSetupFrameInput:
+    setup: strawberry.ID
+    frame: strawberry.ID = strawberry.field(description="The coordinate system")
+
+
+def bind_setup_frame(info: Info, input: BindSetupFrameInput) -> types.Setup:
+    """A frame has one owner: a setup, a specimen or an atlas."""
+    setup = get_for_org(models.Setup, info, id=input.setup)
+    frame = get_for_org(models.CoordinateSystem, info, id=input.frame)
+    with transaction.atomic():
+        held = models.SetupFrame.objects.filter(frame=frame).first()
+        if held is not None and held.setup_id != setup.pk:
+            raise ValueError(f"'{frame.name}' is already the frame of another setup")
+        # By relation name: core never imports the apps that own the others.
+        if models.CoordinateSystem.objects.filter(
+            pk=frame.pk, specimen_frame__isnull=False
+        ).exists():
+            raise ValueError(f"'{frame.name}' is a specimen's frame")
+        if models.CoordinateSystem.objects.filter(pk=frame.pk, atlases__isnull=False).exists():
+            raise ValueError(f"'{frame.name}' is an atlas frame")
+        if held is None:
+            models.SetupFrame.objects.create(setup=setup, frame=frame)
+    return cast(types.Setup, setup)
+
+
+@strawberry.input(description="Make a space no longer a setup's frame")
+class UnbindSetupFrameInput:
+    frame: strawberry.ID
+
+
+def unbind_setup_frame(info: Info, input: UnbindSetupFrameInput) -> types.Setup:
+    held = models.SetupFrame.objects.select_related("setup").get(
+        frame=get_for_org(models.CoordinateSystem, info, id=input.frame)
+    )
+    held.delete()
+    return cast(types.Setup, held.setup)

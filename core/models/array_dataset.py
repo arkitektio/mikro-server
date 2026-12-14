@@ -802,6 +802,16 @@ class Setup(models.Model):
     )
 
 
+class SetupFrame(models.Model):
+    """A setup's own frame: its stage, its scanner bore. Holds whatever was mounted."""
+
+    setup = models.ForeignKey(Setup, on_delete=models.CASCADE, related_name="frames")
+    frame = models.OneToOneField(
+        "core.CoordinateSystem", on_delete=models.CASCADE, related_name="setup_frame"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
 class Instrument(models.Model):
     """An instrument, stored once by content.
 

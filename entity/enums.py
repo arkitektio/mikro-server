@@ -63,6 +63,10 @@ class BehaviourTypeChoices(models.TextChoices):
         "QUANTIFIED",
         "Counted: each one (a lot, an aliquot) starts with its own amount, in the kind's unit; uses draw from it",
     )
+    IDENTIFIABLE = (
+        "IDENTIFIABLE",
+        "Each one is a person: the server names it by a pseudonym; who it is, only a custodian may store and see",
+    )
 
 
 #: What a behaviour different for each entity marks: the type of the column holding each one's own value.
@@ -168,7 +172,7 @@ class KindCategory(str, Enum):
 
 
 @strawberry.enum(
-    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP), EXPIRES (a day), RELATES, STORABLE (how kept), ORDERABLE (a vendor's offer), QUANTIFIED (each one's starting amount, drawn from by uses)"
+    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP), EXPIRES (a day), RELATES, STORABLE (how kept), ORDERABLE (a vendor's offer), QUANTIFIED (each one's starting amount, drawn from by uses), IDENTIFIABLE (a person: named by pseudonym)"
 )
 class BehaviourType(str, Enum):
     FLUORESCES = "FLUORESCES"
@@ -180,6 +184,7 @@ class BehaviourType(str, Enum):
     STORABLE = "STORABLE"
     ORDERABLE = "ORDERABLE"
     QUANTIFIED = "QUANTIFIED"
+    IDENTIFIABLE = "IDENTIFIABLE"
 
 
 @strawberry.enum(
@@ -365,3 +370,10 @@ HISTORY_TYPES = {
     "~": ChangeKind.CHANGED,
     "-": ChangeKind.DELETED,
 }
+
+
+class IdentityActionChoices(models.TextChoices):
+    READ = "READ", "Saw who it is"
+    WRITE = "WRITE", "Stored who it is"
+    ERASE = "ERASE", "Erased who it is"
+    SEARCH = "SEARCH", "Searched by who it is"

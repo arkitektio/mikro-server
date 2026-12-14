@@ -107,6 +107,11 @@ class EntityKind(Trashable, Described, Made):
         blank=True,
         help_text="`sha256:` of what its symbol draws",
     )
+    pseudonym_count = models.PositiveIntegerField(
+        default=0,
+        db_default=0,
+        help_text="IDENTIFIABLE: the pseudonyms issued, only ever counted up (a number is never given twice)",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     provenance = ProvenanceField()
@@ -143,6 +148,7 @@ _BARE = dict(
     absorbance__isnull=True,
     stain_vector__isnull=True,
     vendor__isnull=True,
+    pseudonym_template__isnull=True,
 )
 #: Only STAINS says how it absorbs.
 _NO_STAIN = Q(absorbance__isnull=True, stain_vector__isnull=True)
@@ -243,6 +249,12 @@ class KindBehaviour(Trashable):
     )
     order_url = models.URLField(
         max_length=2000, null=True, blank=True, help_text="ORDERABLE: its shop page"
+    )
+    pseudonym_template = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="IDENTIFIABLE: how its entities are named: `sub-{n:03}`, `{codename}`, `{reference}`",
     )
 
     @property
@@ -351,6 +363,11 @@ class KindBehaviour(Trashable):
             ),
             models.CheckConstraint(
                 condition=~Q(target=models.F("kind")), name="behaviour_not_to_itself"
+            ),
+            models.CheckConstraint(
+                condition=Q(type="IDENTIFIABLE", pseudonym_template__isnull=False)
+                | (~Q(type="IDENTIFIABLE") & Q(pseudonym_template__isnull=True)),
+                name="only_identifiable_names_by_template",
             ),
             models.UniqueConstraint(
                 fields=[
@@ -705,7 +722,7 @@ class Entity(Trashable, Described, Made):
         null=True,
         blank=True,
         related_name="framed_entities",
-        help_text="The thing's own frame: a cell's body axis, an animal's atlas space",
+        help_text="A specimen's main frame (one of its `frames`): what its other frames align to",
     )
     reference = models.TextField(
         null=True,
@@ -1598,3 +1615,85 @@ class ParticipantSource(Trashable):
                 name="a_participant_is_not_made_from_itself",
             ),
         ]
+
+
+class EntityIdentity(models.Model):
+    """Who an IDENTIFIABLE entity is: stored only where `identities.enabled`, encrypted, audited.
+
+    Ciphertext only (`entity.identities`); no history, no trash, no embedding: erased is gone.
+    """
+
+    entity = models.OneToOneField(
+        Entity, on_delete=models.CASCADE, related_name="identity"
+    )
+    name = models.TextField(null=True, blank=True)
+    birth_date = models.TextField(null=True, blank=True)
+    address = models.TextField(null=True, blank=True)
+    identifiers = models.TextField(null=True, blank=True)
+    name_index = ArrayField(
+        models.CharField(max_length=64),
+        default=list,
+        blank=True,
+        help_text="Keyed hashes of its name's words: found by a whole word, never read back",
+    )
+    identifier_index = ArrayField(
+        models.CharField(max_length=64),
+        default=list,
+        blank=True,
+        help_text="Keyed hashes of its identifiers (issuer and value)",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(
+        get_user_model(), on_delete=models.SET_NULL, null=True, blank=True
+    )
+
+    class Meta:
+        indexes = [
+            GinIndex(fields=["name_index"], name="entity_identity_name_gin"),
+            GinIndex(fields=["identifier_index"], name="entity_identity_ident_gin"),
+        ]
+
+
+class SpecimenFrame(models.Model):
+    """A specimen's frame at one time: the thing (`entity`) at its `event`, in 3D.
+
+    A frame belongs to one owner at most: a specimen (here), a setup (`core.SetupFrame`) or
+    an atlas. A structure or reagent has none: it is found in a specimen's frame.
+    """
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    entity = models.ForeignKey(Entity, on_delete=models.CASCADE, related_name="frames")
+    frame = models.OneToOneField(
+        "core.CoordinateSystem", on_delete=models.CASCADE, related_name="specimen_frame"
+    )
+    event = models.ForeignKey(
+        "entity.Event",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="frames",
+        help_text="When: the session it was measured at",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class IdentityAccess(models.Model):
+    """One look at or change of who someone is: which fields, never their values."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    entity = models.ForeignKey(
+        Entity,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="identity_accesses",
+    )
+    user = models.ForeignKey(
+        get_user_model(), on_delete=models.SET_NULL, null=True, blank=True
+    )
+    action = TextChoicesField(choices_enum=enums.IdentityActionChoices)  # pyright: ignore[reportCallIssue]
+    fields = ArrayField(models.CharField(max_length=64), default=list, blank=True)
+    at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-at"]

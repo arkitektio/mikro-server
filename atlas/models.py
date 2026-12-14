@@ -44,10 +44,12 @@ class Atlas(Described, Made):
     structure_table = models.ForeignKey(
         "core.TableDataset",
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="atlases",
-        help_text="One row per structure; its INDEX axis is the structure space annotation volumes key",
+        help_text="One row per structure; its INDEX axis is the structure space annotation volumes key. None: a template (MNI152), no structures",
     )
-    structure_table_id: int
+    structure_table_id: int | None
     reference = models.TextField(
         null=True,
         blank=True,

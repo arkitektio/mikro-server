@@ -87,7 +87,7 @@ class Atlas(OrgScoped):
     frame: core_types.CoordinateSystem = kante.django_field(
         description="The shared space samples align to"
     )
-    structure_table: core_types.TableDataset = kante.django_field(
+    structure_table: core_types.TableDataset | None = kante.django_field(
         description="One row per structure; its INDEX axis is the structure space"
     )
     volumes: list[AtlasVolume]

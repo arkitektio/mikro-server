@@ -131,6 +131,12 @@ STRAWBERRY_DJANGO = {
 # ``search`` OR "cosine distance below DISTANCE_THRESHOLD" onto the lexical match. Which model,
 # and how wide its vectors are, is not a setting: it is fixed by the release, and the image
 # carries the weights (``embeddings.engine``).
+# Who IDENTIFIABLE entities are (`entity.identities`): off, the server is pseudonymised.
+IDENTITIES = {
+    "ENABLED": conf.identities.enabled,
+    "KEYS": [key.get_secret_value() for key in conf.identities.keys],
+    "INDEX_KEY": conf.identities.index_key.get_secret_value() if conf.identities.index_key else None,
+}
 EMBEDDINGS = {
     "ENABLED": conf.embeddings.enabled,
     "DISTANCE_THRESHOLD": conf.embeddings.distance_threshold,

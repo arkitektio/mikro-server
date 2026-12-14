@@ -58,6 +58,7 @@ from .folder import (
     update_folder,
 )
 from .instrument import (
+    bind_setup_frame,
     create_setup,
     delete_setup,
     ensure_device_instrument,
@@ -65,6 +66,7 @@ from .instrument import (
     merge_parts,
     merge_setups,
     set_instrument_setup,
+    unbind_setup_frame,
     unmerge_part,
     update_instrument,
     update_setup,

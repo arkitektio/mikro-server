@@ -6,14 +6,14 @@ from weakref import WeakSet
 from django.apps import apps
 from django.db import transaction
 from django.db.models import Model, QuerySet
-from django.db.models.signals import post_delete, post_save, pre_delete
+from django.db.models.signals import post_delete, post_save, pre_delete, pre_save
 from django.dispatch import receiver
 from kante.channel import Channel
 
 from core import channels, derived, models
 from core import descriptors as descriptors_logic
 from core.channel_signals import RowSignal
-from core.logic import graph_cache
+from core.logic import frame_relation, graph_cache
 from core.logic import lens_names as lens_names_logic
 
 logger = logging.getLogger(__name__)
@@ -79,6 +79,26 @@ def annotation_deleted_handler(
 # What a dataset's values mean follows the derivation edges leaving its grid, and how many shapes
 # a collection holds follows the shapes drawn into it: neither is a save of the row described, so
 # the row is restored when they change. A bulk write of shapes restores by hand (`create_annotations`).
+
+
+@receiver(pre_save, sender=models.Transformation)
+def edge_relation_handler(
+    sender: type[models.Transformation],
+    instance: models.Transformation,
+    update_fields: "frozenset[str] | None" = None,
+    **kwargs: object,
+) -> None:
+    """Who the edge keeps, from its ends' owners; an update of other fields keeps its ends."""
+    if update_fields is None or "frame_relation" in update_fields:
+        frame_relation.stamp(instance)
+
+
+@receiver(post_save, sender=models.SetupFrame)
+@receiver(post_delete, sender=models.SetupFrame)
+def setup_frame_handler(
+    sender: type[models.SetupFrame], instance: models.SetupFrame, **kwargs: object
+) -> None:
+    frame_relation.refresh([instance.frame_id])
 
 
 @receiver(post_save, sender=models.Transformation)

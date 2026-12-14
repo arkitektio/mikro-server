@@ -16,6 +16,7 @@ from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
 from core import models as core_models
+from core.logic import frame_relation
 from entity import ancestry, channel_facts, models
 
 #: The datasets a written or deleted row of one model reaches.
@@ -137,3 +138,12 @@ for _model, _reach in (
 _connect(core_models.CoordinateAnchor, _anchor)
 # A new kind does nothing yet: what it does arrives as behaviours.
 _connect(models.EntityKind, _kind, keep=models.EntityKind, on_create=False)
+
+
+@receiver(post_save, sender=models.SpecimenFrame)
+@receiver(post_delete, sender=models.SpecimenFrame)
+def specimen_frame_handler(
+    sender: type[models.SpecimenFrame], instance: models.SpecimenFrame, **kwargs: object
+) -> None:
+    """A frame's owner changed: the edges ending in it say again who they keep."""
+    frame_relation.refresh([instance.frame_id])
