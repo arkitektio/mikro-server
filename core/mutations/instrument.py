@@ -1,5 +1,6 @@
 """Store an instrument by its content, and name it."""
 
+import datetime
 from typing import cast
 
 import kante
@@ -10,7 +11,9 @@ from pydantic import BaseModel
 
 from core import enums, models, types
 from core.creation import CreationContext
+from core.input_unions import prose_errors
 from core.logic import instrument as instrument_logic
+from core.logic import setup_hours
 from core.logic.organization import organization_row, user_row
 from core.mutations._generic import make_delete
 from core.scoping import get_for_org
@@ -273,6 +276,114 @@ class DeleteSetupInput:
 delete_setup = make_delete(models.Setup, DeleteSetupInput)
 
 
+class SetupOpeningModel(BaseModel):
+    weekday: int
+    opens: str
+    closes: str
+
+
+class SetSetupHoursInputModel(BaseModel):
+    setup: str
+    timezone: str
+    weekly: list[SetupOpeningModel]
+
+
+@kante.pydantic_input(
+    SetupOpeningModel, description="Hours a setup is open on one weekday"
+)
+class SetupOpeningInput:
+    weekday: int = strawberry.field(description="0 (Monday) to 6 (Sunday)")
+    opens: str = strawberry.field(description="'HH:MM' on the setup's clock")
+    closes: str = strawberry.field(description="'HH:MM'; '00:00' is midnight")
+
+
+@prose_errors
+@kante.pydantic_input(
+    SetSetupHoursInputModel,
+    description="When a setup can be booked: weekly hours on its own clock, replacing the ones it had",
+)
+class SetSetupHoursInput:
+    setup: strawberry.ID
+    timezone: str = strawberry.field(
+        description="The IANA zone the hours are read in, e.g. 'Europe/Berlin'"
+    )
+    weekly: list[SetupOpeningInput] = strawberry.field(
+        description="Its openings; several a day for a break, none for a closed day"
+    )
+
+
+def set_setup_hours(info: Info, input: SetSetupHoursInput) -> types.Setup:
+    """Set a setup's weekly hours."""
+    model = input.to_pydantic()
+    setup = get_for_org(models.Setup, info, id=model.setup)
+    setup_hours.zone(model.timezone)
+    weekly = setup_hours.checked_weekly([o.model_dump() for o in model.weekly])
+    models.SetupHours.objects.update_or_create(
+        setup=setup, defaults={"timezone": model.timezone, "weekly": weekly}
+    )
+    return cast(types.Setup, setup)
+
+
+@strawberry.input(description="Make a setup bookable at any time again")
+class ClearSetupHoursInput:
+    setup: strawberry.ID
+
+
+def clear_setup_hours(info: Info, input: ClearSetupHoursInput) -> types.Setup:
+    """Drop a setup's hours: it is open at any time."""
+    setup = get_for_org(models.Setup, info, id=input.setup)
+    models.SetupHours.objects.filter(setup=setup).delete()
+    return cast(types.Setup, setup)
+
+
+class CreateSetupBlockInputModel(BaseModel):
+    setup: str
+    start: datetime.datetime
+    end: datetime.datetime
+    reason: str | None = None
+
+
+@prose_errors
+@kante.pydantic_input(
+    CreateSetupBlockInputModel,
+    description="Block a setup for a time: maintenance, a service visit, another facility's booking",
+)
+class CreateSetupBlockInput:
+    setup: strawberry.ID
+    start: datetime.datetime
+    end: datetime.datetime
+    reason: str | None = strawberry.field(default=None, description="Why it is blocked")
+
+
+def create_setup_block(info: Info, input: CreateSetupBlockInput) -> types.SetupBlock:
+    """Block a setup for a time."""
+    model = input.to_pydantic()
+    if model.end <= model.start:
+        raise ValueError("A block ends after it starts")
+    ctx = CreationContext.from_info(info)
+    block = models.SetupBlock.objects.create(
+        organization=ctx.organization,
+        setup=get_for_org(models.Setup, info, id=model.setup),
+        start=model.start,
+        end=model.end,
+        reason=(model.reason or "").strip() or None,
+        creator=ctx.user,
+    )
+    return cast(types.SetupBlock, block)
+
+
+class DeleteSetupBlockInputModel(BaseModel):
+    id: str
+
+
+@kante.pydantic_input(DeleteSetupBlockInputModel, description="Unblock a setup")
+class DeleteSetupBlockInput:
+    id: strawberry.ID = strawberry.field(description="The block to take away")
+
+
+delete_setup_block = make_delete(models.SetupBlock, DeleteSetupBlockInput)
+
+
 class MergePartsInputModel(BaseModel):
     into: str
     parts: list[str]
@@ -346,7 +457,9 @@ def bind_setup_frame(info: Info, input: BindSetupFrameInput) -> types.Setup:
             pk=frame.pk, specimen_frame__isnull=False
         ).exists():
             raise ValueError(f"'{frame.name}' is a specimen's frame")
-        if models.CoordinateSystem.objects.filter(pk=frame.pk, atlases__isnull=False).exists():
+        if models.CoordinateSystem.objects.filter(
+            pk=frame.pk, atlases__isnull=False
+        ).exists():
             raise ValueError(f"'{frame.name}' is an atlas frame")
         if held is None:
             models.SetupFrame.objects.create(setup=setup, frame=frame)

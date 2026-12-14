@@ -413,8 +413,12 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
     if input.category is not None:
         measuring.check_recategorized(kind, input.category.value)
         frames.check_recategorized(kind, input.category.value)
-        if input.category != enums.KindCategory.SPECIMEN and identities.template_of(kind):
-            raise ValueError(f"{kind.key} is IDENTIFIABLE: only a specimen kind is; drop that first")
+        if input.category != enums.KindCategory.SPECIMEN and identities.template_of(
+            kind
+        ):
+            raise ValueError(
+                f"{kind.key} is IDENTIFIABLE: only a specimen kind is; drop that first"
+            )
         models.EntityKind.objects.filter(pk=kind.pk).update(
             category=input.category.value
         )
@@ -529,7 +533,8 @@ class SetIdentityInput:
     birth_date: BirthDate | None = strawberry.UNSET  # pyright: ignore[reportInvalidTypeForm]
     address: PersonalAddress | None = strawberry.UNSET  # pyright: ignore[reportInvalidTypeForm]
     identifiers: list[PersonIdentifierInput] | None = strawberry.field(
-        default=strawberry.UNSET, description="All of its identifiers: replaces the stored ones"
+        default=strawberry.UNSET,
+        description="All of its identifiers: replaces the stored ones",
     )
 
 
@@ -584,7 +589,9 @@ class BindSpecimenFrameInput:
     )
 
 
-def bind_specimen_frame(info: Info, input: BindSpecimenFrameInput) -> types.SpecimenFrame:
+def bind_specimen_frame(
+    info: Info, input: BindSpecimenFrameInput
+) -> types.SpecimenFrame:
     from core import models as core_models
 
     entity = get_for_org(models.Entity, info, pk=input.entity)
@@ -593,7 +600,9 @@ def bind_specimen_frame(info: Info, input: BindSpecimenFrameInput) -> types.Spec
     return cast(types.SpecimenFrame, frames.bind(entity, frame, event, input.main))
 
 
-@strawberry.input(description="Unbind a frame from its specimen; a main one passes to its earliest other")
+@strawberry.input(
+    description="Unbind a frame from its specimen; a main one passes to its earliest other"
+)
 class UnbindSpecimenFrameInput:
     frame: strawberry.ID
 
@@ -607,7 +616,9 @@ def unbind_specimen_frame(info: Info, input: UnbindSpecimenFrameInput) -> types.
     return cast(types.Entity, held.entity)
 
 
-@strawberry.input(description="Forget who an entity is; it and its data stay, pseudonymous")
+@strawberry.input(
+    description="Forget who an entity is; it and its data stay, pseudonymous"
+)
 class EraseIdentityInput:
     entity: strawberry.ID
 
@@ -1468,6 +1479,11 @@ class RoleModel(BaseModel):
     made_from: list[str] | None = None
 
 
+class SetupNeedModel(BaseModel):
+    setups: list[str] | None = None
+    categories: list[str] | None = None
+
+
 class CreateProtocolInputModel(BaseModel):
     name: str
     description: str | None = None
@@ -1476,6 +1492,22 @@ class CreateProtocolInputModel(BaseModel):
     parameters: list[ParameterModel] | None = None
     action: str | None = None
     symbol: str | None = None
+    setup_need: SetupNeedModel | None = None
+    duration_minutes: float | None = Field(default=None, gt=0)
+
+
+@kante.pydantic_input(
+    SetupNeedModel,
+    description="The setup a protocol runs on: any one of `setups`, or of a setup of one of `categories`; both empty, any setup",
+)
+class SetupNeedInput:
+    setups: list[strawberry.ID] | None = strawberry.field(
+        default=None, description="Setups it runs on"
+    )
+    categories: list[str] | None = strawberry.field(
+        default=None,
+        description="Setup categories it runs on, as setups name theirs: 'MRI', 'confocal'",
+    )
 
 
 @kante.pydantic_input(
@@ -1532,6 +1564,13 @@ class CreateProtocolInput:
         default=None,
         description='What it is drawn as: a LOGO blok in BSX (`<Blok context="logo">`), as a kind\'s symbol',
     )
+    setup_need: SetupNeedInput | None = strawberry.field(
+        default=None,
+        description="The setup it runs on: a plan of it books one of these. Omitted: it needs none",
+    )
+    duration_minutes: float | None = strawberry.field(
+        default=None, description="How long it takes: what a plan of it books"
+    )
 
 
 def create_protocol(info: Info, input: CreateProtocolInput) -> types.Protocol:
@@ -1548,6 +1587,8 @@ def create_protocol(info: Info, input: CreateProtocolInput) -> types.Protocol:
             p.model_dump(mode="json", exclude_none=True) for p in model.parameters or []
         ],
         action=model.action,
+        setup_need=model.setup_need.model_dump() if model.setup_need else None,
+        duration=_minutes(model.duration_minutes),
     )
     if model.symbol:
         symbols.set_protocol_symbol(protocol, model.symbol)
@@ -2088,6 +2129,9 @@ class UpdateProtocolInputModel(BaseModel):
     action: str | None = None
     change: str | None = None
     symbol: str | None = None
+    setup_need: SetupNeedModel | None = None
+    needs_no_setup: bool = False
+    duration_minutes: float | None = Field(default=None, ge=0)
 
 
 @prose_errors
@@ -2110,6 +2154,33 @@ class UpdateProtocolInput:
         default=None,
         description='What it is drawn as: a LOGO blok in BSX; "" takes it away. A look, so no new version',
     )
+    setup_need: SetupNeedInput | None = strawberry.field(
+        default=None, description="The setup it runs on, replacing the one it named"
+    )
+    needs_no_setup: bool = strawberry.field(
+        default=False, description="It runs on no setup: drop its setup need"
+    )
+    duration_minutes: float | None = strawberry.field(
+        default=None, description="How long it takes; 0 drops it"
+    )
+
+
+def _minutes(value: float | None) -> datetime.timedelta | None:
+    return None if value is None else datetime.timedelta(minutes=value)
+
+
+def _setup_edits(model: UpdateProtocolInputModel) -> dict[str, object]:
+    """The setup need and duration an update changes; what it leaves out is kept."""
+    if model.needs_no_setup and model.setup_need is not None:
+        raise ValueError("Give a `setupNeed` or `needsNoSetup`, not both")
+    edits: dict[str, object] = {}
+    if model.needs_no_setup:
+        edits["setup_need"] = None
+    elif model.setup_need is not None:
+        edits["setup_need"] = model.setup_need.model_dump()
+    if model.duration_minutes is not None:
+        edits["duration"] = _minutes(model.duration_minutes or None)
+    return edits
 
 
 def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
@@ -2132,6 +2203,7 @@ def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
         parameters=dumped(model.parameters),
         action=model.action,
         change=model.change,
+        **_setup_edits(model),
     )
     if model.symbol is not None:
         symbols.set_protocol_symbol(protocol, model.symbol or None)

@@ -812,6 +812,43 @@ class SetupFrame(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
 
+class SetupHours(models.Model):
+    """When a setup can be booked: weekly hours on its own wall clock. A setup without them is always open."""
+
+    setup = models.OneToOneField(Setup, on_delete=models.CASCADE, related_name="hours")
+    timezone = models.CharField(
+        max_length=64,
+        help_text="The IANA zone its hours are read in, e.g. 'Europe/Berlin'",
+    )
+    weekly = models.JSONField(
+        default=list,
+        help_text="[{weekday: 0 (Monday) to 6, opens: 'HH:MM', closes: 'HH:MM'}]; several a day for a break. A day with none is closed",
+    )
+
+
+class SetupBlock(models.Model):
+    """A time a setup cannot be booked: maintenance, a service visit, another facility's booking."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    setup = models.ForeignKey(Setup, on_delete=models.CASCADE, related_name="blocks")
+    start = models.DateTimeField()
+    end = models.DateTimeField()
+    reason = models.TextField(null=True, blank=True, help_text="Why it is blocked")
+    creator = models.ForeignKey(
+        get_user_model(), on_delete=models.SET_NULL, null=True, blank=True
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["start"]
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(end__gt=models.F("start")),
+                name="a_setup_block_ends_after_it_starts",
+            )
+        ]
+
+
 class Instrument(models.Model):
     """An instrument, stored once by content.
 

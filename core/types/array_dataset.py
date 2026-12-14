@@ -8,6 +8,7 @@ from arkitekt_datalayer import models as datalayer_models
 from arkitekt_datalayer.scalars import ByteCount
 from arkitekt_datalayer.types import KulisseStore, MediaStore, ZarrStore
 from django.db.models import Prefetch, QuerySet
+from django.utils import timezone
 from kante.types import Info
 from strawberry import auto
 from strawberry.scalars import JSON
@@ -1021,6 +1022,37 @@ class Part(OrgScoped):
         )
 
 
+@strawberry.type(
+    description="Hours a setup is open on one weekday, on its own wall clock"
+)
+class SetupOpening:
+    weekday: int = strawberry.field(description="0 (Monday) to 6 (Sunday)")
+    opens: str = strawberry.field(description="'HH:MM'")
+    closes: str = strawberry.field(description="'HH:MM'; '00:00' is midnight")
+
+
+@strawberry.type(
+    description="When a setup can be booked: weekly hours in its time zone"
+)
+class SetupHours:
+    timezone: str = strawberry.field(description="The IANA zone its hours are read in")
+    weekly: list[SetupOpening] = strawberry.field(
+        description="Its openings, by weekday; a day with none is closed"
+    )
+
+
+@kante.django_type(
+    models.SetupBlock,
+    description="A time a setup cannot be booked: maintenance, a service visit, another facility's booking",
+)
+class SetupBlock(OrgScoped):
+    id: auto
+    start: datetime.datetime
+    end: datetime.datetime
+    reason: str | None
+    created_at: datetime.datetime
+
+
 @kante.django_type(
     models.Setup,
     filters=filters.SetupFilter,
@@ -1038,6 +1070,24 @@ class Setup(OrgScoped):
     )
     description: str | None = kante.django_field(description="Free text about it")
     created_at: datetime.datetime = kante.django_field(description="When it was made")
+
+    @kante.django_field(description="When it can be booked. Null: always")
+    def hours(self, root: models.Setup, info: Info) -> SetupHours | None:
+        row = models.SetupHours.objects.filter(setup=root).first()
+        if row is None:
+            return None
+        return SetupHours(
+            timezone=row.timezone, weekly=[SetupOpening(**o) for o in row.weekly]
+        )
+
+    @kante.django_field(
+        description="Its blocks ending after `after` (now, left out), soonest first",
+        graphql_type=list[SetupBlock],
+    )
+    def blocks(
+        self, root: models.Setup, info: Info, after: datetime.datetime | None = None
+    ) -> list[models.SetupBlock]:
+        return list(root.blocks.filter(end__gt=after or timezone.now()))  # pyright: ignore[reportAttributeAccessIssue]
 
     @kante.django_field(
         description="Its instruments, oldest revision first: by when their datasets were first acquired, else by when they were stored",

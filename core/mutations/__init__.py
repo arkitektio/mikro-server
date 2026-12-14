@@ -59,13 +59,17 @@ from .folder import (
 )
 from .instrument import (
     bind_setup_frame,
+    clear_setup_hours,
     create_setup,
+    create_setup_block,
     delete_setup,
+    delete_setup_block,
     ensure_device_instrument,
     ensure_instrument,
     merge_parts,
     merge_setups,
     set_instrument_setup,
+    set_setup_hours,
     unbind_setup_frame,
     unmerge_part,
     update_instrument,

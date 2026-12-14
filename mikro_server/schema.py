@@ -438,6 +438,10 @@ class Query:
         description="The lab calendar: plans, soonest first unless ordered otherwise"
     )
     planned_event: entity_types.PlannedEvent = field(description="Get a plan by ID")
+    setup_schedule = field(
+        resolver=entity_types.setup_schedule,
+        description="A setup's calendar from `start` to `end` (at most 92 days): when it is open, what takes it (plans, recorded events, blocks), and the free windows of at least `minimumMinutes`",
+    )
     schedule_templates: list[entity_types.ScheduleTemplate] = field(
         description="Reusable experiment timelines"
     )
@@ -1977,6 +1981,23 @@ class Mutation:
     merge_setups = mutation(
         resolver=mutations.merge_setups,
         description="Merge setups: every revision moves into one, the emptied setups are deleted",
+    )
+    set_setup_hours = mutation(
+        resolver=mutations.set_setup_hours,
+        description="Set when a setup can be booked: weekly hours on its own clock, in an IANA zone",
+    )
+    clear_setup_hours = mutation(
+        resolver=mutations.clear_setup_hours,
+        description="Drop a setup's hours: it can be booked at any time",
+    )
+    create_setup_block = mutation(
+        resolver=mutations.create_setup_block,
+        description="Block a setup for a time: maintenance, a service visit, another facility's booking. Plans booked then are warned, not refused",
+    )
+    delete_setup_block = mutation(
+        scope=DELETE_OWN,
+        resolver=mutations.delete_setup_block,
+        description="Take a setup's block away",
     )
     delete_setup = mutation(
         scope=DELETE_OWN,

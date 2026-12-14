@@ -12,12 +12,10 @@ from kante.types import Info
 from core import models as core_models
 from core.creation import CreationContext
 from core.scoping import get_for_org
-from entity import enums, logic, models
+from entity import availability, enums, logic, models
 
 PLANNED = enums.PlanStatusChoices.PLANNED.value
 DONE = enums.PlanStatusChoices.DONE.value
-#: How long a plan without an end books its setup, for `conflicts`.
-BOOKED = datetime.timedelta(hours=1)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -124,6 +122,8 @@ def _checked(info: Info, spec: PlanSpec) -> dict:
         raise ValueError("An `offset` counts from what a plan follows: name it")
     if spec.start and spec.end and spec.end < spec.start:
         raise ValueError("A plan ends after it starts")
+    setup = get_for_org(core_models.Setup, info, pk=spec.setup) if spec.setup else None
+    check_setup(recipe, setup)
     users = get_user_model().objects
     return dict(
         category=spec.category,
@@ -132,9 +132,7 @@ def _checked(info: Info, spec: PlanSpec) -> dict:
         start=spec.start,
         end=spec.end,
         parameters=parameters,
-        setup=get_for_org(core_models.Setup, info, pk=spec.setup)
-        if spec.setup
-        else None,
+        setup=setup,
         assignee=users.get(pk=spec.assignee) if spec.assignee else None,
         project=get_for_org(models.Project, info, pk=spec.project)
         if spec.project
@@ -211,6 +209,12 @@ def create_plans(
             else:
                 plan.start = fields["start"] + step
                 plan.end = fields["end"] + step if fields["end"] else None
+            if (
+                plan.end is None
+                and plan.protocol is not None
+                and plan.protocol.duration
+            ):
+                plan.end = plan.start + plan.protocol.duration
             plan.save()
             _participate(info, plan, spec.participants)
             plans.append(plan)
@@ -257,6 +261,7 @@ def update_plan(
             plan.setup = (
                 get_for_org(core_models.Setup, info, pk=setup) if setup else None
             )
+            check_setup(plan.protocol, plan.setup)
         if assignee is not logic.KEEP:
             plan.assignee = (
                 get_user_model().objects.get(pk=assignee) if assignee else None
@@ -374,17 +379,46 @@ def overdue_q(now: datetime.datetime, prefix: str = "") -> Q:
 
 
 def conflicts(plan: models.PlannedEvent) -> QuerySet:
-    """Other open plans booked on its setup at an overlapping time (one without an end books an hour)."""
-    if plan.setup_id is None:  # pyright: ignore[reportAttributeAccessIssue]
-        return models.PlannedEvent.objects.none()
-    end = plan.end or plan.start + BOOKED
-    others = models.PlannedEvent.objects.filter(
-        setup_id=plan.setup_id,  # pyright: ignore[reportAttributeAccessIssue]
-        status=PLANNED,
-        start__lt=end,
-    ).exclude(pk=plan.pk)
-    return others.filter(
-        Q(end__gt=plan.start) | Q(end__isnull=True, start__gt=plan.start - BOOKED)
+    """Other open plans booked on its setup at an overlapping time (one without an end books its protocol's duration, else an hour)."""
+    ids = [b.plan.pk for b in availability.plan_busy(plan) if b.plan is not None]
+    return models.PlannedEvent.objects.filter(pk__in=ids)
+
+
+def blocked_by(plan: models.PlannedEvent) -> list[core_models.SetupBlock]:
+    """Its setup's blocks while it is booked."""
+    return [b.block for b in availability.plan_busy(plan) if b.block is not None]
+
+
+def needs_setup(plan: models.PlannedEvent) -> bool:
+    """Open, its protocol runs on a setup, and none is booked yet."""
+    return (
+        plan.status == PLANNED
+        and plan.setup is None
+        and plan.protocol is not None
+        and plan.protocol.setup_need is not None
+    )
+
+
+def check_setup(
+    protocol: models.Protocol | None, setup: core_models.Setup | None
+) -> None:
+    """Refuse a setup its protocol does not run on."""
+    if protocol is None or setup is None or logic.suits(protocol.setup_need, setup):
+        return
+    need = protocol.setup_need or {}
+    named = list(
+        core_models.Setup.objects.filter(pk__in=need.get("setups") or []).values_list(
+            "name", flat=True
+        )
+    )
+    accepts = " or ".join(
+        [
+            *(f"'{n}'" for n in named),
+            *(f"a {c} setup" for c in need.get("categories") or []),
+        ]
+    )
+    raise ValueError(
+        f"Protocol '{protocol.name}' runs on {accepts}; '{setup.name}' is {f'a {setup.category} setup' if setup.category else 'of no category'}"
     )
 
 

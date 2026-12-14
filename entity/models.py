@@ -1319,6 +1319,14 @@ class Protocol(Described, Made):
     parameters = models.JSONField(
         default=list, help_text="[{key, type, unit, choices}]"
     )
+    setup_need = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="The setup it runs on: {setups: [ids], categories: ['MRI']}, any one of them; both empty, any setup. Null: it needs none",
+    )
+    duration = models.DurationField(
+        null=True, blank=True, help_text="How long it takes: what a plan of it books"
+    )
     action = models.CharField(
         max_length=2000,
         null=True,

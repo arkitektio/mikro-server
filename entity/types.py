@@ -1,5 +1,6 @@
 import dataclasses
 import datetime
+from enum import Enum
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import kante
@@ -14,6 +15,7 @@ from kursiv import document as kursiv_document
 from strawberry import auto
 from strawberry.scalars import JSON
 
+from core import models as core_models
 from core import types as core_types
 from core.logic.descriptor_filter import DescriptorOperator
 from core.scoping import for_org, get_for_org
@@ -22,6 +24,7 @@ from core.types.auth import Archive, Client, Task, User
 from core.types.lineage import MeasuredNode
 from core.utils import per_request
 from entity import (
+    availability,
     blinding,
     design,
     enums,
@@ -1170,6 +1173,34 @@ def _roles(specs: list[dict]) -> list[ProtocolRole]:
     ]
 
 
+def _minutes(duration: datetime.timedelta | None) -> float | None:
+    return None if duration is None else duration.total_seconds() / 60
+
+
+def _setup_need(need: dict | None) -> "SetupNeed | None":
+    if need is None:
+        return None
+    return SetupNeed(
+        categories=need.get("categories") or [], setup_ids=need.get("setups") or []
+    )
+
+
+@strawberry.type(
+    description="The setup a protocol runs on: any one of `setups`, or a setup of one of `categories`; both empty, any setup"
+)
+class SetupNeed:
+    categories: list[str] = strawberry.field(description="Setup categories it runs on")
+    setup_ids: strawberry.Private[list[str]]
+
+    @strawberry.field(description="The setups it names")
+    async def setups(self, info: Info) -> list[core_types.Setup]:
+        def named() -> list[core_types.Setup]:
+            rows = for_org(core_models.Setup, info).filter(pk__in=self.setup_ids)
+            return cast("list[core_types.Setup]", list(rows))
+
+        return await sync_to_async(named)()
+
+
 @strawberry.type(
     description="A protocol as it read after one save: what an event that pinned it followed"
 )
@@ -1189,6 +1220,8 @@ class ProtocolVersion:
     action: str | None
     roles: list[ProtocolRole]
     parameters: list[Parameter]
+    setup_need: SetupNeed | None = strawberry.field(description="The setup it ran on")
+    duration_minutes: float | None = strawberry.field(description="How long it took")
     protocol_id: strawberry.Private[int]
 
     @strawberry.field(
@@ -1223,6 +1256,8 @@ class ProtocolVersion:
             action=r.action,  # type: ignore[attr-defined]
             roles=_roles(r.roles),  # type: ignore[attr-defined]
             parameters=_parameters(r.parameters),  # type: ignore[attr-defined]
+            setup_need=_setup_need(r.setup_need),  # type: ignore[attr-defined]
+            duration_minutes=_minutes(r.duration),  # type: ignore[attr-defined]
         )
 
 
@@ -1281,6 +1316,23 @@ class Protocol(OrgScoped):
     @kante.django_field(description="The parameters each event carries")
     def parameters(self, info: Info) -> list[Parameter]:
         return _parameters(self.parameters)
+
+    @kante.django_field(
+        description="The setup it runs on: a plan of it books one of these. Null: it needs none"
+    )
+    def setup_need(self, info: Info) -> SetupNeed | None:
+        return _setup_need(cast(models.Protocol, self).setup_need)
+
+    @kante.django_field(description="How long it takes: what a plan of it books")
+    def duration_minutes(self, info: Info) -> float | None:
+        return _minutes(cast(models.Protocol, self).duration)
+
+    @kante.django_field(
+        description="The setups it can be planned on: those its setup need admits. Empty when it needs none"
+    )
+    def suitable_setups(self, info: Info) -> list[core_types.Setup]:
+        rows = logic.suitable_setups(info, cast(models.Protocol, self).setup_need)
+        return cast("list[core_types.Setup]", list(rows))
 
     @kante.django_field(
         description="Every picture any of its versions showed: kept while the protocol is"
@@ -1660,12 +1712,31 @@ class PlannedEvent(OrgScoped):
         return planning.overdue(cast(models.PlannedEvent, self), timezone.now())
 
     @kante.django_field(
-        description="Other open plans booked on its setup at an overlapping time (one without an end books an hour): a warning, not a refusal"
+        description="Other open plans booked on its setup at an overlapping time (one without an end books its protocol's duration, else an hour): a warning, not a refusal"
     )
     def conflicts(self, info: Info) -> list["PlannedEvent"]:
         rows = planning.conflicts(cast(models.PlannedEvent, self))
         hidden = blinding.view_of(info).protocols
         return cast("list[PlannedEvent]", list(rows.exclude(protocol_id__in=hidden)))
+
+    @kante.django_field(
+        description="Its setup's blocks while it is booked (maintenance, another facility's booking): a warning, not a refusal",
+        graphql_type=list[core_types.SetupBlock],
+    )
+    def blocked_by(self, info: Info) -> list[core_models.SetupBlock]:
+        return planning.blocked_by(cast(models.PlannedEvent, self))
+
+    @kante.django_field(
+        description="Booked on its setup at a time the setup is not open: a warning, not a refusal"
+    )
+    def outside_hours(self, info: Info) -> bool:
+        return availability.outside_hours(cast(models.PlannedEvent, self))
+
+    @kante.django_field(
+        description="Still to do, its protocol runs on a setup, and none is booked yet"
+    )
+    def needs_setup(self, info: Info) -> bool:
+        return planning.needs_setup(cast(models.PlannedEvent, self))
 
     @kante.django_field(description="The open plans that follow it")
     def followers(self, info: Info) -> list["PlannedEvent"]:
@@ -1673,6 +1744,93 @@ class PlannedEvent(OrgScoped):
             after_plan=cast(models.PlannedEvent, self)
         )
         return cast("list[PlannedEvent]", list(rows))
+
+
+@strawberry.type(description="A stretch of time")
+class TimeWindow:
+    start: datetime.datetime
+    end: datetime.datetime
+
+
+@strawberry.enum(
+    description="What keeps a setup busy: a PLAN booked on it, an EVENT recorded on it, or a BLOCK"
+)
+class BusyKind(Enum):
+    PLAN = "PLAN"
+    EVENT = "EVENT"
+    BLOCK = "BLOCK"
+
+
+@strawberry.type(description="A time a setup is taken, and by what")
+class BusyTime:
+    start: datetime.datetime
+    end: datetime.datetime = strawberry.field(
+        description="Its end; one without, its protocol's duration (else an hour) later"
+    )
+    kind: BusyKind
+    plan: PlannedEvent | None = strawberry.field(description="(PLAN) the plan")
+    event: Event | None = strawberry.field(description="(EVENT) the event")
+    block: core_types.SetupBlock | None = strawberry.field(
+        description="(BLOCK) the block"
+    )
+    hidden: bool = strawberry.field(
+        description="A plan or event of a protocol hidden from you: taken, not said by what"
+    )
+
+
+@strawberry.type(
+    description="A setup's calendar between two times: when it is open, what takes it, what is left"
+)
+class SetupSchedule:
+    setup: core_types.Setup
+    open: list[TimeWindow] = strawberry.field(
+        description="When it is open: its weekly hours on its own clock; all of it without hours"
+    )
+    busy: list[BusyTime] = strawberry.field(description="What takes it, soonest first")
+    free: list[TimeWindow] = strawberry.field(
+        description="Open and not taken: where a plan fits, each window at least the asked minimum"
+    )
+
+
+def setup_schedule(
+    info: Info,
+    setup: strawberry.ID,
+    start: datetime.datetime,
+    end: datetime.datetime,
+    minimum_minutes: float | None = None,
+) -> SetupSchedule:
+    availability.bounded(start, end)
+    row = get_for_org(core_models.Setup, info, pk=setup)
+    hidden = blinding.view_of(info).protocols
+    windows = availability.open_windows(row, start, end)
+    taken = availability.busy(row, start, end)
+    minimum = datetime.timedelta(minutes=minimum_minutes) if minimum_minutes else None
+
+    def shown(b: availability.Busy) -> BusyTime:
+        made = b.plan or b.event
+        secret = made is not None and made.protocol_id in hidden  # pyright: ignore[reportAttributeAccessIssue]
+        kind = (
+            BusyKind.PLAN if b.plan else BusyKind.EVENT if b.event else BusyKind.BLOCK
+        )
+        return BusyTime(
+            start=b.start,
+            end=b.end,
+            kind=kind,
+            plan=None if secret else cast("PlannedEvent | None", b.plan),
+            event=None if secret else cast("Event | None", b.event),
+            block=cast("core_types.SetupBlock | None", b.block),
+            hidden=secret,
+        )
+
+    return SetupSchedule(
+        setup=cast(core_types.Setup, row),
+        open=[TimeWindow(start=lo, end=hi) for lo, hi in windows],
+        busy=[shown(b) for b in taken],
+        free=[
+            TimeWindow(start=lo, end=hi)
+            for lo, hi in availability.free(windows, taken, minimum)
+        ],
+    )
 
 
 @strawberry.type(description="Who or what a schedule step involves")
@@ -2809,7 +2967,9 @@ class SpecimenFrame(OrgScoped):
     id: auto
     entity: Entity
     frame: core_types.CoordinateSystem
-    event: Event | None = kante.django_field(description="When: the session it was measured at")
+    event: Event | None = kante.django_field(
+        description="When: the session it was measured at"
+    )
     created_at: datetime.datetime
 
     @kante.django_field(description="It is its specimen's main frame")

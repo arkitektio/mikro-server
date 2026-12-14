@@ -566,9 +566,13 @@ def _check_identifiable(
     had = {key for key in have if key[0] == IDENTIFIABLE}
     wants = {key for key in wanted if key[0] == IDENTIFIABLE}
     if wants and kind.category != enums.KindCategoryChoices.SPECIMEN.value:
-        raise ValueError(f"Only a specimen kind is IDENTIFIABLE; {kind.key} is a {kind.category.lower()}")
+        raise ValueError(
+            f"Only a specimen kind is IDENTIFIABLE; {kind.key} is a {kind.category.lower()}"
+        )
     if len(wants) > 1 or (add and len(had | wants) > 1):
-        raise ValueError(f"{kind.key} is named by one template; change it with `updateEntityKind`")
+        raise ValueError(
+            f"{kind.key} is named by one template; change it with `updateEntityKind`"
+        )
     dropping = had and not wants and not add
     if (wants and not had) or dropping:
         if models.Entity.all_objects.filter(kind=kind).exists():
@@ -848,7 +852,9 @@ def set_reference(info: Info, entity: models.Entity, reference: str) -> models.E
     if entity.reference is not None:
         if (entity.reference, entity.reference_app) == (reference, app):
             return entity
-        raise ValueError(f"'{entity.name}' already has its reference; a code is set once")
+        raise ValueError(
+            f"'{entity.name}' already has its reference; a code is set once"
+        )
     held = models.Entity.objects.filter(
         organization_id=entity.organization_id, reference=reference, reference_app=app
     ).first()
@@ -1387,6 +1393,61 @@ def _comparable(value: object) -> object:
     return value
 
 
+class _Keep:
+    def __repr__(self) -> str:
+        return "KEEP"
+
+
+#: An edit's field left out: it keeps what it was.
+KEEP: Any = _Keep()
+
+
+def checked_setup_need(info: Info, need: dict | None) -> dict | None:
+    """A protocol's setup need with its setups found in the organization; null, none."""
+    if need is None:
+        return None
+    setups = [
+        get_for_org(core_models.Setup, info, pk=setup)
+        for setup in need.get("setups") or []
+    ]
+    categories = sorted({c.strip() for c in need.get("categories") or [] if c.strip()})
+    return {"setups": [str(s.pk) for s in setups], "categories": categories}
+
+
+def suits(need: dict | None, setup: core_models.Setup) -> bool:
+    """Whether a protocol needing ``need`` can run on ``setup``: one it names, or of a category it names."""
+    if need is None:
+        return True
+    setups, categories = need.get("setups") or [], need.get("categories") or []
+    if not (setups or categories):
+        return True
+    wanted = {c.casefold() for c in categories}
+    return str(setup.pk) in setups or (setup.category or "").casefold() in wanted
+
+
+def checked_duration(duration: datetime.timedelta | None) -> datetime.timedelta | None:
+    """A protocol's duration: positive, or none."""
+    if duration is not None and duration <= datetime.timedelta():
+        raise ValueError(
+            "A protocol takes some time: give a positive duration, or none"
+        )
+    return duration
+
+
+def suitable_setups(info: Info, need: dict | None) -> QuerySet:
+    """The organization's setups a protocol needing ``need`` runs on; none when it needs none."""
+    if need is None:
+        return core_models.Setup.objects.none()
+    setups = for_org(core_models.Setup, info)
+    named, categories = need.get("setups") or [], need.get("categories") or []
+    if not (named or categories):
+        return setups
+    category = Q()
+    for c in categories:
+        category |= Q(category__iexact=c)
+    return setups.filter(Q(pk__in=named) | category)
+
+
 def update_protocol(
     info: Info,
     id: str,
@@ -1398,6 +1459,8 @@ def update_protocol(
     parameters: list[dict] | None = None,
     action: str | None = None,
     change: str | None = None,
+    setup_need: dict | None = KEEP,
+    duration: datetime.timedelta | None = KEEP,
 ) -> models.Protocol:
     """Edit a protocol in place: the save is a new version; recorded events keep the one they pinned."""
     protocol = get_for_org(models.Protocol, info, pk=id)
@@ -1408,6 +1471,8 @@ def update_protocol(
         "roles",
         "parameters",
         "action",
+        "setup_need",
+        "duration",
     )
     before = [_comparable(getattr(protocol, field)) for field in tracked]
     if name is not None:
@@ -1420,6 +1485,10 @@ def update_protocol(
         protocol.parameters = parameters
     if action is not None:
         protocol.action = action or None
+    if setup_need is not KEEP:
+        protocol.setup_need = checked_setup_need(info, setup_need)
+    if duration is not KEEP:
+        protocol.duration = checked_duration(duration)
     _check_declarations(info, protocol.roles, protocol.parameters)
     media = check_media(info, protocol.document)
     check_role_mentions(protocol.document, protocol.roles)
@@ -1445,9 +1514,12 @@ def create_protocol(
     description: str | None = None,
     document: list | None = None,
     action: str | None = None,
+    setup_need: dict | None = None,
+    duration: datetime.timedelta | None = None,
 ) -> models.Protocol:
     description, document = described(description, document)
     _check_declarations(info, roles, parameters)
+    setup_need = checked_setup_need(info, setup_need)
     media = check_media(info, document)
     check_role_mentions(document, roles)
     ctx = CreationContext.from_info(info)
@@ -1459,20 +1531,13 @@ def create_protocol(
             document=document,
             roles=roles,
             parameters=parameters,
+            setup_need=setup_need,
+            duration=checked_duration(duration),
             action=action,
             creator=ctx.user,
         )
         link_media(protocol, media)
     return protocol
-
-
-class _Keep:
-    def __repr__(self) -> str:
-        return "KEEP"
-
-
-#: An edit's field left out: it keeps what it was.
-KEEP: Any = _Keep()
 
 
 def _kept[T](value: T, current: object, field: str) -> T:
@@ -1897,7 +1962,8 @@ def _participate(
         entity = create_entity(
             info,
             kind=kind,
-            name=spec.name or (None if identities.template_of(kind) else f"{kind.key} of {event}"),
+            name=spec.name
+            or (None if identities.template_of(kind) else f"{kind.key} of {event}"),
             part_of=spec.part_of,
             reference=spec.reference,
         )
