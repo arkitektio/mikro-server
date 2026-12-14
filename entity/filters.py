@@ -153,6 +153,13 @@ class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin, PinnedFilterMixin):
     def having(self, info: Info, value: "EntityFilter", prefix: str) -> Q:
         return Q(**{f"{prefix}pk__in": matching(info, value).values("kind_id")})
 
+    @kante.filter_field(
+        description="true: only kinds with an entity measured, itself or through a part; false: only kinds never measured. A window is `having: {measuredAfter, measuredBefore}`"
+    )
+    def measured(self, info: Info, value: bool, prefix: str) -> Q:
+        found = measurements.kind_measured_q(info, prefix)
+        return found if value else ~found
+
     @kante.filter_field(description="Search key and label (case-insensitive substring)")
     def search(self, info: Info, value: str, prefix: str) -> Q:
         return Q(**{f"{prefix}key__icontains": value}) | Q(
@@ -690,6 +697,13 @@ class ProtocolFilter(IdsFilterMixin, OwnedFilterMixin):
     def playable_by(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}id__in": logic.playable_protocol_ids(info, str(value))})
 
+    @kante.filter_field(
+        description="Only protocols this setup meets the setup need of: named in it, or of a category it names (case-insensitive), or any setup"
+    )
+    def runs_on(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        setup = get_for_org(core_models.Setup, info, pk=value)
+        return Q(**{f"{prefix}id__in": logic.protocols_running_on(info, setup)})
+
 
 @kante.filter_type(models.PlannedEvent)
 class PlannedEventFilter(IdsFilterMixin):
@@ -729,6 +743,15 @@ class PlannedEventFilter(IdsFilterMixin):
     @kante.filter_field(description="Only plans following these protocols")
     def protocols(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:
         return Q(**{f"{prefix}protocol_id__in": value})
+
+    @kante.filter_field(
+        description="true: only plans still to book a setup for (open, its protocol runs on a setup, none booked); false: the others"
+    )
+    def needs_setup(self, info: Info, value: bool, prefix: str) -> Q:
+        from entity import planning
+
+        found = planning.needs_setup_q(prefix)
+        return found if value else ~found
 
     @kante.filter_field(description="Only plans involving one of these entities")
     def entities(self, info: Info, value: list[strawberry.ID], prefix: str) -> Q:

@@ -1,0 +1,83 @@
+"""Kinds by measurement: measured or never, when last, and by how many entities."""
+
+import datetime
+
+import pytest
+from kante.context import HttpContext
+
+from core import models as core_models
+from entity import models
+from mikro_server.schema import schema
+from tests import seed
+
+ENTITY = "mutation E($input: CreateEntityInput!) { createEntity(input: $input) { id } }"
+MENTION = """mutation M($input: CreateInstanceMentionInput!) {
+  createInstanceMention(input: $input) { measurement { id } }
+}"""
+KINDS = """query K($f: EntityKindFilter, $o: [EntityKindOrder!]) {
+  entityKinds(filters: $f, ordering: $o) { key lastMeasured entityCount }
+}"""
+
+
+async def _run(ctx: HttpContext, query: str, **variables: object) -> dict:
+    result = await schema.execute(query, context_value=ctx, variable_values=variables)
+    assert not result.errors, result.errors
+    return result.data
+
+
+async def _entity(ctx: HttpContext, kind: str, name: str) -> str:
+    made = await _run(
+        ctx, ENTITY, input={"kindKey": kind, "kindCategory": "SPECIMEN", "name": name}
+    )
+    return made["createEntity"]["id"]
+
+
+async def _measure(ctx: HttpContext, entity: str, year: int) -> None:
+    stack = await seed.create_array_dataset(ctx, f"scan {entity}", axes=seed.ZYX_AXES)
+    anchor = await core_models.CoordinateAnchor.objects.acreate(
+        dataset=stack, organization=ctx.request.organization, coordinates={}
+    )
+    made = await _run(
+        ctx,
+        MENTION,
+        input={
+            "verb": "MEASURES",
+            "entity": entity,
+            "source": {"anchor": str(anchor.pk)},
+        },
+    )
+    start = datetime.datetime(year, 1, 1, tzinfo=datetime.UTC)
+    await models.Event.objects.filter(
+        pk=made["createInstanceMention"]["measurement"]["id"]
+    ).aupdate(start=start)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_kinds_by_when_they_were_measured(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    await _measure(ctx, await _entity(ctx, "Mouse", "m1"), 2025)
+    await _entity(ctx, "Mouse", "m2")
+    await _measure(ctx, await _entity(ctx, "Human", "sub-001"), 2026)
+    for name in ("r1", "r2", "r3"):
+        await _entity(ctx, "Rat", name)
+
+    latest = [{"lastMeasured": "DESC"}]
+    measured = (await _run(ctx, KINDS, f={"measured": True}, o=latest))["entityKinds"]
+    assert [(k["key"].lower(), k["lastMeasured"][:4]) for k in measured] == [
+        ("human", "2026"),
+        ("mouse", "2025"),
+    ]
+    never = (await _run(ctx, KINDS, f={"measured": False}))["entityKinds"]
+    assert [(k["key"].lower(), k["lastMeasured"]) for k in never] == [("rat", None)]
+
+    everyone = (await _run(ctx, KINDS, o=latest))["entityKinds"]
+    assert everyone[-1]["key"].lower() == "rat", "never measured sorts last"
+    most = (await _run(ctx, KINDS, o=[{"entityCount": "DESC"}]))["entityKinds"]
+    assert [(k["key"].lower(), k["entityCount"]) for k in most] == [
+        ("rat", 3),
+        ("mouse", 2),
+        ("human", 1),
+    ]

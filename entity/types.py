@@ -443,6 +443,23 @@ class EntityKind(OrgScoped):
             else models.Entity.objects.filter(kind=kind).count()
         )
 
+    @kante.django_field(
+        annotate={
+            "_last_measured": lambda info: measuring.kind_last_measured_expression(info)
+        },
+        description="When one of its entities, or a part of one, was last measured (the measurement's start); null when never",
+    )
+    def last_measured(self, info: Info) -> datetime.datetime | None:
+        kind = cast(models.EntityKind, self)
+        if hasattr(kind, "_last_measured"):
+            return kind._last_measured  # pyright: ignore[reportAttributeAccessIssue]
+        return (
+            models.EntityKind.objects.filter(pk=kind.pk)
+            .annotate(last=measuring.kind_last_measured_expression(info))
+            .values_list("last", flat=True)
+            .first()
+        )
+
     tags: list[str] = kante.django_field(
         description="The words it is filed under (`antibody`, `virus`): a protocol role can admit every kind carrying one"
     )

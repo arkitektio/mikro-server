@@ -36,6 +36,10 @@ query Q($setup: ID!, $start: DateTime!, $end: DateTime!, $minimum: Float) {
   }
 }
 """
+PLANS = """query L($f: PlannedEventFilter) {
+  plannedEvents(filters: $f, ordering: [{start: ASC}]) { id }
+}"""
+PROTOCOLS = "query R($f: ProtocolFilter) { protocols(filters: $f) { name } }"
 MONDAY = "2027-01-04"
 
 
@@ -138,6 +142,19 @@ async def test_a_protocol_books_a_setup_it_runs_on_against_its_hours_and_blocks(
         ("07:00", "09:00"),
         ("13:15", "16:30"),
     ]
+
+    to_book = (await run(ctx, PLANS, {"f": {"needsSetup": True}}))["plannedEvents"]
+    assert to_book == [{"id": unbooked["id"]}]
+    booked = (await run(ctx, PLANS, {"f": {"needsSetup": False}}))["plannedEvents"]
+    assert unbooked["id"] not in {p["id"] for p in booked} and len(booked) == 4
+
+    await run(ctx, PROTOCOL, {"input": {"name": "Any setup", "setupNeed": {}}})
+    await run(ctx, PROTOCOL, {"input": {"name": "No setup"}})
+    on = {}
+    for name, setup in (("prisma", prisma), ("slicer", slicer)):
+        found = (await run(ctx, PROTOCOLS, {"f": {"runsOn": setup}}))["protocols"]
+        on[name] = sorted(p["name"] for p in found)
+    assert on == {"prisma": ["Any setup", "Glioma MRI"], "slicer": ["Any setup"]}
 
     edited = (
         await run(ctx, UPDATE, {"input": {"id": scan["id"], "needsNoSetup": True}})

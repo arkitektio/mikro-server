@@ -399,6 +399,17 @@ def needs_setup(plan: models.PlannedEvent) -> bool:
     )
 
 
+def needs_setup_q(prefix: str = "") -> Q:
+    """Plans `needs_setup` holds for."""
+    return Q(
+        **{
+            f"{prefix}status": PLANNED,
+            f"{prefix}setup__isnull": True,
+            f"{prefix}protocol__setup_need__isnull": False,
+        }
+    )
+
+
 def check_setup(
     protocol: models.Protocol | None, setup: core_models.Setup | None
 ) -> None:

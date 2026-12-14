@@ -205,6 +205,26 @@ def last_measured_expression(info: Info, prefix: str = "") -> Subquery:
     )
 
 
+def kind_measured_q(info: Info, prefix: str = "") -> Q:
+    """Kinds with a measured entity: measured itself or through a part."""
+    measured = models.Entity.objects.filter(measured_q(info))
+    return Q(**{f"{prefix}pk__in": measured.values("kind_id")})
+
+
+def kind_last_measured_expression(info: Info, prefix: str = "") -> Subquery:
+    """When an entity of each kind, or a part of one, was last measured; null when never."""
+    return Subquery(
+        _measures(info)
+        .filter(
+            entity__ancestor_links__ancestor__kind_id=OuterRef(f"{prefix}pk"),
+            entity__ancestor_links__ancestor__trash__isnull=True,
+            event__start__isnull=False,
+        )
+        .order_by("-event__start")
+        .values("event__start")[:1]
+    )
+
+
 def participations(info: Info) -> QuerySet[models.Participant]:
     """Live participations the caller may see: hidden events and withheld roles left out."""
     view = blinding.view_of(info)
@@ -239,11 +259,11 @@ def last_used_expression(info: Info, prefix: str = "") -> Subquery:
     )
 
 
-def entity_count_expression() -> Coalesce:
+def entity_count_expression(prefix: str = "") -> Coalesce:
     """How many live entities each kind has."""
     counted = (
         models.Entity.objects.filter(
-            kind_id=OuterRef("pk")
+            kind_id=OuterRef(f"{prefix}pk")
         )  # `objects` leaves trash out
         .order_by()
         .values("kind_id")

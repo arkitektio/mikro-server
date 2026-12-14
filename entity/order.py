@@ -53,6 +53,30 @@ class EntityKindOrder:
     key: auto
     created_at: auto
 
+    @strawberry_django.order_field(description="By how many entities it has")
+    def entity_count(
+        self, info: Info, queryset: QuerySet, value: Ordering, prefix: str
+    ) -> tuple[QuerySet, list]:
+        queryset = queryset.annotate(
+            _count_order=measuring.entity_count_expression(prefix)
+        )
+        return queryset, [value.resolve("_count_order")]
+
+    @strawberry_django.order_field(
+        description="By when one of its entities, or a part of one, was last measured; never measured last either way"
+    )
+    def last_measured(
+        self, info: Info, queryset: QuerySet, value: Ordering, prefix: str
+    ) -> tuple[QuerySet, list]:
+        queryset = queryset.annotate(
+            _measured_order=measuring.kind_last_measured_expression(info, prefix)
+        )
+        nulls_last = {
+            Ordering.ASC: Ordering.ASC_NULLS_LAST,
+            Ordering.DESC: Ordering.DESC_NULLS_LAST,
+        }
+        return queryset, [nulls_last.get(value, value).resolve("_measured_order")]
+
 
 @strawberry_django.order_type(models.Entity)
 class EntityOrder:

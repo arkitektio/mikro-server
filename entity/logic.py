@@ -1448,6 +1448,14 @@ def suitable_setups(info: Info, need: dict | None) -> QuerySet:
     return setups.filter(Q(pk__in=named) | category)
 
 
+def protocols_running_on(info: Info, setup: core_models.Setup) -> list[int]:
+    """Ids of the organization's protocols that `suits` this setup."""
+    needing = for_org(models.Protocol, info).filter(setup_need__isnull=False)
+    return [
+        pk for pk, need in needing.values_list("pk", "setup_need") if suits(need, setup)
+    ]
+
+
 def update_protocol(
     info: Info,
     id: str,
