@@ -11,8 +11,9 @@ before it was stored.
 
 import pytest
 from kante.context import HttpContext
+from strawberry.types import ExecutionResult
 
-from core import models
+from core import enums, models
 from core.enums import TableDatasetSpec as Spec
 from core.logic.coords import ColumnSpec, specs_for_columns
 from mikro_server.schema import schema
@@ -316,7 +317,11 @@ async def test_a_parent_column_names_rows_by_the_tables_key(
     ]
     assert "HIERARCHICAL" in (await _create(ctx, "ontology", by_id))["spec"]
     # Both declared: the INDEX column is the key, where claims and label keys live.
-    both = [*by_index[:1], {"name": "term", "dtype": "VARCHAR", "role": "ID"}, by_index[1]]
+    both = [
+        *by_index[:1],
+        {"name": "term", "dtype": "VARCHAR", "role": "ID"},
+        by_index[1],
+    ]
     assert "HIERARCHICAL" in (await _create(ctx, "atlas with ids", both))["spec"]
 
     for name, columns, says in [
@@ -337,3 +342,71 @@ async def test_a_parent_column_names_rows_by_the_tables_key(
             variable_values={"input": await seed.table_input(ctx, name, columns)},
         )
         assert result.errors and says in result.errors[0].message, name
+
+
+BOXED_COLUMNS = [
+    {"name": "label", "dtype": "BIGINT", "role": "COORDINATE", "axisType": "INDEX"},
+    *(
+        {
+            "name": f"{axis}_{side.lower()}",
+            "dtype": "BIGINT",
+            "role": "BOUND",
+            "bounds": {"axis": axis, "side": side},
+        }
+        for axis in "tyx"
+        for side in ("MIN", "MAX")
+    ),
+]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_bound_columns_box_each_label_in_its_masks_grid(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    mask = await seed.create_array_dataset(
+        ctx,
+        "tracked cells",
+        axes=[seed.axis("t", enums.AxisType.TIME), *seed.YX_AXES],
+        shapes=[[5, 64, 64]],
+    )
+    keyed = [{"kind": "DATASET", "dataset": str(mask.pk)}]
+
+    async def create(
+        name: str, columns: list[dict], keyed_by: list | None = keyed
+    ) -> ExecutionResult:
+        return await schema.execute(
+            CREATE,
+            context_value=ctx,
+            variable_values={
+                "input": await seed.table_input(ctx, name, columns, keyed_by=keyed_by)
+            },
+        )
+
+    boxes = await create("boxes", BOXED_COLUMNS)
+    assert not boxes.errors, boxes.errors
+    assert "BOXED" in boxes.data["createTableDataset"]["spec"]
+    await create("unrelated", BOXED_COLUMNS[:1], None)
+    found = await schema.execute(
+        "query($mask: ID!) { tableDatasets(filters: {keyedBy: $mask, spec: [BOXED]}) { id } }",
+        context_value=ctx,
+        variable_values={"mask": str(mask.pk)},
+    )
+    assert not found.errors, found.errors
+    assert [t["id"] for t in found.data["tableDatasets"]] == [
+        boxes.data["createTableDataset"]["id"]
+    ]
+
+    lone_max = [c for c in BOXED_COLUMNS if c["name"] != "t_min"]
+    elsewhere = [
+        *BOXED_COLUMNS[:1],
+        *({**c, "bounds": {**c["bounds"], "axis": "z"}} for c in BOXED_COLUMNS[1:3]),
+    ]
+    for name, columns, keyed_by, says in [
+        ("unkeyed", BOXED_COLUMNS, None, "DATASET identification"),
+        ("lone", lone_max, keyed, "needs both"),
+        ("no z", elsewhere, keyed, "does not have"),
+    ]:
+        result = await create(name, columns, keyed_by)
+        assert result.errors and says in result.errors[0].message, (name, result.errors)

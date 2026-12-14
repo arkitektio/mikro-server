@@ -270,6 +270,18 @@ class Column(models.Model):
         related_name="node_referenced_by",
         help_text="The network collection whose NODE ids this INDEX coordinate column's values are, scoped by a sibling INDEX axis keyed by the same collection's object ids (a node id is unique only within its traced object, so the pair is the row's key). One such column makes the table per-node; two over one collection are its edges' (source, target), in axis declaration order. PROTECT for the reason `references` is: deleting the collection would orphan the meaning of every value in the column",
     )
+    bound_axis = models.CharField(
+        max_length=255,
+        null=True,
+        blank=True,
+        help_text="(BOUND) The axis of the keying mask this column bounds",
+    )
+    bound_side = TextChoicesField(
+        choices_enum=enums.BoundSideChoices,
+        null=True,
+        blank=True,
+        help_text="(BOUND) MIN (inclusive) or MAX (exclusive), in level-0 voxels",
+    )
     order = models.PositiveSmallIntegerField(
         help_text="The column's position in the declared schema, which is the file's order -- the two are checked against each other at creation. Deliberately not the axis order: the axes are a sequence the caller states in `axes`, and a coordinate column's position in the file has nothing to do with its position in the space"
     )

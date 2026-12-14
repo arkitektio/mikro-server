@@ -78,6 +78,26 @@ _UNITLESS_COORDINATE_TYPES = {enums.AxisType.INDEX, enums.AxisType.CHANNEL}
 _UNIT_BEARING_ROLES = {enums.ColumnRole.COORDINATE, enums.ColumnRole.ATTRIBUTE}
 
 
+class ColumnBoundsInputModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    axis: str
+    side: enums.BoundSide
+
+
+@kante.pydantic_input(
+    ColumnBoundsInputModel,
+    description="Which side of the row's box a BOUND column holds, along which axis of the mask keying the table",
+)
+class ColumnBoundsInput:
+    axis: str = strawberry.field(
+        description="An axis of the keying mask's grid (y, x, z, t)"
+    )
+    side: enums.BoundSide = strawberry.field(
+        description="MIN (inclusive) or MAX (exclusive), in level-0 voxels"
+    )
+
+
 class ColumnInputModel(BaseModel):
     """One column of the table: what the file calls it, what it holds, and what its values are."""
 
@@ -92,6 +112,7 @@ class ColumnInputModel(BaseModel):
     description: str | None = None
     identified_by: list[IdentificationSpec] = Field(default_factory=list)
     varies_over: list[str] | None = None
+    bounds: ColumnBoundsInputModel | None = None
 
 
 @kante.pydantic_input(
@@ -122,7 +143,7 @@ class ColumnInput:
     )
     role: enums.ColumnRole | None = strawberry.field(
         default=None,
-        description="What a DATA column is for: ATTRIBUTE (the default), ID, TRACK_ID, LABEL, COLOR or PARENT. Refused alongside `axisType` -- an axis column IS a COORDINATE, and saying so twice would be the same field answering the same question in two places",
+        description="What a DATA column is for: ATTRIBUTE (the default), ID, TRACK_ID, LABEL, COLOR, PARENT or BOUND. Refused alongside `axisType` -- an axis column IS a COORDINATE, and saying so twice would be the same field answering the same question in two places",
     )
     axis_type: enums.AxisType | None = strawberry.field(
         default=None,
@@ -166,6 +187,10 @@ class ColumnInput:
             'nothing (`[]`) and is read once per cell, a per-channel `mean` over `["c"]`. Omit it to read the column as varying over every CHANNEL coordinate. Refused on a '
             "coordinate column and on a name that is not a CHANNEL coordinate of this table"
         ),
+    )
+    bounds: ColumnBoundsInput | None = strawberry.field(
+        default=None,
+        description="Required with role BOUND, refused otherwise: the keying mask's axis this column bounds and which side",
     )
 
 
@@ -473,6 +498,59 @@ def _assert_parent_keyed(name: str, columns: "list[models.Column]") -> None:
             )
 
 
+def _assert_bounds(
+    info: Info,
+    name: str,
+    columns: "list[models.Column]",
+    keyed: "list[tuple[str, object]]",
+) -> None:
+    """BOUND columns: integer voxels, MIN and MAX paired per axis, on an axis of every keying mask."""
+    from core.inputs.identification import DatasetIdentifiesInputModel
+
+    bounds = [c for c in columns if c.role == enums.ColumnRole.BOUND.value]
+    for column in columns:
+        if (column.role == enums.ColumnRole.BOUND.value) != (
+            column.bound_axis is not None
+        ):
+            raise ValueError(
+                f"Column '{column.name}' of '{name}': role BOUND and `bounds` go together."
+            )
+    if not bounds:
+        return
+    masks = [
+        get_for_org(models.ArrayDataset, info, pk=identification.source_id)
+        for _, identification in keyed
+        if isinstance(identification, DatasetIdentifiesInputModel)
+    ]
+    if not masks:
+        raise ValueError(
+            f"'{name}' declares BOUND columns, which are voxels of the mask keying it: identify its key column by that mask (a DATASET identification)."
+        )
+    seen: dict[tuple[str, str], str] = {}
+    for column in bounds:
+        if column.unit is not None or not coords_logic.is_integer_dtype(column.dtype):
+            raise ValueError(
+                f"Column '{column.name}' of '{name}' is a BOUND: integer voxels, no unit (got {column.dtype})."
+            )
+        side = (column.bound_axis, str(column.bound_side))
+        if side in seen:
+            raise ValueError(
+                f"'{name}' bounds {column.bound_axis} {column.bound_side} twice: '{seen[side]}' and '{column.name}'."
+            )
+        seen[side] = column.name
+        for mask in masks:
+            if column.bound_axis not in mask.axis_names:
+                raise ValueError(
+                    f"Column '{column.name}' of '{name}' bounds '{column.bound_axis}', which '{mask.name}' does not have ({', '.join(mask.axis_names)})."
+                )
+    for axis, side in seen:
+        other = "MAX" if side == "MIN" else "MIN"
+        if (axis, other) not in seen:
+            raise ValueError(
+                f"'{name}' bounds {axis} {side} but not {other}: a box needs both."
+            )
+
+
 def resolve_reference_target(
     info: Info, target_id: str, label: str
 ) -> models.TableDataset:
@@ -608,10 +686,13 @@ def create_table_dataset(
             references=reference_targets.get(column.name),
             node_references=node_reference_targets.get(column.name),
             varies_over=column.varies_over,
+            bound_axis=column.bounds.axis if column.bounds else None,
+            bound_side=column.bounds.side.value if column.bounds else None,
         )
         for index, column in enumerate(model.columns)
     ]
     _assert_parent_keyed(model.name, columns)
+    _assert_bounds(info, model.name, columns, keyed)
     spec = coords_logic.specs_for_columns([column.as_spec() for column in columns])
 
     # Atomic, because the table row, its columns and its space are all written before its

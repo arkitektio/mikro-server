@@ -2322,6 +2322,18 @@ class TableDatasetFilter(
             **{f"{prefix}coordinate_system__in": _systems_derived_from_dataset(value)}
         )
 
+    @kante.filter_field(
+        description="Filter to the tables this dataset keys: a label mask whose pixel values are their row ids (a DATASET identification at creation). Not `dataset`, which follows derivation edges"
+    )
+    def keyed_by(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        grids = models.ArrayDataset.objects.filter(pk=value).values(
+            "coordinate_system_id"
+        )
+        keyed = models.Transformation.objects.filter(
+            graph_logic.dereference_q(), graph_logic.field_part_q(), input_id__in=grids
+        ).values("output_id")
+        return Q(**{f"{prefix}coordinate_system_id__in": keyed})
+
     # Materialized onto `stored_spec` at creation, as an array dataset's is, so JSONB
     # containment gives the all-of semantics directly: a stored list holds exactly one
     # placement member, so two of them together match nothing.

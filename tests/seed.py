@@ -643,7 +643,7 @@ def flat_columns(
             entry["axisType"] = column["axisType"]
         elif column.get("role") is not None:
             entry["role"] = column["role"]
-        for key in ("unit", "longName", "description", "variesOver"):
+        for key in ("unit", "longName", "description", "variesOver", "bounds"):
             if column.get(key) is not None:
                 entry[key] = column[key]
         identifications = list(sources.get(column["name"], []))

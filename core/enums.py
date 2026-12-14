@@ -149,6 +149,25 @@ class ColumnRoleChoices(TextChoices):
     LABEL = "LABEL", "Label (a per-row text label)"
     COLOR = "COLOR", "Color (a per-row color or value to color by)"
     PARENT = "PARENT", "Parent (the row's parent, by the table's row key)"
+    BOUND = (
+        "BOUND",
+        "Bound (one side of the row's box along an axis of the keying mask)",
+    )
+
+
+class BoundSideChoices(TextChoices):
+    """Which side of a box a BOUND column holds: inclusive MIN or exclusive MAX."""
+
+    MIN = "MIN", "Min (inclusive)"
+    MAX = "MAX", "Max (exclusive)"
+
+
+@strawberry.enum(
+    description="Which side of a box a BOUND column holds, in level-0 voxels of the keying mask: MIN inclusive, MAX exclusive (slice bounds)"
+)
+class BoundSide(str, Enum):
+    MIN = "MIN"
+    MAX = "MAX"
 
 
 class AxisTypeChoices(TextChoices):
@@ -607,7 +626,7 @@ class ColumnControl(str, Enum):
 _describe(
     ColumnControl,
     MEASURE="The values are measured and ordered, so they take a colormap over their range and a `min`/`max` bound. Roles COORDINATE and ATTRIBUTE.",
-    CATEGORICAL="The values name things rather than measuring them, so they take an explicit value-to-colour map and a `values` set. A colormap or a bound over them would impose an order they do not have. Roles ID, TRACK_ID, LABEL, COLOR and PARENT.",
+    CATEGORICAL="The values name things rather than measuring them, so they take an explicit value-to-colour map and a `values` set. A colormap or a bound over them would impose an order they do not have. Roles ID, TRACK_ID, LABEL, COLOR, PARENT and BOUND.",
 )
 
 
@@ -770,6 +789,7 @@ class TableDatasetSpec(str, Enum):
     TIMED = "TIMED"
     TRACKED = "TRACKED"
     HIERARCHICAL = "HIERARCHICAL"
+    BOXED = "BOXED"
     GROUPED = "GROUPED"
     KEYED = "KEYED"
     NODE_TABLE = "NODE_TABLE"
@@ -786,6 +806,7 @@ _describe(
     POINTS_ND="Four or more SPACE coordinate columns.",
     TIMED="Declares a TIME coordinate column: each row sits at an instant.",
     TRACKED="Declares a TRACK_ID column: rows group into trajectories. With POINTS_2D or more, what a track layer draws.",
+    BOXED="Declares BOUND columns: each row's box in the grid of the mask keying the table, so a label can be cropped to.",
     HIERARCHICAL="Declares a PARENT column: the rows form a tree over the table's row key.",
     GROUPED="Declares a GROUP_ID column: rows group into connected objects that are not trajectories -- the nodes of one arbor, the points of one cluster.",
     KEYED="A column's values identify rows of another table (`Column.references`): a foreign key out of this table, or the table an INDEX coordinate enumerates.",
@@ -913,6 +934,7 @@ class ColumnRole(str, Enum):
     LABEL = "LABEL"
     COLOR = "COLOR"
     PARENT = "PARENT"
+    BOUND = "BOUND"
 
 
 _describe(
@@ -925,6 +947,7 @@ _describe(
     LABEL="A per-row text label.",
     COLOR="A per-row color, or a value a layer colors the rows by.",
     PARENT="The row's parent, named by the table's row key (its one INDEX coordinate column, else its ID column) and of the same type; null for a root. Makes the table a tree (an atlas's structures, a lineage). The server never reads it: callers walk it.",
+    BOUND="One side of the row's box along one axis of the mask keying the table (`bounds`), in its level-0 voxels: MIN inclusive, MAX exclusive. Paired per axis; together they say where each label lies, so a client crops to it.",
 )
 
 

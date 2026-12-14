@@ -100,6 +100,15 @@ appearance, a chart's `xColumn`/`valueColumn` as position -- one binding, a diff
   a `c` of its own -- the image the means were measured in. Attribute plans skip the former (an
   id alone finds a row per channel: a slice, not a row) and bind the latter like `t`.
   `TableDataset.keyedBy` reads what a key produces and passes off the edge's own parts.
+- **Trees.** A `PARENT` column names each row's parent by the row key (the INDEX coordinate,
+  else the ID column); spec `HIERARCHICAL`. The server never walks it.
+- **Boxes.** `BOUND` columns hold each label's box in the grid of the mask keying the table:
+  `bounds: {axis, side}`, level-0 voxels, MIN inclusive, MAX exclusive, paired per axis, `t`
+  included for a label that lives in some frames. Spec `BOXED`. The server checks the
+  declaration (integer, paired, an axis of every keying mask), never the rows; a client turns
+  a row into lens slices to crop the mask, or the image it segments, to one label.
+  `tableDatasets(filters: {keyedBy: mask, spec: [BOXED]})` finds them; Orkestrator's
+  `/arraydatasets/:mask/labels/:label` opens the mask zoomed in on one.
 
 ### Gates
 A **gate** is a table lens window on a numeric column: `{axis: "area", min: 50}`. A window

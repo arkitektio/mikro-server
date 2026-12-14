@@ -526,6 +526,11 @@ _NUMERIC_DTYPES: frozenset[str] = frozenset(
 )
 
 
+def is_integer_dtype(dtype: str) -> bool:
+    """Whether a column's stored type, a DuckDB type name, is an integer."""
+    return dtype.upper() in _NUMERIC_DTYPES - {"FLOAT", "REAL", "DOUBLE"}
+
+
 def is_numeric_dtype(dtype: str) -> bool:
     """Whether a column's stored type, a DuckDB type name, is a number."""
     dtype = dtype.upper()
@@ -589,6 +594,8 @@ def specs_for_columns(
         specs.append(enums.TableDatasetSpec.GROUPED)
     if enums.ColumnRoleChoices.PARENT.value in roles:
         specs.append(enums.TableDatasetSpec.HIERARCHICAL)
+    if enums.ColumnRoleChoices.BOUND.value in roles:
+        specs.append(enums.TableDatasetSpec.BOXED)
     if any(column.references for column in columns):
         specs.append(enums.TableDatasetSpec.KEYED)
     if 1 in node_columns:

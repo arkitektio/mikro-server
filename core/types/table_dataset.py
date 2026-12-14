@@ -39,6 +39,14 @@ if TYPE_CHECKING:
     from core.types.visualization import Visualization
 
 
+@strawberry.type(
+    description="Which side of the row's box a BOUND column holds, along an axis of the keying mask"
+)
+class ColumnBounds:
+    axis: str
+    side: enums.BoundSide
+
+
 @kante.django_type(
     models.Column,
     description="One declared column of a table dataset: its name, dtype and role. A COORDINATE column is also an axis of the table's space",
@@ -65,6 +73,16 @@ class Column:
             "counts nothing twice that should not be"
         )
     )
+
+    @kante.django_field(
+        only=["bound_axis", "bound_side"],
+        description="For a BOUND column: the keying mask's axis it bounds and which side, in level-0 voxels (MIN inclusive, MAX exclusive)",
+    )
+    def bounds(self) -> ColumnBounds | None:
+        if self.bound_axis is None:
+            return None
+        return ColumnBounds(axis=self.bound_axis, side=enums.BoundSide(self.bound_side))
+
     table: "TableDataset" = kante.django_field(
         description="The table this column is declared on. Trivial when the column was read through its table, load-bearing when it was not -- an options list is flat, and a column with no table on it cannot be named in a `colorBy`"
     )
