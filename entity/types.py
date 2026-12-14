@@ -472,7 +472,7 @@ class EntityKind(OrgScoped):
         return cast(
             list["KindContainsProposal"],
             list(
-                root.contains_proposals.filter(
+                root.contains_proposals.filter(  # pyright: ignore[reportAttributeAccessIssue]
                     status=enums.ProposalStatusChoices.OPEN.value
                 ).select_related("contains", "proposed_by")
             ),
@@ -1059,7 +1059,7 @@ class InstanceMention(OrgScoped):
         if mention.verb == enums.InstanceVerbChoices.MARKS.value:
             under = await _under(info, mention)
             return cast("Event | None", under.measurement)
-        if mention.event_id is None or models.InstanceMention.event.is_cached(mention):
+        if mention.event_id is None or models.InstanceMention.event.is_cached(mention):  # pyright: ignore[reportAttributeAccessIssue]
             return cast("Event | None", mention.event)
         return cast("Event | None", await sync_to_async(lambda: mention.event)())
 

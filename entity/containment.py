@@ -120,7 +120,7 @@ def propose(
         contains=held,
         status=OPEN,
         defaults={
-            "organization_id": kind.organization_id,
+            "organization_id": kind.organization_id,  # pyright: ignore[reportAttributeAccessIssue]
             "proposed_by": user,
             "annotation": annotation,
             "note": note,

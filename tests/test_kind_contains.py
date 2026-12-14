@@ -24,8 +24,9 @@ async def test_one_kind_is_added_and_a_rule_keeps_its_last(
     neuron = await _kind(ctx, "Neuron", category="STRUCTURE")
     dot = await _kind(ctx, "LuminousDot", category="STRUCTURE")
 
-    for _ in range(2):  # again is no change
-        added = await run(ctx, ADD, {"input": {"kind": slice_, "contains": neuron}})
+    await run(ctx, ADD, {"input": {"kind": slice_, "contains": neuron}})
+    # Again is no change.
+    added = await run(ctx, ADD, {"input": {"kind": slice_, "contains": neuron}})
     assert added["addKindContains"]["contains"] == [{"key": "Neuron"}]
     await run(ctx, ADD, {"input": {"kind": slice_, "contains": dot}})
     await run(ctx, REMOVE, {"input": {"kind": slice_, "contains": dot}})
