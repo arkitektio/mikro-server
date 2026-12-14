@@ -1403,14 +1403,22 @@ class LensFilter(
         measures = mention.objects.filter(verb="MEASURES")
         datasets = models.ArrayLens.objects.filter(pk=value).values("dataset_id")
         pairs = set(
-            measures.filter(anchor__dataset_id__in=datasets).values_list("entity_id", "event_id")
+            measures.filter(anchor__dataset_id__in=datasets).values_list(
+                "entity_id", "event_id"
+            )
         )
         if not pairs:
             return Q(pk__in=[])
         same = Q()
         for entity, event in pairs:
             same |= Q(entity_id=entity, event_id=event)
-        return Q(**{f"{prefix}arraylens__dataset_id__in": measures.filter(same).values("anchor__dataset_id")})
+        return Q(
+            **{
+                f"{prefix}arraylens__dataset_id__in": measures.filter(same).values(
+                    "anchor__dataset_id"
+                )
+            }
+        )
 
     @kante.filter_field(description="Filter to the lenses over this table dataset")
     def table_dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:

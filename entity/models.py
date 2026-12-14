@@ -1714,9 +1714,7 @@ class KindContainsProposal(models.Model):
     kind = models.ForeignKey(
         EntityKind, on_delete=models.CASCADE, related_name="contains_proposals"
     )
-    contains = models.ForeignKey(
-        EntityKind, on_delete=models.CASCADE, related_name="+"
-    )
+    contains = models.ForeignKey(EntityKind, on_delete=models.CASCADE, related_name="+")
     status = TextChoicesField(
         choices_enum=enums.ProposalStatusChoices,  # pyright: ignore[reportCallIssue]
         default=enums.ProposalStatusChoices.OPEN,

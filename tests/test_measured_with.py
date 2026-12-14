@@ -20,7 +20,9 @@ async def _run(ctx: HttpContext, query: str, **variables: object) -> dict:
     return result.data
 
 
-async def _measure(ctx: HttpContext, name: str, patient: str, session: str | None) -> tuple[str, str]:
+async def _measure(
+    ctx: HttpContext, name: str, patient: str, session: str | None
+) -> tuple[str, str]:
     """A series measuring `patient`, in `session` (else a new one): its lens and the session."""
     stack = await seed.create_array_dataset(ctx, name, axes=seed.ZYX_AXES)
     anchor = await core_models.CoordinateAnchor.objects.acreate(
@@ -47,7 +49,13 @@ async def test_measured_with_offers_the_same_patients_same_session(
 ) -> None:
     ctx = authenticated_context
     patient, other = [
-        (await _run(ctx, ENTITY, input={"kindKey": "Human", "kindCategory": "SPECIMEN", "name": name}))["createEntity"]["id"]
+        (
+            await _run(
+                ctx,
+                ENTITY,
+                input={"kindKey": "Human", "kindCategory": "SPECIMEN", "name": name},
+            )
+        )["createEntity"]["id"]
         for name in ("sub-001", "sub-002")
     ]
     t1c, session = await _measure(ctx, "t1c", patient, None)
@@ -58,5 +66,7 @@ async def test_measured_with_offers_the_same_patients_same_session(
     offered = (await _run(ctx, LENSES, f={"measuredWith": t1c}))["lenses"]
     assert sorted(lens["id"] for lens in offered) == sorted([t1c, flair])
     unmeasured = await seed.create_array_dataset(ctx, "unmeasured", axes=seed.ZYX_AXES)
-    lone = (await _run(ctx, LENSES, f={"dataset": str(unmeasured.pk)}))["lenses"][0]["id"]
+    lone = (await _run(ctx, LENSES, f={"dataset": str(unmeasured.pk)}))["lenses"][0][
+        "id"
+    ]
     assert (await _run(ctx, LENSES, f={"measuredWith": lone}))["lenses"] == []

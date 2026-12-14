@@ -135,7 +135,9 @@ STRAWBERRY_DJANGO = {
 IDENTITIES = {
     "ENABLED": conf.identities.enabled,
     "KEYS": [key.get_secret_value() for key in conf.identities.keys],
-    "INDEX_KEY": conf.identities.index_key.get_secret_value() if conf.identities.index_key else None,
+    "INDEX_KEY": conf.identities.index_key.get_secret_value()
+    if conf.identities.index_key
+    else None,
 }
 EMBEDDINGS = {
     "ENABLED": conf.embeddings.enabled,

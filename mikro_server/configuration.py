@@ -105,7 +105,9 @@ class IdentitySettings(BaseModel):
     @model_validator(mode="after")
     def _keyed(self) -> "IdentitySettings":
         if self.enabled and (not self.keys or self.index_key is None):
-            raise ValueError("identities.enabled needs identities.keys and identities.index_key")
+            raise ValueError(
+                "identities.enabled needs identities.keys and identities.index_key"
+            )
         return self
 
 

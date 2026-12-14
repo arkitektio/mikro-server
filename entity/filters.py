@@ -244,7 +244,9 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
     )
     def identity(self, info: Info, value: IdentitySearchInput, prefix: str) -> Q:
         identifier = (
-            (value.identifier.issuer, str(value.identifier.value)) if value.identifier else None
+            (value.identifier.issuer, str(value.identifier.value))
+            if value.identifier
+            else None
         )
         return identities.matching(info, value.name, identifier, prefix)
 
@@ -677,7 +679,7 @@ class ProtocolFilter(IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}roles__contains": [{"categories": [value.value]}]})
 
     @kante.filter_field(
-        description="Only protocols whose current version has a role naming this kind (\"Used in\" on a kind's page); the implicit `applied` role names none"
+        description='Only protocols whose current version has a role naming this kind ("Used in" on a kind\'s page); the implicit `applied` role names none'
     )
     def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}roles__contains": [{"kinds": [str(value)]}]})
