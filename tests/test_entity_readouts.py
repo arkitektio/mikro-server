@@ -4,6 +4,7 @@ import pytest
 from kante.context import HttpContext
 
 from core import models as core_models
+from entity import models as entity_models
 from tests import seed
 from tests.test_entity_features import (
     FEATURES,
@@ -812,3 +813,38 @@ async def test_a_row_path_ends_at_the_table_a_derived_mask_keys(
     )["readoutTable"]["rows"][0]
     assert other["candidates"] == [] and other["plan"] is None
     assert other["warnings"] == ["The path finds no table under its data"]
+
+
+LEAKS = (
+    "query L($project: ID!) { blindingLeaks(project: $project) { kind name word why } }"
+)
+
+
+async def test_the_owner_sees_which_names_give_the_condition_away(
+    authenticated_context: HttpContext, bot_context: HttpContext
+) -> None:
+    """A group's name in the name of data about a member is a leak; inside a word it is not."""
+    owner = authenticated_context
+    slice_, _, project = await slice_study(owner)
+    trace, _ = await measured_data(owner, slice_)
+    trace.name = "KO_slice-1 lesion"
+    await trace.asave()
+    await entity_models.Project.objects.filter(pk=project).aupdate(
+        groups=[
+            {
+                "key": "ko",
+                "label": "KO",
+                "rule": {"has": [{"attribute": "g", "equals": "Kosmos"}]},
+            }
+        ]
+    )
+    leaks = (await run(owner, LEAKS, {"project": project}))["blindingLeaks"]
+    assert leaks == [
+        {
+            "kind": "DATASET",
+            "name": "KO_slice-1 lesion",
+            "word": "ko",
+            "why": "the name of group 'KO'",
+        }
+    ], "a word of the condition, matched whole: `kosmos` is in no name"
+    assert "owner" in await refused(bot_context, LEAKS, {"project": project})

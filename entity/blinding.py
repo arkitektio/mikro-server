@@ -222,3 +222,112 @@ def unblind(info: Info, project: models.Project, subs: list[str] | None) -> None
     if subs is not None:
         open_ = open_.filter(sub__in=subs)
     open_.update(unblinded_at=timezone.now(), unblinded_by=info.context.request.user)
+
+
+# --- what names give away -------------------------------------------------------------------
+
+
+@dataclasses.dataclass(frozen=True)
+class Leak:
+    """A name of data about a project's members that holds a word of its condition."""
+
+    kind: str
+    pk: int
+    name: str
+    word: str
+    why: str
+
+
+def _plain(text: object) -> str:
+    """Lower-case words: `KO_mouse-3` → `ko mouse 3`."""
+    return " ".join(
+        "".join(c if c.isalnum() else " " for c in str(text).lower()).split()
+    )
+
+
+def condition_words(project: models.Project, subjects: list[int]) -> dict[str, str]:
+    """Each word a blinded user must not read → why: the groups' names and what decides them,
+    and what the blinded and group-deciding protocols recorded for the members."""
+    words: dict[str, str] = {}
+
+    def add(value: object, why: str) -> None:
+        if isinstance(value, bool) or value is None:
+            return
+        word = _plain(value)
+        # A bare number (`10`) or a letter matches half of all names: no warning is better.
+        if len(word) >= 2 and not word.replace(" ", "").isdigit():
+            words.setdefault(word, why)
+
+    protocols: set[str] = {str(spec["protocol"]) for spec in project.blind_to or []}
+    for group in project.groups or []:
+        label = group.get("label") or group["key"]
+        add(group["key"], f"the name of group '{label}'")
+        add(group.get("label"), f"the name of group '{label}'")
+        rule = group.get("rule") or {}
+        if rule.get("protocol"):
+            protocols.add(str(rule["protocol"]))
+        for condition in [*(rule.get("where") or []), *(rule.get("has") or [])]:
+            add(condition.get("equals"), f"what decides group '{label}'")
+    events = models.Event.objects.filter(
+        protocol_id__in=protocols, participants__entity_id__in=subjects
+    ).distinct()
+    for event in events.select_related("protocol"):
+        for value in (event.parameters or {}).values():
+            add(value, f"a value '{event.protocol.name}' recorded")  # pyright: ignore[reportOptionalMemberAccess]
+    used = models.Participant.objects.filter(event__in=events).exclude(
+        entity_id__in=subjects
+    )
+    for name, protocol in used.values_list("entity__name", "event__protocol__name"):
+        add(name, f"what '{protocol}' used")
+    return words
+
+
+def leaks(project: models.Project) -> list[Leak]:
+    """Data about the members whose name holds a word of the condition: what to rename before a
+    blinded user reads it. Names are matched word by word, so `KO` finds `KO_mouse3`, not `KOala`."""
+    from core.logic import lineage
+    from entity import design, readouts
+
+    top = [pk for slot in design.slots(project) for pk in slot.members] or list(
+        project.entities.values_list("pk", flat=True)
+    )
+    subjects = list(_with_parts({pk: "" for pk in top}))
+    words = condition_words(project, subjects)
+    if not words:
+        return []
+    roots = sorted(
+        {
+            ("dataset", d) if d else ("tabledataset", t)
+            for d, t in models.InstanceMention.objects.filter(
+                verb="MEASURES", entity_id__in=subjects, anchor__isnull=False
+            ).values_list("anchor__dataset_id", "anchor__table_id")
+        }
+    )
+    named: dict[tuple[str, int], str] = {}
+    walked = lineage.descendants(
+        roots,
+        organization=project.organization,
+        down=lineage.MAX_DEPTH,
+        limit=lineage.MAX_LIMIT,
+        fanout=lineage.MAX_FANOUT,
+    )
+    for d in walked:
+        for node in d.nodes:
+            named[(node.kind, node.pk)] = node.name
+    datasets = {pk for kind, pk in [*roots, *named] if kind == "dataset"}
+    keyed = {t for held in readouts.keyed_tables(datasets).values() for t in held}
+    for kind, pks in (
+        ("dataset", {pk for k, pk in roots if k == "dataset"}),
+        ("tabledataset", {pk for k, pk in roots if k == "tabledataset"} | keyed),
+    ):
+        for pk, name in (
+            lineage.model_of(kind).objects.filter(pk__in=pks).values_list("pk", "name")
+        ):
+            named[(kind, pk)] = name
+    out = []
+    for (kind, pk), name in sorted(named.items()):
+        padded = f" {_plain(name)} "
+        for word, why in words.items():
+            if f" {word} " in padded:
+                out.append(Leak(kind=kind, pk=pk, name=name, word=word, why=why))
+    return out

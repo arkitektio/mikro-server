@@ -813,7 +813,7 @@ def cell(measure: dict, values: list[Value]) -> Cell:
 # --- table plans ----------------------------------------------------------------------------
 
 
-def _keyed_tables(datasets: set[int]) -> dict[int, list[int]]:
+def keyed_tables(datasets: set[int]) -> dict[int, list[int]]:
     """Each dataset → the tables its labels key (a dereference FIELD edge from its grid), never lineage."""
     from core.logic import graph as graph_logic
 
@@ -910,7 +910,7 @@ def _path_tables(
                     if table_step
                     else walked[root]
                 )
-    keyed = _keyed_tables(
+    keyed = keyed_tables(
         {
             pk
             for matches in walked.values()
@@ -975,7 +975,7 @@ def path_options(
     datasets = {pk for _, pk in roots if _ == "dataset"} | {
         node.pk for node in nodes if node.kind == "dataset"
     }
-    if any(_keyed_tables(datasets).values()):
+    if any(keyed_tables(datasets).values()):
         kinds.add("tabledataset")
     return PathOptions(apps=sorted(apps), kinds=sorted(kinds))
 

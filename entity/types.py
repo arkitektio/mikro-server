@@ -2489,6 +2489,35 @@ def readout_table(
 
 
 @strawberry.type(
+    description="Data about a project's members whose name holds a word of its condition: rename it before a blinded user reads it"
+)
+class BlindingLeak:
+    kind: LineageNodeKind
+    id: strawberry.ID
+    name: str
+    word: str = strawberry.field(description="The word of the condition it holds")
+    why: str = strawberry.field(
+        description="Where that word comes from: a group's name, what decides it, what a blinded protocol recorded"
+    )
+
+
+def blinding_leaks(info: Info, project: strawberry.ID) -> list[BlindingLeak]:
+    found = get_for_org(models.Project, info, pk=project)
+    if not blinding.is_owner(info, found):
+        raise ValueError("Only the project's owner audits what its names give away")
+    return [
+        BlindingLeak(
+            kind=LineageNodeKind(leak.kind),
+            id=strawberry.ID(str(leak.pk)),
+            name=leak.name,
+            word=leak.word,
+            why=leak.why,
+        )
+        for leak in blinding.leaks(found)
+    ]
+
+
+@strawberry.type(
     description="One user kept blind to a project: since when, until when, by whom"
 )
 class ProjectBlinding:

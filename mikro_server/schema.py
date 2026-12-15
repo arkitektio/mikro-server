@@ -483,7 +483,11 @@ class Query:
     )
     readout_table = field(
         resolver=entity_types.readout_table,
-        description="A project's readout read now: one row per member (a slot's), one value per measure, with warnings where a value is missing or doubtful. Values are worked out on every read; blinded users get rows without them. Paged by entity id",
+        description="A project's readout read now: one row per member (a slot's), one value per measure, with warnings where a value is missing or doubtful; TABLE columns come as each member's plan, whose rows are the table's rows. Values are worked out on every read; a blinded user reads it coded. Paged by member",
+    )
+    blinding_leaks = field(
+        resolver=entity_types.blinding_leaks,
+        description="(Its owner) Data about a project's members whose name holds a word of its condition -- a group's name, what decides it, what a blinded protocol recorded -- matched word by word: what to rename before a blinded user reads it",
     )
     preview_project_design = field(
         resolver=entity_design.preview_project_design,
