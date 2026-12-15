@@ -3,6 +3,7 @@
 import strawberry
 
 from core import enums as core_enums
+from core.types.lineage import LineageStepInput
 from entity import enums
 
 
@@ -50,46 +51,6 @@ class KindIdentifierInput:
 
 
 @strawberry.input(
-    description="The app a table was made with, and optionally its release"
-)
-class ReadoutMadeWithInput:
-    app: str = strawberry.field(description="The app's identifier")
-    version: str | None = None
-
-
-@strawberry.input(description="A kind's feature the keying mask is said to show")
-class ReadoutClassifiesInput:
-    kind: strawberry.ID
-    feature: str = "general"
-
-
-@strawberry.input(
-    description="Which tables under a row's data a TABLE measure reads; every condition given must hold"
-)
-class ReadoutFindInput:
-    made_with: ReadoutMadeWithInput | None = None
-    name: str | None = strawberry.field(
-        default=None, description="Exactly this table name"
-    )
-    classifies: ReadoutClassifiesInput | None = strawberry.field(
-        default=None,
-        description="Keyed by a mask whose labels are said (CLASSIFIES or MARKS) to be this kind's feature",
-    )
-    measurement: int | None = strawberry.field(
-        default=None,
-        description="From the row's n-th measurement, counted from 1 by start",
-    )
-
-
-@strawberry.input(
-    description="Read only the rows whose column equals a value (as text)"
-)
-class ReadoutRowFilterInput:
-    column: str
-    equals: str
-
-
-@strawberry.input(
     description="A measure's plausible range: a value outside it is warned of, not dropped"
 )
 class ReadoutRangeInput:
@@ -108,7 +69,7 @@ class ReadoutMeasureInput:
         default="general", description="The feature of the row's entity it reads: `ais`"
     )
     source: enums.ReadoutSource = strawberry.field(
-        description="SCALAR: scalars of `source_key` about the feature (or derived from a shape that is it); ATTRIBUTE: the entity's attribute `source_key`; MARKS: how many places are it; TABLE: column `source_key` of a table under the row's data, found by `find`"
+        description="SCALAR: scalars of `source_key` about the feature (or derived from a shape that is it); ATTRIBUTE: the entity's attribute `source_key`; MARKS: how many places are it; TABLE: column `source_key` of the table the rows' path ends at"
     )
     source_key: str | None = strawberry.field(
         default=None,
@@ -134,18 +95,6 @@ class ReadoutMeasureInput:
         default=None,
         description="Within INSIDE: the kind whose feature the places are (an AIS is a Neuron's)",
     )
-    find: "ReadoutFindInput | None" = strawberry.field(
-        default=None,
-        description="(TABLE) Which tables under the row's data it reads; every condition must hold",
-    )
-    pick: enums.ReadoutPick | None = strawberry.field(
-        default=None,
-        description="(TABLE) Which table when several match: ONLY (the default) warns and reads none",
-    )
-    rows: list["ReadoutRowFilterInput"] = strawberry.field(
-        default_factory=list,
-        description="(TABLE) Read only the rows whose column equals a value (as text)",
-    )
 
 
 def measures_of(items: list[ReadoutMeasureInput]) -> list[dict]:
@@ -162,41 +111,58 @@ def measures_of(items: list[ReadoutMeasureInput]) -> list[dict]:
             "range": {"min": m.range.min, "max": m.range.max} if m.range else None,
             "within": m.within.value,
             "kind": str(m.kind) if m.kind else None,
-            **(
-                {
-                    "find": _find_of(m.find),
-                    "pick": m.pick.value if m.pick else None,
-                    "rows": [{"column": r.column, "equals": r.equals} for r in m.rows],
-                }
-                if m.source == enums.ReadoutSource.TABLE
-                else {}
-            ),
         }
         for m in items
     ]
 
 
-def _find_of(find: "ReadoutFindInput | None") -> dict:
-    if find is None:
-        return {}
+@strawberry.input(
+    description="A readout's rows as a path: from the data that MEASURES each member's `feature`, down its lineage step by step (the lineage page's steps), to the table TABLE columns read -- a step's match, or the table a matched mask's labels key"
+)
+class ReadoutPathInput:
+    feature: str = strawberry.field(
+        default="general",
+        description="The member's feature whose measured data the path starts at",
+    )
+    protocol: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="Only data recorded by a measurement following this protocol",
+    )
+    steps: list[LineageStepInput] = strawberry.field(default_factory=list)
+    grain: enums.ReadoutGrain = strawberry.field(
+        default=enums.ReadoutGrain.MEMBER,
+        description="MEMBER: one row per member, its table's columns aggregated; INSTANCE: one row per row of that table",
+    )
+    pick: enums.ReadoutPick = strawberry.field(
+        default=enums.ReadoutPick.ONLY,
+        description="Which table when the path ends at several: ONLY warns and reads none",
+    )
+
+
+def path_of(path: ReadoutPathInput | None) -> dict | None:
+    if path is None:
+        return None
     return {
-        "made_with": {"app": find.made_with.app, "version": find.made_with.version}
-        if find.made_with
-        else None,
-        "name": find.name,
-        "classifies": {
-            "kind": str(find.classifies.kind),
-            "feature": find.classifies.feature,
-        }
-        if find.classifies
-        else None,
-        "measurement": find.measurement,
+        "feature": path.feature,
+        "protocol": str(path.protocol) if path.protocol else None,
+        "steps": [
+            {
+                "app": step.app,
+                "action": step.action,
+                "kinds": [k.value for k in step.kinds] if step.kinds else None,
+                "direct": step.direct,
+            }
+            for step in path.steps
+        ],
+        "grain": path.grain.value,
+        "pick": path.pick.value,
     }
 
 
 @strawberry.input(
-    description="Readout rules nobody saved, to read before saving: its rows (a slot's members) and its measures"
+    description="Readout rules nobody saved, to read before saving: its rows (a slot's members, down `path`) and its measures"
 )
 class ReadoutDraftInput:
     slot: str | None = None
     measures: list[ReadoutMeasureInput]
+    path: ReadoutPathInput | None = None

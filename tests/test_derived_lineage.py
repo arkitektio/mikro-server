@@ -261,6 +261,36 @@ async def test_the_path_is_one_walk_whatever_it_finds(
     assert len(few) == len(many) == 1
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_path_matches_are_what_derived_marks_with_a_way_down_to_each(
+    authenticated_context: HttpContext,
+) -> None:
+    """The matcher readouts use finds what `derived` marks as meeting every step, each with a way down to it."""
+    ids = await _graph(authenticated_context)
+    names = {f"dataset:{pk}": name for name, pk in ids.items() if name != "raw"}
+    steps = [
+        lineage_logic.PathStep(action="sha-a"),
+        lineage_logic.PathStep(action="sha-b", direct=True),
+    ]
+
+    def both() -> tuple[set[str], lineage_logic.PathMatches]:
+        org = Organization.objects.get(identifier=ORG)
+        root = ("dataset", int(ids["acquired"]))
+        drawn = lineage_logic.derived(root, steps, organization=org)
+        return (
+            {node.key for node in drawn.nodes if len(steps) in node.steps},
+            lineage_logic.path_matches(root, steps, organization=org),
+        )
+
+    marked, matched = await sync_to_async(both)()
+    assert {f"{k}:{pk}" for k, pk in matched.trails} == marked
+    assert {names[f"{k}:{pk}"] for k, pk in matched.trails} == {"B1", "B2"}
+    b1 = matched.trails[("dataset", int(ids["B1"]))]
+    assert [names[f"{k}:{pk}"] for k, pk in b1] == ["acquired", "A1", "A2", "B1"]
+    assert not matched.truncated
+
+
 ROOTS = """
 query R($acquired: ID!, $derived: ID!) {
   acquired: arrayDataset(id: $acquired) { isLineageRoot }

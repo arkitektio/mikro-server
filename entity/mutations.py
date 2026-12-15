@@ -42,7 +42,13 @@ from entity.identity_types import (
     PersonalName,
     PersonIdentifierInput,
 )
-from entity.inputs import KindIdentifierInput, ReadoutMeasureInput, measures_of
+from entity.inputs import (
+    KindIdentifierInput,
+    ReadoutMeasureInput,
+    ReadoutPathInput,
+    measures_of,
+    path_of,
+)
 from kanne_server import scalars as kanne_scalars
 
 STRUCTURE = enums.KindCategoryChoices.STRUCTURE.value
@@ -1117,6 +1123,10 @@ class SetProjectReadoutInput:
         description="The slot whose members are its rows; the first slot's (or every member) when none",
     )
     measures: list[ReadoutMeasureInput]
+    path: ReadoutPathInput | None = strawberry.field(
+        default=None,
+        description="Its rows as a path down each member's measured data, to the table its TABLE columns read",
+    )
 
 
 def set_project_readout(
@@ -1124,7 +1134,9 @@ def set_project_readout(
 ) -> types.ProjectReadout:
     project = get_for_org(models.Project, info, pk=input.project)
     return types.ProjectReadout.of(
-        readouts.set_readout(info, project, input.slot, measures_of(input.measures))
+        readouts.set_readout(
+            info, project, input.slot, measures_of(input.measures), path_of(input.path)
+        )
     )
 
 

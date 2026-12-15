@@ -697,22 +697,24 @@ PLANNED = """
 query T($project: ID!, $draft: ReadoutDraftInput) {
   readoutTable(project: $project, draft: $draft) {
     readout { version }
-    measures { key source pick }
-    rows { cells {
-      measure value warnings
-      plan { column sql params factor unit found { table { id } mask { id } image { id } } }
+    path { feature grain pick steps { kinds } }
+    options { kinds }
+    rows {
+      warnings
+      cells { measure value warnings }
+      plan { sql grain columns { measure column factor unit } found { table { id } trail { kind id } } }
       candidates { table { id } }
-    } }
+    }
   }
 }
 """
 
 
-async def test_a_table_keyed_by_the_measured_mask_is_planned_from_a_draft(
+async def test_a_row_path_ends_at_the_table_a_derived_mask_keys(
     authenticated_context: HttpContext,
 ) -> None:
-    """Measured image → derived mask → table keyed by the mask (a FIELD edge, not lineage):
-    found down the lineage and across the key, planned, and the draft stored nowhere."""
+    """Measured image → derived mask (a step) → the table the mask keys (a FIELD edge, not lineage):
+    planned per member or per instance, and the draft stored nowhere."""
     from tests.test_derived_datasets import _derive
     from tests.test_keyed_by import _create
 
@@ -740,31 +742,77 @@ async def test_a_table_keyed_by_the_measured_mask_is_planned_from_a_draft(
     assert not made.errors, made.errors
     table = made.data["createTableDataset"]["id"]
 
-    draft = {
-        "measures": [
-            {
-                "key": "length",
+    def draft(grain: str) -> dict:
+        return {
+            "path": {
                 "feature": "lesion",
-                "source": "TABLE",
-                "sourceKey": "length_um",
-                "unit": "nm",
-                "aggregate": "MEAN",
-            }
-        ]
-    }
-    read = (await run(ctx, PLANNED, {"project": project, "draft": draft}))[
+                "steps": [{"kinds": ["DATASET"], "direct": True}],
+                "grain": grain,
+            },
+            "measures": [
+                {
+                    "key": "length",
+                    "feature": "lesion",
+                    "source": "TABLE",
+                    "sourceKey": "length_um",
+                    "unit": "nm",
+                    "aggregate": "MEAN",
+                }
+            ],
+        }
+
+    read = (await run(ctx, PLANNED, {"project": project, "draft": draft("MEMBER")}))[
         "readoutTable"
     ]
     assert read["readout"] is None, "a draft is stored nowhere"
-    assert read["measures"][0]["pick"] == "ONLY"
-    cell = read["rows"][0]["cells"][0]
-    assert cell["value"] is None and cell["warnings"] == []
-    plan = cell["plan"]
+    assert read["path"]["pick"] == "ONLY"
+    assert "TABLE_DATASET" in read["options"]["kinds"], "a keyed table is offered"
+    row = read["rows"][0]
+    assert row["warnings"] == []
+    assert row["cells"][0]["value"] is None, "the client reads the Parquet"
+    plan = row["plan"]
     assert plan["found"]["table"]["id"] == table
-    assert plan["found"]["mask"]["id"] == mask, "down the lineage, then across the key"
-    assert plan["found"]["image"]["id"] == str(image.pk), "the data that measured it"
-    assert plan["factor"] == pytest.approx(1000.0), "µm in the column, nm in the cell"
+    assert [(n["kind"], n["id"]) for n in plan["found"]["trail"]] == [
+        ("DATASET", str(image.pk)),
+        ("DATASET", mask),
+        ("TABLE_DATASET", table),
+    ], "down the lineage, then across the key"
+    assert plan["columns"] == [
+        {
+            "measure": "length",
+            "column": "length_um",
+            "factor": pytest.approx(1000.0),
+            "unit": "nm",
+        }
+    ]
     assert plan["sql"] == (
-        'SELECT avg(TRY_CAST("length_um" AS DOUBLE)) AS value, NULL AS code, '
+        'SELECT avg(TRY_CAST("length_um" AS DOUBLE)) AS v0, NULL AS c0, '
         "COUNT(*) AS n FROM read_parquet(?)"
     )
+
+    each = (await run(ctx, PLANNED, {"project": project, "draft": draft("INSTANCE")}))[
+        "readoutTable"
+    ]["rows"][0]["plan"]
+    assert each["grain"] == "INSTANCE"
+    assert each["sql"].startswith('SELECT CAST("i" AS VARCHAR) AS k, '), (
+        "an instance is keyed by the table's INDEX column"
+    )
+
+    def ending(table_step: dict) -> dict:
+        given = draft("MEMBER")
+        given["path"]["steps"].append({"kinds": ["TABLE_DATASET"], **table_step})
+        return given
+
+    crossed = (await run(ctx, PLANNED, {"project": project, "draft": ending({})}))[
+        "readoutTable"
+    ]["rows"][0]
+    assert [c["table"]["id"] for c in crossed["candidates"]] == [table], (
+        "a table step crosses the mask's key"
+    )
+    other = (
+        await run(
+            ctx, PLANNED, {"project": project, "draft": ending({"app": "someone-else"})}
+        )
+    )["readoutTable"]["rows"][0]
+    assert other["candidates"] == [] and other["plan"] is None
+    assert other["warnings"] == ["The path finds no table under its data"]

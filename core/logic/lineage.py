@@ -1233,31 +1233,17 @@ def _path_sql(shape: tuple[tuple[bool, bool, bool, bool], ...], seed: str) -> st
     )
 
 
-def derived(
+def _walk_path(
     root: tuple[str, int],
-    steps: list[PathStep],
+    path: tuple[PathStep, ...],
     *,
     organization: Organization,
-    depth: int = 8,
-    limit: int = 300,
-    fanout: int = 50,
-) -> Lineage:
-    """What was made from ``root`` along a path: every node on a way down from it that meets ``steps`` in order.
-
-    From a file, the way starts at the series converted out of it: they are the roots of its
-    lineage, and a first step is asked of what was made from them (the file is drawn above).
-    The graph :func:`lineage` draws, of only those nodes -- the root, each node a step matched
-    (``LineageNode.steps``) and every node a way passes through between them -- with every edge
-    among them. No steps is one step that matches anything: everything made from the root.
-    ``depth`` bounds the whole way; ``limit`` the nodes drawn, nearest first, which sets
-    ``truncated``, as does a walk that visited ``MAX_PATH_ROWS`` states. One walk, then what
-    :func:`lineage` costs to draw.
-    """
-    _assert_direct_scoping()
+    depth: int,
+    fanout: int,
+) -> tuple[dict[_PathState, int], dict[_PathState, set[_PathState]], bool]:
+    """The path walk from ``root``: each state's nearest depth, its parent states, and whether it was cut short."""
     depth = max(1, min(depth, MAX_DEPTH))
-    limit, fanout = max(1, min(limit, MAX_LIMIT)), max(1, min(fanout, MAX_FANOUT))
-    path = tuple(steps[:MAX_STEPS]) or (PathStep(),)
-    root = (root[0], int(root[1]))
+    fanout = max(1, min(fanout, MAX_FANOUT))
     # From a file, the path starts at its series: they are the roots, a hop below it.
     from_file = root[0] == FILE
     sql = _path_sql(
@@ -1296,6 +1282,77 @@ def derived(
             parents.setdefault(state, set()).add(
                 (parent_kind, int(parent_pk), parent_step)
             )
+    return nearest, parents, truncated
+
+
+@dataclasses.dataclass
+class PathMatches:
+    """What a path reached from one root, each with one way to it (the root first, the match last)."""
+
+    trails: dict[tuple[str, int], list[tuple[str, int]]]
+    truncated: bool
+
+
+def path_matches(
+    root: tuple[str, int],
+    steps: list[PathStep],
+    *,
+    organization: Organization,
+    depth: int = 8,
+    fanout: int = 50,
+) -> PathMatches:
+    """The nodes :func:`derived` would mark as matching every step, without drawing the graph.
+
+    Each comes with its nearest way down from the root. No steps matches the root itself.
+    """
+    _assert_direct_scoping()
+    root = (root[0], int(root[1]))
+    if not steps:
+        return PathMatches(trails={root: [root]}, truncated=False)
+    path = tuple(steps[:MAX_STEPS])
+    nearest, parents, truncated = _walk_path(
+        root, path, organization=organization, depth=depth, fanout=fanout
+    )
+    trails: dict[tuple[str, int], list[tuple[str, int]]] = {}
+    for state in sorted(
+        (state for state in nearest if state[2] == len(path)), key=nearest.__getitem__
+    ):
+        way = [state]
+        while way[-1] in parents:
+            way.append(min(parents[way[-1]], key=lambda p: nearest.get(p, MAX_DEPTH)))
+        trails.setdefault(
+            (state[0], state[1]), [(kind, pk) for kind, pk, _ in reversed(way)]
+        )
+    return PathMatches(trails=trails, truncated=truncated)
+
+
+def derived(
+    root: tuple[str, int],
+    steps: list[PathStep],
+    *,
+    organization: Organization,
+    depth: int = 8,
+    limit: int = 300,
+    fanout: int = 50,
+) -> Lineage:
+    """What was made from ``root`` along a path: every node on a way down from it that meets ``steps`` in order.
+
+    From a file, the way starts at the series converted out of it: they are the roots of its
+    lineage, and a first step is asked of what was made from them (the file is drawn above).
+    The graph :func:`lineage` draws, of only those nodes -- the root, each node a step matched
+    (``LineageNode.steps``) and every node a way passes through between them -- with every edge
+    among them. No steps is one step that matches anything: everything made from the root.
+    ``depth`` bounds the whole way; ``limit`` the nodes drawn, nearest first, which sets
+    ``truncated``, as does a walk that visited ``MAX_PATH_ROWS`` states. One walk, then what
+    :func:`lineage` costs to draw.
+    """
+    _assert_direct_scoping()
+    limit, fanout = max(1, min(limit, MAX_LIMIT)), max(1, min(fanout, MAX_FANOUT))
+    path = tuple(steps[:MAX_STEPS]) or (PathStep(),)
+    root = (root[0], int(root[1]))
+    nearest, parents, truncated = _walk_path(
+        root, path, organization=organization, depth=depth, fanout=fanout
+    )
 
     # Every state a match was reached through: each was itself reached from the root.
     queue = [state for state in nearest if state[2] == len(path)]

@@ -354,12 +354,20 @@ class ReadoutSource(str, Enum):
 
 
 @strawberry.enum(
-    description="Which table a TABLE measure reads when several match: ONLY warns and reads none, FIRST the oldest, LATEST the newest"
+    description="Which table a readout's row path reads when it ends at several: ONLY warns and reads none, FIRST the oldest, LATEST the newest"
 )
 class ReadoutPick(str, Enum):
     ONLY = "ONLY"
     FIRST = "FIRST"
     LATEST = "LATEST"
+
+
+@strawberry.enum(
+    description="What a readout's row is: a MEMBER (its table's columns aggregated), or an INSTANCE (each row of the table its path ends at)"
+)
+class ReadoutGrain(str, Enum):
+    MEMBER = "MEMBER"
+    INSTANCE = "INSTANCE"
 
 
 class SlotLabellingChoices(models.TextChoices):

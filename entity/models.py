@@ -1026,6 +1026,12 @@ class ProjectReadout(models.Model):
         default=list,
         help_text="Its columns: `{key, label, feature, source: {type, key}, protocol?, unit?, aggregate, range?}`",
     )
+    path = models.JSONField(
+        null=True,
+        blank=True,
+        help_text="The row path: `{feature, protocol?, steps: [{app?, action?, kinds?, direct}], grain, pick}` -- "
+        "from the data measuring each member down its lineage to the table TABLE columns read; null for none",
+    )
     creator = models.ForeignKey(
         get_user_model(),
         on_delete=models.SET_NULL,

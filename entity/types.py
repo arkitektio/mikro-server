@@ -1,5 +1,6 @@
 import dataclasses
 import datetime
+from collections import defaultdict
 from enum import Enum
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
@@ -17,11 +18,12 @@ from strawberry.scalars import JSON
 
 from core import models as core_models
 from core import types as core_types
+from core.logic import lineage as lineage_logic
 from core.logic.descriptor_filter import DescriptorOperator
 from core.scoping import for_org, get_for_org
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Archive, Client, Task, User
-from core.types.lineage import MeasuredNode
+from core.types.lineage import LineageNodeKind, MeasuredNode
 from core.utils import per_request
 from entity import (
     availability,
@@ -45,7 +47,7 @@ from entity import (
     storage,
 )
 from entity.identity_types import Identity, identity_of
-from entity.inputs import ReadoutDraftInput, measures_of
+from entity.inputs import ReadoutDraftInput, measures_of, path_of
 from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
 
@@ -2111,40 +2113,6 @@ class ReadoutRange:
 
 
 @strawberry.type(
-    description="The app a table was made with, and optionally its release"
-)
-class ReadoutMadeWith:
-    app: str = strawberry.field(description="The app's identifier")
-    version: str | None = strawberry.field(description="Only this release of it")
-
-
-@strawberry.type(description="An entity kind's feature a mask is said to show")
-class ReadoutClassifies:
-    kind: strawberry.ID
-    feature: str
-
-
-@strawberry.type(
-    description="Which tables under a row's data a TABLE measure reads: every condition must hold. A table must also hold the column it reads"
-)
-class ReadoutFind:
-    made_with: ReadoutMadeWith | None
-    name: str | None = strawberry.field(description="Only tables of exactly this name")
-    classifies: ReadoutClassifies | None = strawberry.field(
-        description="Only tables keyed by a mask whose labels are said (CLASSIFIES or MARKS) to be this kind's feature"
-    )
-    measurement: int | None = strawberry.field(
-        description="Only data from the row's n-th measurement, counted from 1 by start"
-    )
-
-
-@strawberry.type(description="Read only the rows whose column equals a value (as text)")
-class ReadoutRowFilter:
-    column: str
-    equals: str
-
-
-@strawberry.type(
     description="One measure of a readout (or a kind's default): what it reads, on which feature, and how it makes one value"
 )
 class ReadoutMeasure:
@@ -2168,22 +2136,10 @@ class ReadoutMeasure:
     kind: strawberry.ID | None = strawberry.field(
         description="Within INSIDE: the kind whose feature the places are"
     )
-    find: ReadoutFind | None = strawberry.field(
-        default=None, description="(TABLE) Which tables it reads"
-    )
-    pick: enums.ReadoutPick | None = strawberry.field(
-        default=None, description="(TABLE) Which table when several match"
-    )
-    rows: list[ReadoutRowFilter] = strawberry.field(
-        default_factory=list, description="(TABLE) Which of the table's rows it reads"
-    )
 
     @classmethod
     def of(cls, spec: dict) -> "ReadoutMeasure":
         range_ = spec.get("range")
-        find = spec.get("find")
-        made = (find or {}).get("made_with")
-        classifies = (find or {}).get("classifies")
         return cls(
             key=spec["key"],
             label=spec.get("label"),
@@ -2199,26 +2155,49 @@ class ReadoutMeasure:
             else None,
             within=enums.ReadoutWithin(spec.get("within") or "SELF"),
             kind=strawberry.ID(spec["kind"]) if spec.get("kind") else None,
-            find=ReadoutFind(
-                made_with=ReadoutMadeWith(app=made["app"], version=made["version"])
-                if made
-                else None,
-                name=find.get("name"),
-                classifies=ReadoutClassifies(
-                    kind=strawberry.ID(classifies["kind"]),
-                    feature=classifies["feature"],
+        )
+
+
+@strawberry.type(
+    description="One step of a readout's row path: what a node further down must be (the lineage page's steps)"
+)
+class ReadoutPathStep:
+    app: str | None
+    action: str | None = strawberry.field(description="An action's hash")
+    kinds: list[LineageNodeKind] | None
+    direct: bool = strawberry.field(description="The very next hop only")
+
+
+@strawberry.type(
+    description="A readout's rows as a path: from the data measuring each member's feature, down its lineage, to the table its TABLE columns read"
+)
+class ReadoutPath:
+    feature: str
+    protocol: strawberry.ID | None
+    steps: list[ReadoutPathStep]
+    grain: enums.ReadoutGrain
+    pick: enums.ReadoutPick
+
+    @classmethod
+    def of(cls, spec: dict | None) -> "ReadoutPath | None":
+        if spec is None:
+            return None
+        return cls(
+            feature=spec["feature"],
+            protocol=strawberry.ID(spec["protocol"]) if spec.get("protocol") else None,
+            steps=[
+                ReadoutPathStep(
+                    app=step["app"],
+                    action=step["action"],
+                    kinds=[LineageNodeKind(k) for k in step["kinds"]]
+                    if step["kinds"]
+                    else None,
+                    direct=step["direct"],
                 )
-                if classifies
-                else None,
-                measurement=find.get("measurement"),
-            )
-            if find is not None
-            else None,
-            pick=enums.ReadoutPick(spec["pick"]) if spec.get("pick") else None,
-            rows=[
-                ReadoutRowFilter(column=r["column"], equals=r["equals"])
-                for r in spec.get("rows") or []
+                for step in spec["steps"]
             ],
+            grain=enums.ReadoutGrain(spec["grain"]),
+            pick=enums.ReadoutPick(spec["pick"]),
         )
 
 
@@ -2230,6 +2209,7 @@ class ProjectReadout:
     version: int
     slot: str | None
     measures: list[ReadoutMeasure]
+    path: ReadoutPath | None
     creator: User | None
     created_at: datetime.datetime
 
@@ -2240,6 +2220,7 @@ class ProjectReadout:
             version=row.version,
             slot=row.slot,
             measures=[ReadoutMeasure.of(m) for m in row.measures],
+            path=ReadoutPath.of(row.path),
             creator=cast("User | None", row.creator),
             created_at=row.created_at,
         )
@@ -2261,38 +2242,54 @@ class ReadoutExport:
         return ProjectReadout.of(cast(models.ReadoutExport, self).readout)
 
 
+@strawberry.type(description="One node on the way down a row's path")
+class ReadoutTrailNode:
+    kind: LineageNodeKind
+    id: strawberry.ID
+    name: str
+
+
 @strawberry.type(
-    description="A table under a row's data, and the path to it: the measurement, the measured image, the mask that keys it"
+    description="A table a row's path ends at, and the way to it: the measured data first, the table last"
 )
 class ReadoutCandidate:
     table: core_types.TableDataset
     event: "Event | None" = strawberry.field(
         description="The measurement the data was taken in"
     )
-    image: core_types.ArrayDataset | None = strawberry.field(
-        description="The measured image the walk started from; none when the table itself was measured"
-    )
-    mask: core_types.ArrayDataset | None = strawberry.field(
-        description="The mask whose labels key the table, when it was reached through one"
-    )
+    trail: list[ReadoutTrailNode]
 
 
 @strawberry.type(
-    description="What a client runs to fill a TABLE cell: `sql` over the table's Parquet, with the URL bound first and then `params`; the value is `value * factor`, in `unit`"
+    description="One TABLE column in a row's plan: result columns `v{index}` (DOUBLE) and `c{index}` (its text)"
 )
-class ReadoutPlan:
+class ReadoutPlanColumn:
+    measure: str = strawberry.field(description="The measure's key")
+    column: str = strawberry.field(description="The table's column")
+    factor: float = strawberry.field(description="`v * factor` is the value in `unit`")
+    unit: str | None
+    aggregate: enums.ReadoutAggregate
+
+
+@strawberry.type(
+    description="What a client runs for a row's TABLE columns: `sql` over the table's Parquet, its URL the one parameter. MEMBER grain: one result row (`v{i}`, `c{i}`, `n`); INSTANCE: one per row of the table (`k`, its key, then `v{i}`, `c{i}`)"
+)
+class ReadoutRowPlan:
     found: ReadoutCandidate
     store: strawberry.ID = strawberry.field(
         description="The table's Parquet store, for an access grant"
     )
-    column: str
-    sql: str = strawberry.field(
-        description="Returns one row: value (DOUBLE), code (VARCHAR) and n (rows read)"
-    )
-    params: list[str]
-    factor: float
-    unit: str | None
-    aggregate: enums.ReadoutAggregate
+    sql: str
+    grain: enums.ReadoutGrain
+    columns: list[ReadoutPlanColumn]
+
+
+@strawberry.type(
+    description="What a row path's step can usefully ask: the apps and kinds below the page's measured data"
+)
+class ReadoutPathOptions:
+    apps: list[str]
+    kinds: list[LineageNodeKind]
 
 
 @strawberry.type(
@@ -2310,21 +2307,24 @@ class ReadoutCell:
     scalars: list[strawberry.ID] = strawberry.field(
         description="The scalars it was made of"
     )
-    plan: ReadoutPlan | None = strawberry.field(
-        default=None,
-        description="(TABLE) What the client runs to fill it: the value fields stay empty until it does",
-    )
-    candidates: list[ReadoutCandidate] = strawberry.field(
-        default_factory=list,
-        description="(TABLE) Every table its rule matched, oldest first, the planned one included",
-    )
 
 
-@strawberry.type(description="One member of a readout and its values")
+@strawberry.type(
+    description="One member of a readout and its values; a TABLE cell stays empty until the client runs the row's plan"
+)
 class ReadoutRow:
     entity: "Entity"
     groups: list[str] = strawberry.field(description="The groups it fell in")
     cells: list[ReadoutCell]
+    plan: ReadoutRowPlan | None = strawberry.field(
+        description="(A path) What the client runs for the TABLE columns"
+    )
+    candidates: list[ReadoutCandidate] = strawberry.field(
+        description="(A path) Every table its path ends at, oldest first, the planned one included"
+    )
+    warnings: list[str] = strawberry.field(
+        description="(A path) Why it reads no table, or one to doubt"
+    )
 
 
 @strawberry.type(
@@ -2336,6 +2336,10 @@ class ReadoutTable:
     )
     measures: list[ReadoutMeasure] = strawberry.field(
         description="The measures read, in column order: the version's, or the draft's as checked"
+    )
+    path: ReadoutPath | None = strawberry.field(description="The row path read")
+    options: ReadoutPathOptions | None = strawberry.field(
+        description="(A draft) What its path's steps can ask"
     )
     total: int = strawberry.field(description="How many rows it has in all")
     withheld: bool = strawberry.field(
@@ -2370,45 +2374,70 @@ def readout_table(
         offset,
         limit,
         int(after) if after is not None else None,
-        draft=(draft.slot, measures_of(draft.measures)) if draft is not None else None,
+        draft=(draft.slot, measures_of(draft.measures), path_of(draft.path))
+        if draft is not None
+        else None,
     )
     entities = models.Entity.objects.in_bulk([row.entity for row in found.rows])
-    every = [c for row in found.rows for c in row.cells]
-    founds = [f for c in every for f in c.candidates]
+    founds = [f for row in found.rows for f in row.candidates]
     tables = core_models.TableDataset.objects.in_bulk({f.table for f in founds})
-    arrays = core_models.ArrayDataset.objects.in_bulk(
-        {pk for f in founds for pk in (f.image, f.mask) if pk}
-    )
     events = models.Event.objects.in_bulk({f.event for f in founds if f.event})
+    by_kind: dict[str, set[int]] = defaultdict(set)
+    for f in founds:
+        for kind, pk in f.trail:
+            by_kind[kind].add(pk)
+    names: dict[tuple[str, int], str] = {}
+    for kind, pks in by_kind.items():
+        for pk, name in (
+            lineage_logic.model_of(kind)
+            .objects.filter(pk__in=pks)
+            .values_list("pk", "name")
+        ):
+            names[(kind, pk)] = name or ""
 
     def candidate(f: readouts.Found) -> ReadoutCandidate:
         return ReadoutCandidate(
             table=cast(core_types.TableDataset, tables[f.table]),
             event=cast("Event", events[f.event]) if f.event in events else None,
-            image=cast(core_types.ArrayDataset, arrays[f.image])
-            if f.image in arrays
-            else None,
-            mask=cast(core_types.ArrayDataset, arrays[f.mask])
-            if f.mask in arrays
-            else None,
+            trail=[
+                ReadoutTrailNode(
+                    kind=LineageNodeKind(kind),
+                    id=strawberry.ID(str(pk)),
+                    name=names.get((kind, pk), ""),
+                )
+                for kind, pk in f.trail
+            ],
         )
 
-    def plan(p: readouts.Plan | None) -> ReadoutPlan | None:
+    def plan(p: readouts.RowPlan | None) -> ReadoutRowPlan | None:
         if p is None:
             return None
-        return ReadoutPlan(
+        return ReadoutRowPlan(
             found=candidate(p.found),
             store=strawberry.ID(str(p.store)),
-            column=p.column,
             sql=p.sql,
-            params=p.params,
-            factor=p.factor,
-            unit=p.unit,
-            aggregate=enums.ReadoutAggregate(p.aggregate),
+            grain=enums.ReadoutGrain(p.grain),
+            columns=[
+                ReadoutPlanColumn(
+                    measure=c.measure,
+                    column=c.column,
+                    factor=c.factor,
+                    unit=c.unit,
+                    aggregate=enums.ReadoutAggregate(c.aggregate),
+                )
+                for c in p.columns
+            ],
         )
 
     return ReadoutTable(
         measures=[ReadoutMeasure.of(m) for m in found.measures],
+        path=ReadoutPath.of(found.path),
+        options=ReadoutPathOptions(
+            apps=found.options.apps,
+            kinds=[LineageNodeKind(k) for k in found.options.kinds],
+        )
+        if found.options
+        else None,
         readout=ProjectReadout.of(found.readout) if found.readout else None,
         total=found.total,
         withheld=found.withheld,
@@ -2425,11 +2454,12 @@ def readout_table(
                         count=c.count,
                         warnings=c.warnings,
                         scalars=[strawberry.ID(str(pk)) for pk in c.scalars],
-                        plan=plan(c.plan),
-                        candidates=[candidate(f) for f in c.candidates],
                     )
                     for c in row.cells
                 ],
+                plan=plan(row.plan),
+                candidates=[candidate(f) for f in row.candidates],
+                warnings=row.warnings,
             )
             for row in found.rows
         ],
