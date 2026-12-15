@@ -333,7 +333,7 @@ async def test_versions_are_kept_the_owner_sets_them_and_the_blinded_read_no_val
     blind = await read(bot_context, project)
     assert blind["coded"] is True
     assert blind["rows"][0]["groups"] == [], "no groups to a blind reader"
-    assert [c["measure"] for c in blind["rows"][0]["cells"]] == ["a"], (
+    assert [c["measure"] for c in blind["rows"][0]["cells"]] == ["a", "b"], (
         "the values stay: measuring blind is the point"
     )
     assert "owner writes its rules" in await refused(

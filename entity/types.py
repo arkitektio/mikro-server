@@ -18,6 +18,7 @@ from strawberry.scalars import JSON
 
 from core import models as core_models
 from core import types as core_types
+from core.creation import app_identifier_of
 from core.logic import lineage as lineage_logic
 from core.logic.descriptor_filter import DescriptorOperator
 from core.scoping import for_org, get_for_org
@@ -2412,12 +2413,13 @@ def readout_table(
     def candidate(f: readouts.Found) -> ReadoutCandidate:
         table = tables[f.table]
         release = getattr(table.creator_client, "release", None)
+        app = app_identifier_of(table.creator_client)
         number = numbers.setdefault(f.table, len(numbers) + 1)
         return ReadoutCandidate(
             id=strawberry.ID(str(f.table)),
             name=f"Table {number}" if coded else table.name,
-            app=None if coded or release is None else release.app.identifier,
-            version=None if coded or release is None else release.version,
+            app=None if coded else app,
+            version=None if coded else getattr(release, "version", None),
             created_at=table.created_at,
             table=None if coded else cast(core_types.TableDataset, table),
             event=None
@@ -2705,6 +2707,10 @@ class Project(OrgScoped):
 
     @kante.django_field(description="Its readout written out as tables, newest first")
     def readout_exports(self, info: Info) -> list[ReadoutExport]:
+        project = cast(models.Project, self)
+        # An export holds names and groups: none to a reader blind to the project.
+        if project.pk in blinding.view_of(info).projects:
+            return []
         return cast(
             "list[ReadoutExport]",
             list(

@@ -1060,9 +1060,7 @@ def row_plans(
         for measure in wanted:
             column = measure["source"]["key"]
             if column not in held:
-                per_column[measure["key"]] = [
-                    f"'{info_of[chosen.table]['name']}' has no column `{column}`"
-                ]
+                per_column[measure["key"]] = [f"Its table has no column `{column}`"]
                 continue
             try:
                 factor = _unit_factor(held[column], measure["unit"])
