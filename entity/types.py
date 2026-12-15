@@ -2175,7 +2175,6 @@ class ReadoutPath:
     feature: str
     protocol: strawberry.ID | None
     steps: list[ReadoutPathStep]
-    grain: enums.ReadoutGrain
     pick: enums.ReadoutPick
 
     @classmethod
@@ -2196,7 +2195,6 @@ class ReadoutPath:
                 )
                 for step in spec["steps"]
             ],
-            grain=enums.ReadoutGrain(spec["grain"]),
             pick=enums.ReadoutPick(spec["pick"]),
         )
 
@@ -2261,18 +2259,17 @@ class ReadoutCandidate:
 
 
 @strawberry.type(
-    description="One TABLE column in a row's plan: result columns `v{index}` (DOUBLE) and `c{index}` (its text)"
+    description="One TABLE column in a member's plan: result columns `v{index}` (DOUBLE) and `c{index}` (its text)"
 )
 class ReadoutPlanColumn:
     measure: str = strawberry.field(description="The measure's key")
     column: str = strawberry.field(description="The table's column")
     factor: float = strawberry.field(description="`v * factor` is the value in `unit`")
     unit: str | None
-    aggregate: enums.ReadoutAggregate
 
 
 @strawberry.type(
-    description="What a client runs for a row's TABLE columns: `sql` over the table's Parquet, its URL the one parameter. MEMBER grain: one result row (`v{i}`, `c{i}`, `n`); INSTANCE: one per row of the table (`k`, its key, then `v{i}`, `c{i}`)"
+    description="What a client runs for a member's TABLE columns: `sql` over the table's Parquet, its URL the one parameter. One result row per row of the table -- `k` its key, then `v{i}`, `c{i}` -- and each is a row of the readout, the member's own values repeated"
 )
 class ReadoutRowPlan:
     found: ReadoutCandidate
@@ -2280,7 +2277,6 @@ class ReadoutRowPlan:
         description="The table's Parquet store, for an access grant"
     )
     sql: str
-    grain: enums.ReadoutGrain
     columns: list[ReadoutPlanColumn]
 
 
@@ -2416,14 +2412,12 @@ def readout_table(
             found=candidate(p.found),
             store=strawberry.ID(str(p.store)),
             sql=p.sql,
-            grain=enums.ReadoutGrain(p.grain),
             columns=[
                 ReadoutPlanColumn(
                     measure=c.measure,
                     column=c.column,
                     factor=c.factor,
                     unit=c.unit,
-                    aggregate=enums.ReadoutAggregate(c.aggregate),
                 )
                 for c in p.columns
             ],

@@ -129,10 +129,6 @@ class ReadoutPathInput:
         description="Only data recorded by a measurement following this protocol",
     )
     steps: list[LineageStepInput] = strawberry.field(default_factory=list)
-    grain: enums.ReadoutGrain = strawberry.field(
-        default=enums.ReadoutGrain.MEMBER,
-        description="MEMBER: one row per member, its table's columns aggregated; INSTANCE: one row per row of that table",
-    )
     pick: enums.ReadoutPick = strawberry.field(
         default=enums.ReadoutPick.ONLY,
         description="Which table when the path ends at several: ONLY warns and reads none",
@@ -154,7 +150,6 @@ def path_of(path: ReadoutPathInput | None) -> dict | None:
             }
             for step in path.steps
         ],
-        "grain": path.grain.value,
         "pick": path.pick.value,
     }
 

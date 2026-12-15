@@ -362,14 +362,6 @@ class ReadoutPick(str, Enum):
     LATEST = "LATEST"
 
 
-@strawberry.enum(
-    description="What a readout's row is: a MEMBER (its table's columns aggregated), or an INSTANCE (each row of the table its path ends at)"
-)
-class ReadoutGrain(str, Enum):
-    MEMBER = "MEMBER"
-    INSTANCE = "INSTANCE"
-
-
 class SlotLabellingChoices(models.TextChoices):
     ALPHANUMERIC = "ALPHANUMERIC", "Rows as letters, columns as numbers: A1, C4, AA12"
     NUMERIC = "NUMERIC", "Slots counted row by row from 1: 1..81"

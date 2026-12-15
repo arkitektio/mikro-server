@@ -697,12 +697,12 @@ PLANNED = """
 query T($project: ID!, $draft: ReadoutDraftInput) {
   readoutTable(project: $project, draft: $draft) {
     readout { version }
-    path { feature grain pick steps { kinds } }
+    path { feature pick steps { kinds } }
     options { kinds }
     rows {
       warnings
       cells { measure value warnings }
-      plan { sql grain columns { measure column factor unit } found { table { id } trail { kind id } } }
+      plan { sql columns { measure column factor unit } found { table { id } trail { kind id } } }
       candidates { table { id } }
     }
   }
@@ -714,7 +714,7 @@ async def test_a_row_path_ends_at_the_table_a_derived_mask_keys(
     authenticated_context: HttpContext,
 ) -> None:
     """Measured image → derived mask (a step) → the table the mask keys (a FIELD edge, not lineage):
-    planned per member or per instance, and the draft stored nowhere."""
+    planned row by row, and the draft stored nowhere."""
     from tests.test_derived_datasets import _derive
     from tests.test_keyed_by import _create
 
@@ -742,12 +742,11 @@ async def test_a_row_path_ends_at_the_table_a_derived_mask_keys(
     assert not made.errors, made.errors
     table = made.data["createTableDataset"]["id"]
 
-    def draft(grain: str) -> dict:
+    def draft() -> dict:
         return {
             "path": {
                 "feature": "lesion",
                 "steps": [{"kinds": ["DATASET"], "direct": True}],
-                "grain": grain,
             },
             "measures": [
                 {
@@ -756,12 +755,11 @@ async def test_a_row_path_ends_at_the_table_a_derived_mask_keys(
                     "source": "TABLE",
                     "sourceKey": "length_um",
                     "unit": "nm",
-                    "aggregate": "MEAN",
                 }
             ],
         }
 
-    read = (await run(ctx, PLANNED, {"project": project, "draft": draft("MEMBER")}))[
+    read = (await run(ctx, PLANNED, {"project": project, "draft": draft()}))[
         "readoutTable"
     ]
     assert read["readout"] is None, "a draft is stored nowhere"
@@ -786,20 +784,12 @@ async def test_a_row_path_ends_at_the_table_a_derived_mask_keys(
         }
     ]
     assert plan["sql"] == (
-        'SELECT avg(TRY_CAST("length_um" AS DOUBLE)) AS v0, NULL AS c0, '
-        "COUNT(*) AS n FROM read_parquet(?)"
-    )
-
-    each = (await run(ctx, PLANNED, {"project": project, "draft": draft("INSTANCE")}))[
-        "readoutTable"
-    ]["rows"][0]["plan"]
-    assert each["grain"] == "INSTANCE"
-    assert each["sql"].startswith('SELECT CAST("i" AS VARCHAR) AS k, '), (
-        "an instance is keyed by the table's INDEX column"
-    )
+        'SELECT CAST("i" AS VARCHAR) AS k, TRY_CAST("length_um" AS DOUBLE) AS v0, '
+        'TRY_CAST("length_um" AS VARCHAR) AS c0 FROM read_parquet(?)'
+    ), "every row of the table, keyed by its INDEX column"
 
     def ending(table_step: dict) -> dict:
-        given = draft("MEMBER")
+        given = draft()
         given["path"]["steps"].append({"kinds": ["TABLE_DATASET"], **table_step})
         return given
 

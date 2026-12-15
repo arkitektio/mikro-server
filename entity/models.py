@@ -1029,7 +1029,7 @@ class ProjectReadout(models.Model):
     path = models.JSONField(
         null=True,
         blank=True,
-        help_text="The row path: `{feature, protocol?, steps: [{app?, action?, kinds?, direct}], grain, pick}` -- "
+        help_text="The row path: `{feature, protocol?, steps: [{app?, action?, kinds?, direct}], pick}` -- "
         "from the data measuring each member down its lineage to the table TABLE columns read; null for none",
     )
     creator = models.ForeignKey(

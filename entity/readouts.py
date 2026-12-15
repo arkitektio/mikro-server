@@ -9,9 +9,10 @@ feature:
 - ``ATTRIBUTE`` -- the entity's own attribute (of the whole thing: ``general``);
 - ``MARKS`` -- how many places are said to be the feature;
 - ``TABLE`` -- a column of the table the readout's row *path* ends at: from the data that MEASURES
-  the row, down its lineage step by step (as the lineage page walks), then across a mask's key to
-  the table it keys. The server only *plans* it (which table, which statement, which unit factor);
-  the client reads the Parquet and fills it, one row per member or one per row of the table.
+  the member, down its lineage step by step (as the lineage page walks), then across a mask's key
+  to the table it keys. The server only *plans* it (which table, which statement, which unit
+  factor); the client reads the Parquet. Its rows are the readout's rows: one table, one row per
+  row of each member's table (a member with none keeps one row), member values repeated on each.
 
 A measure ``within`` INSIDE reads, instead of the row's own feature, the places inside the data
 the row is of: shapes classified as (or marking) a feature of another kind (an AIS, a Neuron's)
@@ -38,7 +39,7 @@ from core.creation import CreationContext
 from core.logic import scalar as scalar_logic
 from core.scoping import get_for_org
 from entity import blinding, design, features, models
-from entity.readout_sql import build_instance_sql, build_member_sql
+from entity.readout_sql import build_rows_sql
 from kanne_server.registry import get_registry
 from kanne_server.scalars import (
     ARBITRARY_UNIT,
@@ -55,7 +56,6 @@ NUMERIC = frozenset({"MEAN", "MEDIAN", "MIN", "MAX", "SUM"})
 SOURCES = ("SCALAR", "ATTRIBUTE", "MARKS", "TABLE")
 WITHIN = ("SELF", "INSIDE")
 PICKS = ("ONLY", "FIRST", "LATEST")
-GRAINS = ("MEMBER", "INSTANCE")
 #: The most rows one read returns: an export pages through the rest.
 MAX_ROWS = 1000
 
@@ -178,12 +178,9 @@ def check_measures(
             raise ValueError(f"{name}: aggregate is one of {', '.join(AGGREGATES)}")
         if type_ == "MARKS":
             aggregate = "COUNT"
-        if type_ == "TABLE" and aggregate == "LATEST":
-            raise ValueError(
-                f"{name}: a table's rows have no order; the path picks the newest table"
-            )
-        if type_ == "TABLE" and aggregate == "COUNT":
-            unit = None
+        if type_ == "TABLE":
+            # A table's column is read row by row: its rows are the readout's rows.
+            aggregate = "ONLY"
         range_ = raw.get("range") or None
         if range_ is not None:
             low, high = range_.get("min"), range_.get("max")
@@ -258,9 +255,6 @@ def check_path(
         )
     if len(steps) > lineage.MAX_STEPS:
         raise ValueError(f"{name}: at most {lineage.MAX_STEPS} steps")
-    grain = raw.get("grain") or "MEMBER"
-    if grain not in GRAINS:
-        raise ValueError(f"{name}: one row per {' or per '.join(GRAINS)}")
     pick = raw.get("pick") or "ONLY"
     if pick not in PICKS:
         raise ValueError(f"{name}: pick is one of {', '.join(PICKS)}")
@@ -268,7 +262,6 @@ def check_path(
         "feature": feature,
         "protocol": protocol,
         "steps": steps,
-        "grain": grain,
         "pick": pick,
     }
 
@@ -363,27 +356,23 @@ class Found:
 
 @dataclasses.dataclass
 class PlanColumn:
-    """One TABLE measure in a row's plan: result column `v{index}` (and `c{index}`, its text)."""
+    """One TABLE measure in a member's plan: result column `v{index}` (and `c{index}`, its text)."""
 
     measure: str
     column: str
-    #: `value * factor` is the value in `unit` (COUNT: 1).
+    #: `value * factor` is the value in `unit`.
     factor: float
     unit: str | None
-    aggregate: str
 
 
 @dataclasses.dataclass
 class RowPlan:
-    """What a client runs for a row's TABLE columns: `sql` over the table's Parquet (its URL bound).
-
-    MEMBER grain: one result row, `v{i}`/`c{i}` per column and `n` the rows read. INSTANCE grain:
-    one result row per row of the table, `k` its key and `v{i}`/`c{i}` per column."""
+    """What a client runs for a member's TABLE columns: `sql` over the table's Parquet (its URL
+    bound). One result row per row of the table: `k` its key, then `v{i}`/`c{i}` per column."""
 
     found: Found
     store: int
     sql: str
-    grain: str
     columns: list[PlanColumn]
 
 
@@ -1069,9 +1058,8 @@ def row_plans(
                     f"'{info_of[chosen.table]['name']}' has no column `{column}`"
                 ]
                 continue
-            count = measure["aggregate"] == "COUNT"
             try:
-                factor = 1.0 if count else _unit_factor(held[column], measure["unit"])
+                factor = _unit_factor(held[column], measure["unit"])
             except ValueError as error:
                 per_column[measure["key"]] = [f"`{column}`: {error}"]
                 continue
@@ -1080,20 +1068,13 @@ def row_plans(
                     measure=measure["key"],
                     column=column,
                     factor=factor,
-                    unit=None if count else measure["unit"] or held[column],
-                    aggregate=measure["aggregate"],
+                    unit=measure["unit"] or held[column],
                 )
             )
-        sql = (
-            build_member_sql([(c.column, c.aggregate) for c in planned])
-            if path["grain"] == "MEMBER"
-            else build_instance_sql([c.column for c in planned], keys.get(chosen.table))
-        )
         plan = RowPlan(
             found=chosen,
             store=info_of[chosen.table]["store_id"],
-            sql=sql,
-            grain=path["grain"],
+            sql=build_rows_sql([c.column for c in planned], keys.get(chosen.table)),
             columns=planned,
         )
         out[row] = (plan, candidates, warnings, per_column)
