@@ -1129,8 +1129,12 @@ def table(
         # By code, never by id: ids follow the order members were made, which may be the groups'.
         codes = blinding.assign_codes(project, every)
         every.sort(key=lambda pk: (len(codes[pk]), codes[pk]))
-    start = every.index(after) + 1 if after is not None and after in every else None
-    rest = every[start:] if start is not None else every[max(offset, 0) :]
+    if after is None:
+        rest = every[max(offset, 0) :]
+    elif coded:
+        rest = every[every.index(after) + 1 :] if after in every else []
+    else:
+        rest = [pk for pk in every if pk > after]
     page = rest[: max(0, min(limit, MAX_ROWS))]
     withheld = _withheld(view, measures, path) if coded else {}
     if path and coded and path.get("protocol") in view.protocols:
