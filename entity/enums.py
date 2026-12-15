@@ -350,6 +350,16 @@ class ReadoutSource(str, Enum):
     SCALAR = "SCALAR"
     ATTRIBUTE = "ATTRIBUTE"
     MARKS = "MARKS"
+    TABLE = "TABLE"
+
+
+@strawberry.enum(
+    description="Which table a TABLE measure reads when several match: ONLY warns and reads none, FIRST the oldest, LATEST the newest"
+)
+class ReadoutPick(str, Enum):
+    ONLY = "ONLY"
+    FIRST = "FIRST"
+    LATEST = "LATEST"
 
 
 class SlotLabellingChoices(models.TextChoices):

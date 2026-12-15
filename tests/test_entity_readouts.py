@@ -691,3 +691,80 @@ async def test_an_inside_measure_names_a_kind_and_reads_no_attribute(
             }
         },
     )
+
+
+PLANNED = """
+query T($project: ID!, $draft: ReadoutDraftInput) {
+  readoutTable(project: $project, draft: $draft) {
+    readout { version }
+    measures { key source pick }
+    rows { cells {
+      measure value warnings
+      plan { column sql params factor unit found { table { id } mask { id } image { id } } }
+      candidates { table { id } }
+    } }
+  }
+}
+"""
+
+
+async def test_a_table_keyed_by_the_measured_mask_is_planned_from_a_draft(
+    authenticated_context: HttpContext,
+) -> None:
+    """Measured image → derived mask → table keyed by the mask (a FIELD edge, not lineage):
+    found down the lineage and across the key, planned, and the draft stored nowhere."""
+    from tests.test_derived_datasets import _derive
+    from tests.test_keyed_by import _create
+
+    ctx = authenticated_context
+    slice_, _, project = await slice_study(ctx)
+    image, _ = await measured_data(ctx, slice_)
+    derived = await _derive(
+        ctx,
+        "lesion labels",
+        axes=seed.YX_AXES,
+        shape=[4, 4],
+        lens=await seed.create_lens(ctx, image, slices=[]),
+    )
+    assert not derived.errors, derived.errors
+    mask = derived.data["createArrayDataset"]["id"]
+    made = await _create(
+        ctx,
+        "lesions",
+        [
+            {"name": "i", "dtype": "BIGINT", "role": "COORDINATE", "axisType": "INDEX"},
+            {"name": "length_um", "dtype": "DOUBLE", "role": "ATTRIBUTE", "unit": "µm"},
+        ],
+        identified_by={"i": [{"kind": "DATASET", "dataset": mask}]},
+    )
+    assert not made.errors, made.errors
+    table = made.data["createTableDataset"]["id"]
+
+    draft = {
+        "measures": [
+            {
+                "key": "length",
+                "feature": "lesion",
+                "source": "TABLE",
+                "sourceKey": "length_um",
+                "unit": "nm",
+                "aggregate": "MEAN",
+            }
+        ]
+    }
+    read = (await run(ctx, PLANNED, {"project": project, "draft": draft}))[
+        "readoutTable"
+    ]
+    assert read["readout"] is None, "a draft is stored nowhere"
+    assert read["measures"][0]["pick"] == "ONLY"
+    cell = read["rows"][0]["cells"][0]
+    assert cell["value"] is None and cell["warnings"] == []
+    plan = cell["plan"]
+    assert plan["found"]["table"]["id"] == table
+    assert plan["found"]["mask"]["id"] == mask, "down the lineage, then across the key"
+    assert plan["found"]["image"]["id"] == str(image.pk), "the data that measured it"
+    assert plan["factor"] == pytest.approx(1000.0), "µm in the column, nm in the cell"
+    assert plan["sql"] == (
+        'SELECT avg(TRY_CAST("length_um" AS DOUBLE)) AS value, NULL AS code, '
+        "COUNT(*) AS n FROM read_parquet(?)"
+    )

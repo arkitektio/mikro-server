@@ -42,7 +42,7 @@ from entity.identity_types import (
     PersonalName,
     PersonIdentifierInput,
 )
-from entity.inputs import KindIdentifierInput
+from entity.inputs import KindIdentifierInput, ReadoutMeasureInput, measures_of
 from kanne_server import scalars as kanne_scalars
 
 STRUCTURE = enums.KindCategoryChoices.STRUCTURE.value
@@ -1101,76 +1101,10 @@ class KindFeatureInput:
 class SetKindFeaturesInput:
     kind: strawberry.ID
     features: list[KindFeatureInput]
-    measures: list["ReadoutMeasureInput"] | None = strawberry.field(
+    measures: list[ReadoutMeasureInput] | None = strawberry.field(
         default=None,
         description="Its default measures, replacing the list: what a project's readout of it starts from. Left out, they stay (and must still read declared features)",
     )
-
-
-@strawberry.input(
-    description="A measure's plausible range: a value outside it is warned of, not dropped"
-)
-class ReadoutRangeInput:
-    min: float | None = None
-    max: float | None = None
-
-
-@strawberry.input(
-    description="One measure of a readout: what it reads, on which feature, and how it makes one value"
-)
-class ReadoutMeasureInput:
-    key: str = strawberry.field(description="Its column: `ais_length`")
-    label: str | None = None
-    description: str | None = None
-    feature: str = strawberry.field(
-        default="general", description="The feature of the row's entity it reads: `ais`"
-    )
-    source: enums.ReadoutSource = strawberry.field(
-        description="SCALAR: scalars of `source_key` about the feature (or derived from a shape that is it); ATTRIBUTE: the entity's attribute `source_key`; MARKS: how many places are it"
-    )
-    source_key: str | None = strawberry.field(
-        default=None,
-        description="The scalars' key (`ais_suite/ais_length`) or the attribute's",
-    )
-    protocol: strawberry.ID | None = strawberry.field(
-        default=None,
-        description="Only data recorded by a measurement following this protocol",
-    )
-    unit: str | None = strawberry.field(
-        default=None, description="The unit to give it in; the first value's when none"
-    )
-    aggregate: enums.ReadoutAggregate = strawberry.field(
-        default=enums.ReadoutAggregate.ONLY,
-        description="How many values make one: ONLY refuses more than one, LATEST takes the newest, MEAN…",
-    )
-    range: ReadoutRangeInput | None = None
-    within: enums.ReadoutWithin = strawberry.field(
-        default=enums.ReadoutWithin.SELF,
-        description="SELF: the row's own feature; INSIDE: places inside the data the row is of, of `kind`'s `feature` (an AIS on an image of the sample)",
-    )
-    kind: strawberry.ID | None = strawberry.field(
-        default=None,
-        description="Within INSIDE: the kind whose feature the places are (an AIS is a Neuron's)",
-    )
-
-
-def _measures(items: list[ReadoutMeasureInput]) -> list[dict]:
-    return [
-        {
-            "key": m.key,
-            "label": m.label,
-            "description": m.description,
-            "feature": m.feature,
-            "source": {"type": m.source.value, "key": m.source_key},
-            "protocol": str(m.protocol) if m.protocol else None,
-            "unit": m.unit,
-            "aggregate": m.aggregate.value,
-            "range": {"min": m.range.min, "max": m.range.max} if m.range else None,
-            "within": m.within.value,
-            "kind": str(m.kind) if m.kind else None,
-        }
-        for m in items
-    ]
 
 
 @strawberry.input(
@@ -1190,7 +1124,7 @@ def set_project_readout(
 ) -> types.ProjectReadout:
     project = get_for_org(models.Project, info, pk=input.project)
     return types.ProjectReadout.of(
-        readouts.set_readout(info, project, input.slot, _measures(input.measures))
+        readouts.set_readout(info, project, input.slot, measures_of(input.measures))
     )
 
 
@@ -1259,7 +1193,7 @@ def set_kind_features(info: Info, input: SetKindFeaturesInput) -> types.EntityKi
     kind = get_for_org(models.EntityKind, info, pk=input.kind)
     features.set_kind_features(kind, [_feature(f) for f in input.features])
     measures = (
-        _measures(input.measures) if input.measures is not None else kind.measures
+        measures_of(input.measures) if input.measures is not None else kind.measures
     )
     kind.measures = readouts.check_measures(
         info, measures or [], [kind], f"Default measures of {kind.key}", protocols=False

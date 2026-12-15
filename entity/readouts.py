@@ -7,7 +7,10 @@ feature:
 - ``SCALAR`` -- scalars of a key that MEASURE the feature, and those derived (one hop) from a shape
   that MARKS it: a pipeline measuring the AIS path's length is about the AIS without saying so;
 - ``ATTRIBUTE`` -- the entity's own attribute (of the whole thing: ``general``);
-- ``MARKS`` -- how many places are said to be the feature.
+- ``MARKS`` -- how many places are said to be the feature;
+- ``TABLE`` -- a column of a table under the data that MEASURES the row (made from it, or keyed
+  by a mask made from it), found by the measure's ``find`` rule. The server only *plans* it
+  (which table, which statement, which unit factor); the client reads the Parquet and fills it.
 
 A measure ``within`` INSIDE reads, instead of the row's own feature, the places inside the data
 the row is of: shapes classified as (or marking) a feature of another kind (an AIS, a Neuron's)
@@ -23,6 +26,7 @@ import re
 import statistics
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
+from typing import TYPE_CHECKING
 
 import pint
 from django.db import transaction
@@ -33,6 +37,7 @@ from core.creation import CreationContext
 from core.logic import scalar as scalar_logic
 from core.scoping import get_for_org
 from entity import blinding, design, features, models
+from entity.readout_sql import build_readout_sql
 from kanne_server.registry import get_registry
 from kanne_server.scalars import (
     ARBITRARY_UNIT,
@@ -40,11 +45,17 @@ from kanne_server.scalars import (
     parse_unit,
 )
 
+if TYPE_CHECKING:
+    from authentikate.models import Organization
+
 KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 AGGREGATES = ("MEAN", "MEDIAN", "MIN", "MAX", "SUM", "COUNT", "LATEST", "ONLY")
 NUMERIC = frozenset({"MEAN", "MEDIAN", "MIN", "MAX", "SUM"})
-SOURCES = ("SCALAR", "ATTRIBUTE", "MARKS")
+SOURCES = ("SCALAR", "ATTRIBUTE", "MARKS", "TABLE")
 WITHIN = ("SELF", "INSIDE")
+PICKS = ("ONLY", "FIRST", "LATEST")
+#: How many hops below the measured data a TABLE measure looks for tables.
+TABLE_DEPTH = 4
 #: The most rows one read returns: an export pages through the rest.
 MAX_ROWS = 1000
 
@@ -90,6 +101,14 @@ def check_measures(
             )
         if type_ == "ATTRIBUTE" and not source_key:
             raise ValueError(f"{name}: name the attribute it reads")
+        if type_ == "TABLE" and not source_key:
+            raise ValueError(
+                f"{name}: a table source names the column it reads, as the table spells it (`length_um`)"
+            )
+        if type_ != "TABLE" and any(raw.get(k) for k in ("find", "pick", "rows")):
+            raise ValueError(
+                f"{name}: only a TABLE source finds tables, picks or filters rows"
+            )
         if type_ == "MARKS":
             source_key = None
         feature = (raw.get("feature") or features.GENERAL).strip()
@@ -102,9 +121,9 @@ def check_measures(
             raise ValueError(f"{name}: it reads within one of {', '.join(WITHIN)}")
         inside: models.EntityKind | None = None
         if within == "INSIDE":
-            if type_ == "ATTRIBUTE":
+            if type_ in ("ATTRIBUTE", "TABLE"):
                 raise ValueError(
-                    f"{name}: inside the data it counts places (MARKS) or reads their scalars (SCALAR), not attributes"
+                    f"{name}: inside the data it counts places (MARKS) or reads their scalars (SCALAR), not {type_.lower()}s"
                 )
             if raw.get("protocol"):
                 raise ValueError(
@@ -153,6 +172,12 @@ def check_measures(
             raise ValueError(f"{name}: aggregate is one of {', '.join(AGGREGATES)}")
         if type_ == "MARKS":
             aggregate = "COUNT"
+        if type_ == "TABLE" and aggregate == "LATEST":
+            raise ValueError(
+                f"{name}: a table's rows have no order; pick the table with `pick: LATEST` instead"
+            )
+        if type_ == "TABLE" and aggregate == "COUNT":
+            unit = None
         range_ = raw.get("range") or None
         if range_ is not None:
             low, high = range_.get("min"), range_.get("max")
@@ -174,9 +199,59 @@ def check_measures(
                 "aggregate": aggregate,
                 "range": range_,
                 **({"within": "INSIDE", "kind": str(inside.pk)} if inside else {}),
+                **(_table_rule(info, name, raw) if type_ == "TABLE" else {}),
             }
         )
     return out
+
+
+def _table_rule(info: Info, name: str, raw: dict) -> dict:
+    """A TABLE measure's `find`, `pick` and `rows`, normalized; ``ValueError`` in prose."""
+    find = raw.get("find") or {}
+    made_with = find.get("made_with") or find.get("madeWith") or None
+    if made_with is not None:
+        app = (made_with.get("app") or "").strip()
+        if not app:
+            raise ValueError(f"{name}: `madeWith` names the app's identifier")
+        made_with = {
+            "app": app,
+            "version": (made_with.get("version") or "").strip() or None,
+        }
+    classifies = find.get("classifies") or None
+    if classifies is not None:
+        kind = get_for_org(models.EntityKind, info, pk=classifies.get("kind"))
+        feature = (classifies.get("feature") or features.GENERAL).strip()
+        if feature not in {f["key"] for f in features.declared(kind)}:
+            raise ValueError(f"{name}: {kind.label} declares no feature `{feature}`")
+        classifies = {"kind": str(kind.pk), "feature": feature}
+    measurement = find.get("measurement")
+    if measurement is not None and (
+        not isinstance(measurement, int) or measurement < 1
+    ):
+        raise ValueError(
+            f"{name}: `measurement` counts from 1 (the row's first measurement)"
+        )
+    pick = raw.get("pick") or "ONLY"
+    if pick not in PICKS:
+        raise ValueError(f"{name}: pick is one of {', '.join(PICKS)}")
+    rows = []
+    for row in raw.get("rows") or []:
+        column = (row.get("column") or "").strip()
+        if not column or row.get("equals") is None:
+            raise ValueError(
+                f"{name}: a row filter names a column and the value it equals"
+            )
+        rows.append({"column": column, "equals": str(row["equals"])})
+    return {
+        "find": {
+            "made_with": made_with,
+            "name": (find.get("name") or "").strip() or None,
+            "classifies": classifies,
+            "measurement": measurement,
+        },
+        "pick": pick,
+        "rows": rows,
+    }
 
 
 def current(project: models.Project) -> models.ProjectReadout | None:
@@ -245,6 +320,35 @@ class Value:
     scalar: int | None = None
 
 
+@dataclasses.dataclass(frozen=True)
+class Found:
+    """A table under a row's data, and how it was reached."""
+
+    table: int
+    #: The measurement the data was taken in.
+    event: int | None
+    #: The measured image the walk started from (none when the table itself was measured).
+    image: int | None
+    #: The mask whose labels key the table, when it was reached through one.
+    mask: int | None
+
+
+@dataclasses.dataclass
+class Plan:
+    """What a client runs to fill a TABLE cell: `sql` over the table's Parquet."""
+
+    found: Found
+    store: int
+    column: str
+    sql: str
+    #: Bound after the Parquet URL, in order.
+    params: list[str]
+    #: `value * factor` is the cell's value in `unit` (COUNT: 1).
+    factor: float
+    unit: str | None
+    aggregate: str
+
+
 @dataclasses.dataclass
 class Cell:
     measure: str
@@ -254,6 +358,10 @@ class Cell:
     count: int = 0
     warnings: list[str] = dataclasses.field(default_factory=list)
     scalars: list[int] = dataclasses.field(default_factory=list)
+    #: (TABLE) What the client runs; the value fields stay empty until it does.
+    plan: Plan | None = None
+    #: (TABLE) Every table the rule matched, the planned one included.
+    candidates: list[Found] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -269,6 +377,8 @@ class Table:
     total: int
     withheld: bool
     rows: list[Row]
+    #: The measures read, in column order: the version's, or the draft's as checked.
+    measures: list[dict] = dataclasses.field(default_factory=list)
 
 
 def _protocols(event_ids: Iterable[int]) -> dict[int, str | None]:
@@ -653,6 +763,282 @@ def cell(measure: dict, values: list[Value]) -> Cell:
     return out
 
 
+# --- table plans ----------------------------------------------------------------------------
+
+
+def _tables_under(
+    organization: "Organization", rows: list[int]
+) -> tuple[dict[int, list[Found]], set[int]]:
+    """Each row → every table under the data that MEASURES it, and the rows whose walk was cut short.
+
+    Down the lineage from the measured data, then across the keys: a measurement table is
+    keyed by a mask (a FIELD edge, never lineage), so it is found through each mask reached.
+    """
+    from core.logic import graph as graph_logic
+    from core.logic import lineage
+
+    measured = list(
+        models.InstanceMention.objects.filter(
+            verb="MEASURES", entity_id__in=rows, anchor__isnull=False
+        ).values_list("entity_id", "event_id", "anchor__dataset_id", "anchor__table_id")
+    )
+    roots = {("dataset", d) for _, _, d, _ in measured if d} | {
+        ("tabledataset", t) for _, _, _, t in measured if t
+    }
+    walked = lineage.descendants(
+        sorted(roots),
+        organization=organization,
+        down=TABLE_DEPTH,
+        limit=lineage.MAX_LIMIT,
+        fanout=lineage.MAX_FANOUT,
+    )
+    below: dict[tuple[str, int], list[tuple[str, int]]] = {
+        d.root: [(n.kind, n.pk) for n in d.nodes] for d in walked
+    }
+    cut = {d.root for d in walked if d.more}
+    masks = {pk for kind, pk in roots if kind == "dataset"} | {
+        pk for nodes in below.values() for kind, pk in nodes if kind == "dataset"
+    }
+    # Several datasets may live on one grid (tiles of one stage): a key on it keys each.
+    on_grid: dict[int, set[int]] = defaultdict(set)
+    for grid, pk in core_models.ArrayDataset.objects.filter(pk__in=masks).values_list(
+        "coordinate_system_id", "pk"
+    ):
+        on_grid[grid].add(pk)
+    keyed_spaces: dict[int, set[int]] = defaultdict(set)
+    for grid, space in core_models.Transformation.objects.filter(
+        graph_logic.dereference_q(),
+        graph_logic.field_part_q(),
+        input_id__in=on_grid,
+    ).values_list("input_id", "output_id"):
+        for mask in on_grid[grid]:
+            keyed_spaces[mask].add(space)
+    table_of_space = dict(
+        core_models.TableDataset.objects.filter(
+            coordinate_system_id__in={s for held in keyed_spaces.values() for s in held}
+        ).values_list("coordinate_system_id", "pk")
+    )
+    keyed = {
+        mask: [table_of_space[s] for s in spaces if s in table_of_space]
+        for mask, spaces in keyed_spaces.items()
+    }
+
+    found: dict[int, dict[int, Found]] = defaultdict(dict)
+    short: set[int] = set()
+    for entity, event, dataset, table in measured:
+        root = ("dataset", dataset) if dataset else ("tabledataset", table)
+        if root in cut:
+            short.add(entity)
+        image = dataset or None
+        # Derived data first: on a shared grid the key is the mask's, not the image's.
+        reached = [*below.get(root, []), root]
+        held = found[entity]
+        for kind, pk in reached:
+            if kind == "tabledataset":
+                held.setdefault(
+                    pk, Found(table=pk, event=event, image=image, mask=None)
+                )
+            elif kind == "dataset":
+                for keyed_table in keyed.get(pk, []):
+                    held.setdefault(
+                        keyed_table,
+                        Found(table=keyed_table, event=event, image=image, mask=pk),
+                    )
+    return {entity: list(held.values()) for entity, held in found.items()}, short
+
+
+def _ordinals(rows: list[int]) -> dict[int, dict[int, int]]:
+    """Each row → its measurements, numbered from 1 by when they started (unstarted last)."""
+    pairs = set(
+        models.InstanceMention.objects.filter(
+            verb="MEASURES", entity_id__in=rows, event__isnull=False
+        ).values_list("entity_id", "event_id")
+    )
+    starts = dict(
+        models.Event.objects.filter(pk__in={e for _, e in pairs}).values_list(
+            "pk", "start"
+        )
+    )
+    events: dict[int, list[int]] = defaultdict(list)
+    for entity, event in pairs:
+        events[entity].append(event)
+    return {
+        entity: {
+            event: n
+            for n, event in enumerate(
+                sorted(held, key=lambda e: (starts[e] is None, starts[e] or 0, e)),
+                start=1,
+            )
+        }
+        for entity, held in events.items()
+    }
+
+
+def _unit_factor(column_unit: str | None, unit: str | None) -> float:
+    """How a column's values become `unit`; ``ValueError`` in prose when they cannot."""
+    if unit is None or column_unit == unit:
+        return 1.0
+    if column_unit is None:
+        raise ValueError(f"the column declares no unit to give in {unit}")
+    if ARBITRARY_UNIT in (column_unit, unit):
+        raise ValueError(f"{column_unit} cannot be given in {unit}")
+    ureg = get_registry()
+    try:
+        source, target = (
+            normalize_compact_units(column_unit),
+            normalize_compact_units(unit),
+        )
+        zero = ureg.Quantity(0.0, source).to(target).magnitude
+        factor = ureg.Quantity(1.0, source).to(target).magnitude
+    except pint.errors.PintError as error:
+        raise ValueError(
+            f"{column_unit} is not of the kind of quantity {unit} is"
+        ) from error
+    if zero != 0:
+        raise ValueError(f"{column_unit} to {unit} is no plain factor")
+    return float(factor)
+
+
+def table_cells(
+    info: Info,
+    project: models.Project,
+    rows: list[int],
+    measures: list[dict],
+) -> dict[tuple[int, str], Cell]:
+    """`(row, measure key)` → each TABLE measure's cell: its plan and candidates, or why it has none."""
+    wanted = [m for m in measures if m["source"]["type"] == "TABLE"]
+    if not wanted or not rows:
+        return {}
+    tables, short = _tables_under(project.organization, rows)
+    ordinals = _ordinals(rows) if any(m["find"]["measurement"] for m in wanted) else {}
+    every = {f.table for held in tables.values() for f in held}
+    info_of = {
+        row["pk"]: row
+        for row in core_models.TableDataset.objects.filter(pk__in=every).values(
+            "pk",
+            "name",
+            "created_at",
+            "store_id",
+            "creator_client__release__app__identifier",
+            "creator_client__release__version",
+        )
+    }
+    columns: dict[int, dict[str, str | None]] = defaultdict(dict)
+    for table, column, unit in core_models.Column.objects.filter(
+        table_id__in=every
+    ).values_list("table_id", "name", "unit"):
+        columns[table][column] = unit
+    protocols = _protocols(
+        {f.event for held in tables.values() for f in held if f.event}
+    )
+    masks = {f.mask for held in tables.values() for f in held if f.mask}
+    marked: dict[tuple[str, str], set[int]] = {}
+    for kind, feature in {
+        (m["find"]["classifies"]["kind"], m["find"]["classifies"]["feature"])
+        for m in wanted
+        if m["find"]["classifies"]
+    }:
+        classified = models.ClassMention.objects.filter(
+            verb="CLASSIFIES",
+            kind_id=kind,
+            feature=feature,
+            segmentation__dataset_id__in=masks,
+        ).values_list("segmentation__dataset_id", flat=True)
+        marking = models.InstanceMention.objects.filter(
+            verb="MARKS",
+            entity__kind_id=kind,
+            feature=feature,
+            segmentation__dataset_id__in=masks,
+        ).values_list("segmentation__dataset_id", flat=True)
+        marked[(kind, feature)] = set(classified) | set(marking)
+
+    out: dict[tuple[int, str], Cell] = {}
+    for measure in wanted:
+        find, column = measure["find"], measure["source"]["key"]
+        filters = [r["column"] for r in measure["rows"]]
+        for row in rows:
+            cell = Cell(measure=measure["key"])
+            out[(row, measure["key"])] = cell
+            held = tables.get(row, [])
+            if row in short:
+                cell.warnings.append(
+                    "Its data has more below than was walked: a table may be missing"
+                )
+            matched = []
+            for f in held:
+                table = info_of[f.table]
+                if measure["protocol"] and (
+                    f.event is None or protocols.get(f.event) != measure["protocol"]
+                ):
+                    continue
+                if find["measurement"] and (
+                    f.event is None
+                    or ordinals.get(row, {}).get(f.event) != find["measurement"]
+                ):
+                    continue
+                made = find["made_with"]
+                if made and (
+                    table["creator_client__release__app__identifier"] != made["app"]
+                    or (
+                        made["version"]
+                        and table["creator_client__release__version"] != made["version"]
+                    )
+                ):
+                    continue
+                if find["name"] and table["name"] != find["name"]:
+                    continue
+                classifies = find["classifies"]
+                if (
+                    classifies
+                    and f.mask
+                    not in marked[(classifies["kind"], classifies["feature"])]
+                ):
+                    continue
+                if column not in columns[f.table] or any(
+                    c not in columns[f.table] for c in filters
+                ):
+                    continue
+                matched.append(f)
+            cell.candidates = sorted(
+                matched, key=lambda f: info_of[f.table]["created_at"]
+            )
+            if not matched:
+                cell.warnings.append(
+                    f"No table under its data matches ({len(held)} looked at)"
+                    if held
+                    else "No data measures it"
+                )
+                continue
+            if len(matched) > 1 and measure["pick"] == "ONLY":
+                cell.warnings.append(
+                    f"{len(matched)} tables match and it reads ONLY one: narrow the rule, or pick FIRST or LATEST"
+                )
+                continue
+            chosen = cell.candidates[-1 if measure["pick"] == "LATEST" else 0]
+            try:
+                factor = (
+                    1.0
+                    if measure["aggregate"] == "COUNT"
+                    else _unit_factor(columns[chosen.table][column], measure["unit"])
+                )
+            except ValueError as error:
+                cell.warnings.append(f"`{column}`: {error}")
+                continue
+            cell.plan = Plan(
+                found=chosen,
+                store=info_of[chosen.table]["store_id"],
+                column=column,
+                sql=build_readout_sql(column, measure["aggregate"], filters),
+                params=[r["equals"] for r in measure["rows"]],
+                factor=factor,
+                unit=None
+                if measure["aggregate"] == "COUNT"
+                else measure["unit"] or columns[chosen.table][column],
+                aggregate=measure["aggregate"],
+            )
+    return out
+
+
 def table(
     info: Info,
     project: models.Project,
@@ -660,9 +1046,13 @@ def table(
     offset: int = 0,
     limit: int = 200,
     after: int | None = None,
+    draft: tuple[str | None, Sequence[dict]] | None = None,
 ) -> Table:
     """The readout's rows by entity id, `limit` of them from `offset` or (steady while members
-    come and go, as an export pages) from the first after the entity `after`."""
+    come and go, as an export pages) from the first after the entity `after`.
+
+    `draft` = `(slot, measures)` reads rules nobody saved: checked as `set_readout` would,
+    stored nowhere (`Table.readout` stays None)."""
     readout = (
         models.ProjectReadout.objects.filter(project=project, version=version).first()
         if version is not None
@@ -670,7 +1060,18 @@ def table(
     )
     if version is not None and readout is None:
         raise ValueError(f"'{project.name}' has no readout version {version}")
-    every = sorted(design.subjects(project, readout.slot if readout else None))
+    slot = readout.slot if readout else None
+    checked: list[dict] = []
+    if draft is not None:
+        slot = draft[0]
+        checked = check_measures(
+            info,
+            draft[1],
+            slot_kinds(project, slot),
+            f"Draft readout of '{project.name}'",
+        )
+        readout = None
+    every = sorted(design.subjects(project, slot))
     rest = (
         [pk for pk in every if pk > after]
         if after is not None
@@ -683,8 +1084,15 @@ def table(
             total=len(every),
             withheld=True,
             rows=[Row(entity=pk, groups=[], cells=[]) for pk in page],
+            measures=checked
+            if draft is not None
+            else readout.measures
+            if readout
+            else [],
         )
-    measures: list[dict] = readout.measures if readout else []
+    measures: list[dict] = (
+        checked if draft is not None else readout.measures if readout else []
+    )
     groups = design.group_members(project)
     own = [m for m in measures if not _inside(m)]
     scalar_values = _scalar_values(project.organization_id, page, own)  # pyright: ignore[reportAttributeAccessIssue]
@@ -700,6 +1108,7 @@ def table(
             verb="MARKS", entity_id__in=page
         ).values_list("entity_id", "feature"):
             marks[(entity, feature)] += 1
+    planned = table_cells(info, project, page, own)
     entities = models.Entity.objects.select_related("kind").in_bulk(page)
     rows = []
     for pk in page:
@@ -710,6 +1119,9 @@ def table(
                 made = cell(measure, inside_values.get((pk, measure["key"]), []))
                 made.warnings += inside_warnings.get((pk, measure["key"]), [])
                 cells.append(made)
+                continue
+            if type_ == "TABLE":
+                cells.append(planned[(pk, measure["key"])])
                 continue
             if type_ == "SCALAR":
                 values = scalar_values.get((pk, measure["key"]), [])
@@ -726,7 +1138,9 @@ def table(
                 cells=cells,
             )
         )
-    return Table(readout=readout, total=len(every), withheld=False, rows=rows)
+    return Table(
+        readout=readout, total=len(every), withheld=False, rows=rows, measures=measures
+    )
 
 
 def record_export(
