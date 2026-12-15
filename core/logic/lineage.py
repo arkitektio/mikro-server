@@ -1317,9 +1317,15 @@ def path_matches(
     for state in sorted(
         (state for state in nearest if state[2] == len(path)), key=nearest.__getitem__
     ):
-        way = [state]
-        while way[-1] in parents:
-            way.append(min(parents[way[-1]], key=lambda p: nearest.get(p, MAX_DEPTH)))
+        # Up the nearest parents to the root: a lineage may cycle back through it, so stop
+        # there, and never revisit a state.
+        way, seen, start = [state], {state}, (root[0], root[1], 0)
+        while way[-1] != start:
+            up = [p for p in parents.get(way[-1], ()) if p not in seen]
+            if not up:
+                break
+            way.append(min(up, key=lambda p: nearest.get(p, MAX_DEPTH)))
+            seen.add(way[-1])
         trails.setdefault(
             (state[0], state[1]), [(kind, pk) for kind, pk, _ in reversed(way)]
         )

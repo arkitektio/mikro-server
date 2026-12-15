@@ -1180,7 +1180,9 @@ def table(
                         measure=measure["key"],
                         warnings=planned[pk][3].get(measure["key"], [])
                         if pk in planned
-                        else [],
+                        else [
+                            "The rows have no path to a table: give them one on the table page"
+                        ],
                     )
                 )
                 continue
