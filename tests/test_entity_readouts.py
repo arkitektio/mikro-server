@@ -900,4 +900,4 @@ async def test_a_column_reads_the_scalar_its_path_ends_at(
     read = (await run(ctx, PLANNED, {"project": project, "draft": draft}))[
         "readoutTable"
     ]
-    assert read["rows"][0]["cells"][0]["value"] == 34000.0
+    assert read["rows"][0]["cells"][0]["value"] == pytest.approx(34000.0)

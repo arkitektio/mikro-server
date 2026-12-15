@@ -77,6 +77,14 @@ class ReadoutPathInput:
     )
 
 
+@strawberry.input(
+    description="Inside the members' data: the shapes that are a `kind`'s `feature` (an AIS is a Neuron's), on data of one member"
+)
+class ReadoutInsideInput:
+    kind: strawberry.ID
+    feature: str
+
+
 def path_of(path: ReadoutPathInput | None) -> dict | None:
     if path is None:
         return None

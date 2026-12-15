@@ -695,6 +695,25 @@ def _shape_scalars(organization: int, annotations: set[int]) -> dict[int, list[i
     return {a: [newest[pk] for pk in held] for a, held in found.items()}
 
 
+def _marked_shapes(organization: int, kind: str, feature: str) -> set[int]:
+    """The shapes that are a `kind`'s `feature`: classified as one, or marking one."""
+    classified = models.ClassMention.objects.filter(
+        organization_id=organization,
+        verb="CLASSIFIES",
+        kind_id=kind,
+        feature=feature,
+        annotation__isnull=False,
+    ).values_list("annotation_id", flat=True)
+    marked = models.InstanceMention.objects.filter(
+        organization_id=organization,
+        verb="MARKS",
+        entity__kind_id=kind,
+        feature=feature,
+        annotation__isnull=False,
+    ).values_list("annotation_id", flat=True)
+    return set(classified) | set(marked)
+
+
 def _inside_values(
     info: Info, organization: int, rows: list[int], measures: list[dict]
 ) -> tuple[dict[tuple[int, str], list[Value]], dict[tuple[int, str], list[str]]]:
@@ -705,23 +724,10 @@ def _inside_values(
     warnings: dict[tuple[int, str], list[str]] = {}
     if not wanted or not rows:
         return values, warnings
-    shapes_of: dict[tuple[str, str], set[int]] = {}
-    for kind, feature in {(m["kind"], m["feature"]) for m in wanted}:
-        classified = models.ClassMention.objects.filter(
-            organization_id=organization,
-            verb="CLASSIFIES",
-            kind_id=kind,
-            feature=feature,
-            annotation__isnull=False,
-        ).values_list("annotation_id", flat=True)
-        marked = models.InstanceMention.objects.filter(
-            organization_id=organization,
-            verb="MARKS",
-            entity__kind_id=kind,
-            feature=feature,
-            annotation__isnull=False,
-        ).values_list("annotation_id", flat=True)
-        shapes_of[(kind, feature)] = set(classified) | set(marked)
+    shapes_of = {
+        (kind, feature): _marked_shapes(organization, kind, feature)
+        for kind, feature in {(m["kind"], m["feature"]) for m in wanted}
+    }
     every = {a for held in shapes_of.values() for a in held}
     under = _shapes_under(info, every)
     wanted_rows = set(rows)
@@ -1239,13 +1245,14 @@ def value_options(
     for row, held in scalars.items():
         for pk in held:
             rows_of[pk].add(row)
+    members_of: dict[tuple[str, str], set[int]] = defaultdict(set)
     for pk, key, magnitude, unit in core_models.ScalarDataset.objects.filter(
         pk__in=rows_of
     ).values_list("pk", "key", "magnitude", "unit"):
         option = values.setdefault(
             ("SCALAR", key), ValueOption(source="SCALAR", key=key, unit=unit, members=0)
         )
-        option.members += len(rows_of[pk])
+        members_of[("SCALAR", key)] |= rows_of[pk]
         if magnitude is not None:
             option.low = magnitude if option.low is None else min(option.low, magnitude)
             option.high = (
@@ -1253,18 +1260,76 @@ def value_options(
             )
     found, _, _ = _path_tables(organization, page, path)
     _, columns, _ = _tables_info({f.table for held in found.values() for f in held})
-    for held in found.values():
-        names = {
-            name: columns[f.table][name] for f in held for name in columns[f.table]
-        }
-        for name, unit in names.items():
-            option = values.setdefault(
-                ("TABLE", name),
-                ValueOption(source="TABLE", key=name, unit=unit, members=0),
-            )
-            option.members += 1
+    for row, held in found.items():
+        for f in held:
+            for name, unit in columns[f.table].items():
+                values.setdefault(
+                    ("TABLE", name),
+                    ValueOption(source="TABLE", key=name, unit=unit, members=0),
+                )
+                members_of[("TABLE", name)].add(row)
+    for option_key, members in members_of.items():
+        values[option_key].members = len(members)
     return ValueOptions(
         options=path_options(organization, page, path),
+        values=sorted(values.values(), key=lambda v: (-v.members, v.source, v.key)),
+        looked_at=len(page),
+    )
+
+
+def inside_options(
+    info: Info, project: models.Project, slot: str | None, kind: str, feature: str
+) -> ValueOptions:
+    """What a column inside the members' data can read: the scalars of the shapes that are a
+    `kind`'s `feature` on data of one member, and how many such shapes (MARKS)."""
+    if project.pk in blinding.view_of(info).projects:
+        raise ValueError(
+            f"You are blind to '{project.name}'; its owner writes its rules"
+        )
+    inside = get_for_org(models.EntityKind, info, pk=kind)
+    if feature not in {f["key"] for f in features.declared(inside)}:
+        raise ValueError(f"{inside.label} declares no feature `{feature}`")
+    page = sorted(design.subjects(project, slot))[:OPTION_MEMBERS]
+    organization = project.organization_id  # pyright: ignore[reportAttributeAccessIssue]
+    shapes = _marked_shapes(organization, str(inside.pk), feature)
+    rows = set(page)
+    # A shape on data of several things is no one's: left out, as the cells leave it out.
+    on = {
+        shape: next(iter(things))
+        for shape, things in _shapes_under(info, shapes).items()
+        if len(things) == 1 and things <= rows
+    }
+    values: dict[str, ValueOption] = {}
+    members_of: dict[str, set[int]] = defaultdict(set)
+    if on:
+        values["MARKS"] = ValueOption(
+            source="MARKS", key="", unit=None, members=len(set(on.values()))
+        )
+    scalars = _shape_scalars(organization, set(on))
+    held = dict(
+        (pk, (key, magnitude, unit))
+        for pk, key, magnitude, unit in core_models.ScalarDataset.objects.filter(
+            pk__in={pk for pks in scalars.values() for pk in pks}
+        ).values_list("pk", "key", "magnitude", "unit")
+    )
+    for shape, pks in scalars.items():
+        for pk in pks:
+            key, magnitude, unit = held[pk]
+            option = values.setdefault(
+                key, ValueOption(source="SCALAR", key=key, unit=unit, members=0)
+            )
+            members_of[key].add(on[shape])
+            if magnitude is not None:
+                option.low = (
+                    magnitude if option.low is None else min(option.low, magnitude)
+                )
+                option.high = (
+                    magnitude if option.high is None else max(option.high, magnitude)
+                )
+    for key, members in members_of.items():
+        values[key].members = len(members)
+    return ValueOptions(
+        options=PathOptions(apps=[], kinds=[]),
         values=sorted(values.values(), key=lambda v: (-v.members, v.source, v.key)),
         looked_at=len(page),
     )

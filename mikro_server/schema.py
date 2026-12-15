@@ -487,7 +487,7 @@ class Query:
     )
     readout_values = field(
         resolver=entity_types.readout_values,
-        description="(Its owner) What a readout column down `path` can read for the slot's members: the scalar keys and table columns found where it ends (with how many members have each), and what its next step can ask",
+        description="What a readout column can read for the slot's members (up to 200 looked at): down `path`, the scalar keys and table columns found where it ends, and what its next step can ask; `inside` the data, the scalar keys of the shapes that are a kind's feature, and their count (MARKS). With how many members have each",
     )
     blinding_leaks = field(
         resolver=entity_types.blinding_leaks,

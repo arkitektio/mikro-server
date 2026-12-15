@@ -48,7 +48,13 @@ from entity import (
     storage,
 )
 from entity.identity_types import Identity, identity_of
-from entity.inputs import ReadoutDraftInput, ReadoutPathInput, measures_of, path_of
+from entity.inputs import (
+    ReadoutDraftInput,
+    ReadoutInsideInput,
+    ReadoutPathInput,
+    measures_of,
+    path_of,
+)
 from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
 
@@ -2343,11 +2349,18 @@ class ReadoutValues:
 def readout_values(
     info: Info,
     project: strawberry.ID,
-    path: ReadoutPathInput,
+    path: ReadoutPathInput | None = None,
+    inside: ReadoutInsideInput | None = None,
     slot: str | None = None,
 ) -> ReadoutValues:
     found = get_for_org(models.Project, info, pk=project)
-    got = readouts.value_options(info, found, slot, path_of(path) or {})
+    if (path is None) == (inside is None):
+        raise ValueError("Ask what lies down a path, or inside the data: one of them")
+    got = (
+        readouts.inside_options(info, found, slot, str(inside.kind), inside.feature)
+        if inside is not None
+        else readouts.value_options(info, found, slot, path_of(path) or {})
+    )
     return ReadoutValues(
         options=ReadoutPathOptions(
             apps=got.options.apps,
