@@ -42,7 +42,7 @@ from core.creation import CreationContext
 from core.logic import scalar as scalar_logic
 from core.scoping import get_for_org
 from entity import blinding, design, features, models
-from entity.readout_sql import build_rows_sql
+from entity.readout_sql import build_aggregate_sql, build_rows_sql
 from kanne_server.registry import get_registry
 from kanne_server.scalars import (
     ARBITRARY_UNIT,
@@ -110,17 +110,26 @@ def check_measures(
             raise ValueError(
                 f"{name}: a table source names the column it reads, as the table spells it (`length_um`)"
             )
-        if type_ == "TABLE" and path is None:
+        own = raw.get("path")
+        if own is not None and type_ not in ("SCALAR", "TABLE"):
             raise ValueError(
-                f"{name}: a table column reads the table the rows' path ends at; give the rows a path"
+                f"{name}: only a scalar or a table column lies down a path"
+            )
+        if own is not None and raw.get("protocol"):
+            raise ValueError(f"{name}: name the protocol on its path")
+        if type_ == "TABLE" and path is None and own is None:
+            raise ValueError(
+                f"{name}: a table column lies down a path: give it one, or the rows one"
             )
         if type_ == "TABLE" and raw.get("protocol"):
             raise ValueError(
-                f"{name}: a table column follows the rows' path; name the protocol on the path"
+                f"{name}: a table column follows a path; name the protocol on the path"
             )
         if type_ == "MARKS":
             source_key = None
-        feature = (raw.get("feature") or features.GENERAL).strip()
+        feature = (
+            (own or {}).get("feature") or raw.get("feature") or features.GENERAL
+        ).strip()
         if type_ == "ATTRIBUTE" and feature != features.GENERAL:
             raise ValueError(
                 f"{name}: an attribute is of the whole thing; read it on `general`, not `{feature}`"
@@ -161,6 +170,23 @@ def check_measures(
                 raise ValueError(
                     f"{name}: no kind it reads declares an attribute `{source_key}`; they declare {sorted(declared) or 'none'}"
                 )
+        own_path = None
+        if own is not None:
+            if (raw.get("within") or "SELF") != "SELF":
+                raise ValueError(
+                    f"{name}: a path walks down from the member's own data"
+                )
+            own_path = check_path(info, {**own, "feature": feature}, kinds, name)
+            assert own_path is not None
+            if type_ == "TABLE" and own_path.get("pick") is None:
+                own_path["pick"] = "ONLY"
+            # No steps: scalars about the feature itself, as a measure without a path reads them.
+            if type_ == "SCALAR" and not own_path["steps"]:
+                raw = {**raw, "protocol": own_path["protocol"]}
+                own_path = None
+            # The rows' own path: their table's column, read row by row.
+            elif type_ == "TABLE" and same_path(own_path, path):
+                own_path = None
         protocol = raw.get("protocol") or None
         if protocol is not None:
             if not protocols:
@@ -183,9 +209,13 @@ def check_measures(
             raise ValueError(f"{name}: aggregate is one of {', '.join(AGGREGATES)}")
         if type_ == "MARKS":
             aggregate = "COUNT"
-        if type_ == "TABLE":
-            # A table's column is read row by row: its rows are the readout's rows.
+        if type_ == "TABLE" and own_path is None:
+            # The rows' table's column is read row by row: its rows are the readout's rows.
             aggregate = "ONLY"
+        elif type_ == "TABLE" and aggregate == "LATEST":
+            raise ValueError(
+                f"{name}: a table's rows have no order to take the latest of"
+            )
         range_ = raw.get("range") or None
         if range_ is not None:
             low, high = range_.get("min"), range_.get("max")
@@ -207,9 +237,17 @@ def check_measures(
                 "aggregate": aggregate,
                 "range": range_,
                 **({"within": "INSIDE", "kind": str(inside.pk)} if inside else {}),
+                **({"path": own_path} if own_path else {}),
             }
         )
     return out
+
+
+def same_path(one: dict | None, other: dict | None) -> bool:
+    """Whether two paths walk the same way: same feature, protocol and steps."""
+    if one is None or other is None:
+        return False
+    return all(one[k] == other[k] for k in ("feature", "protocol", "steps"))
 
 
 def check_path(
@@ -382,6 +420,21 @@ class RowPlan:
 
 
 @dataclasses.dataclass
+class CellPlan:
+    """(A TABLE column down its own path) What a client runs for one member's value: `sql` over
+    the table's Parquet (its URL bound), one result row: `v0` the value, `c0` its text, `n` rows."""
+
+    found: Found
+    store: int
+    sql: str
+    column: str
+    #: `v0 * factor` is the value in `unit` (COUNT: 1).
+    factor: float
+    unit: str | None
+    aggregate: str
+
+
+@dataclasses.dataclass
 class Cell:
     measure: str
     value: float | None = None
@@ -390,6 +443,8 @@ class Cell:
     count: int = 0
     warnings: list[str] = dataclasses.field(default_factory=list)
     scalars: list[int] = dataclasses.field(default_factory=list)
+    #: (A TABLE column down its own path) What the client runs for its value.
+    plan: CellPlan | None = None
 
 
 @dataclasses.dataclass
@@ -455,15 +510,11 @@ def _newest_scalars(pks: Iterable[int]) -> dict[int, int]:
     return head
 
 
-def _scalar_values(
-    organization: int, rows: list[int], measures: list[dict]
-) -> dict[tuple[int, str], list[Value]]:
-    """`(entity, measure key)` → the scalars it reads: those that MEASURE the feature, and those
-    derived from a shape that MARKS it."""
-    wanted = [m for m in measures if m["source"]["type"] == "SCALAR"]
-    if not wanted or not rows:
-        return {}
-    feats = {m["feature"] for m in wanted}
+def _feature_scalars(
+    organization: int, rows: list[int], feats: set[str]
+) -> dict[tuple[int, str], dict[int, int | None]]:
+    """`(entity, feature)` → the scalars about it (newest corrections) → the measurement: those
+    that MEASURE it, and those one hop below data measuring it or a shape marking it."""
     # (entity, feature) → scalar pk → the event it came with (None: no event, or by lineage)
     found: dict[tuple[int, str], dict[int, int | None]] = defaultdict(dict)
     direct = models.InstanceMention.objects.filter(
@@ -536,6 +587,20 @@ def _scalar_values(
     newest = _newest_scalars({pk for held in found.values() for pk in held})
     for key, held in list(found.items()):
         found[key] = {newest[pk]: event for pk, event in held.items()}
+    return found
+
+
+def _scalar_values(
+    organization: int, rows: list[int], measures: list[dict]
+) -> dict[tuple[int, str], list[Value]]:
+    """`(entity, measure key)` → the scalars it reads: those that MEASURE the feature, and those
+    derived from a shape that MARKS it."""
+    wanted = [
+        m for m in measures if m["source"]["type"] == "SCALAR" and not m.get("path")
+    ]
+    if not wanted or not rows:
+        return {}
+    found = _feature_scalars(organization, rows, {m["feature"] for m in wanted})
     events = _protocols({e for held in found.values() for e in held.values() if e})
     scalars = {
         s.pk: s
@@ -884,15 +949,7 @@ def _path_tables(
 
     last = path["steps"][-1] if path["steps"] else None
     table_step = bool(last and last["kinds"] and "tabledataset" in last["kinds"])
-    steps = [
-        lineage.PathStep(
-            app=step["app"],
-            action=step["action"],
-            kinds=tuple(step["kinds"]) if step["kinds"] else None,
-            direct=step["direct"],
-        )
-        for step in path["steps"]
-    ]
+    steps = _lineage_steps(path)
     roots = _measured_roots(rows, path)
     # Where keys are crossed from: the whole path's matches, or (a table step) the matches
     # of the steps before it, whose keyed tables the last step then asks of.
@@ -1005,6 +1062,264 @@ def _unit_factor(column_unit: str | None, unit: str | None) -> float:
     return float(factor)
 
 
+def _tables_info(
+    tables: set[int],
+) -> tuple[dict[int, dict], dict[int, dict[str, str | None]], dict[int, str]]:
+    """The tables' name, age and store; each one's columns → unit; each one's INDEX column."""
+    info_of = {
+        row["pk"]: row
+        for row in core_models.TableDataset.objects.filter(pk__in=tables).values(
+            "pk", "name", "created_at", "store_id"
+        )
+    }
+    columns: dict[int, dict[str, str | None]] = defaultdict(dict)
+    keys: dict[int, str] = {}
+    for table, column, unit, axis in (
+        core_models.Column.objects.filter(table_id__in=tables)
+        .order_by("order")
+        .values_list("table_id", "name", "unit", "axis_type")
+    ):
+        columns[table][column] = unit
+        if axis == "INDEX":
+            keys.setdefault(table, column)
+    return info_of, columns, keys
+
+
+def _choose(
+    found: list[Found],
+    info_of: dict[int, dict],
+    notes: list[str],
+    measured: bool,
+    path: dict,
+) -> tuple[list[Found], Found | None, list[str]]:
+    """The tables a member's path ends at, oldest first; the one it reads; why none, or doubt."""
+    candidates = sorted(found, key=lambda f: (info_of[f.table]["created_at"], f.table))
+    warnings = list(dict.fromkeys(notes))
+    if not candidates:
+        warnings.append(
+            "The path finds no table under its data"
+            if measured
+            else f"No data measures its {path['feature']}"
+        )
+        return candidates, None, warnings
+    if len(candidates) > 1 and path["pick"] == "ONLY":
+        warnings.append(
+            f"The path ends at {len(candidates)} tables and reads only one: narrow a step, or read the newest or oldest"
+        )
+        return candidates, None, warnings
+    return candidates, candidates[-1 if path["pick"] == "LATEST" else 0], warnings
+
+
+def _lineage_steps(path: dict) -> list:
+    from core.logic import lineage
+
+    return [
+        lineage.PathStep(
+            app=step["app"],
+            action=step["action"],
+            kinds=tuple(step["kinds"]) if step["kinds"] else None,
+            direct=step["direct"],
+        )
+        for step in path["steps"]
+    ]
+
+
+def _path_scalars(
+    organization: "Organization", rows: list[int], path: dict
+) -> dict[int, dict[int, int | None]]:
+    """Each row → the scalars its path ends at (as their newest corrections) → the measurement."""
+    from core.logic import lineage
+
+    steps = _lineage_steps(path)
+    roots = _measured_roots(rows, path)
+    walked: dict[tuple[str, int], lineage.PathMatches] = {}
+    out: dict[int, dict[int, int | None]] = defaultdict(dict)
+    for row, held in roots.items():
+        for event, root in held:
+            if root not in walked:
+                walked[root] = lineage.path_matches(
+                    root, steps, organization=organization
+                )
+            for kind, pk in walked[root].trails:
+                if kind == "scalardataset":
+                    out[row].setdefault(pk, event)
+    newest = _newest_scalars({pk for held in out.values() for pk in held})
+    return {
+        row: {newest[pk]: event for pk, event in held.items()}
+        for row, held in out.items()
+    }
+
+
+def _down_path_values(
+    organization: "Organization", rows: list[int], measures: list[dict]
+) -> dict[tuple[int, str], list[Value]]:
+    """`(entity, measure key)` → the scalars of its key that a SCALAR measure's path ends at."""
+    wanted = [m for m in measures if m["source"]["type"] == "SCALAR" and m.get("path")]
+    out: dict[tuple[int, str], list[Value]] = {}
+    for measure in wanted:
+        found = _path_scalars(organization, rows, measure["path"])
+        scalars = {
+            s.pk: s
+            for s in core_models.ScalarDataset.objects.filter(
+                pk__in={pk for held in found.values() for pk in held},
+                key=measure["source"]["key"],
+            ).only("pk", "magnitude", "unit", "code", "created_at")
+        }
+        for row in rows:
+            out[(row, measure["key"])] = [
+                Value(
+                    magnitude=scalars[pk].magnitude,
+                    unit=scalars[pk].unit,
+                    code=scalars[pk].code,
+                    at=scalars[pk].created_at,
+                    scalar=pk,
+                )
+                for pk in found.get(row, {})
+                if pk in scalars
+            ]
+    return out
+
+
+#: Members a column's value picker looks at: enough to see what lies there.
+OPTION_MEMBERS = 200
+
+
+@dataclasses.dataclass
+class ValueOption:
+    """A value found where a path ends: a scalar key, or a table's column."""
+
+    source: str
+    key: str
+    unit: str | None
+    #: How many of the members looked at have it.
+    members: int
+    low: float | None = None
+    high: float | None = None
+
+
+@dataclasses.dataclass
+class ValueOptions:
+    options: PathOptions
+    values: list[ValueOption]
+    #: How many members were looked at.
+    looked_at: int
+
+
+def value_options(
+    info: Info, project: models.Project, slot: str | None, raw_path: dict
+) -> ValueOptions:
+    """What a column down `raw_path` can read for the slot's members: the scalars and table
+    columns found where it ends, and what its next step can ask."""
+    if project.pk in blinding.view_of(info).projects:
+        raise ValueError(
+            f"You are blind to '{project.name}'; its owner writes its rules"
+        )
+    path = check_path(
+        info, raw_path, slot_kinds(project, slot), f"A column of '{project.name}'"
+    )
+    assert path is not None
+    page = sorted(design.subjects(project, slot))[:OPTION_MEMBERS]
+    organization = project.organization
+    values: dict[tuple[str, str], ValueOption] = {}
+    if path["steps"]:
+        scalars = _path_scalars(organization, page, path)
+    else:
+        about = _feature_scalars(organization.pk, page, {path["feature"]})  # pyright: ignore[reportAttributeAccessIssue]
+        events = _protocols({e for held in about.values() for e in held.values() if e})
+        scalars = {
+            row: {
+                pk: event
+                for pk, event in about.get((row, path["feature"]), {}).items()
+                if not path["protocol"]
+                or (event and events.get(event) == path["protocol"])
+            }
+            for row in page
+        }
+    rows_of: dict[int, set[int]] = defaultdict(set)
+    for row, held in scalars.items():
+        for pk in held:
+            rows_of[pk].add(row)
+    for pk, key, magnitude, unit in core_models.ScalarDataset.objects.filter(
+        pk__in=rows_of
+    ).values_list("pk", "key", "magnitude", "unit"):
+        option = values.setdefault(
+            ("SCALAR", key), ValueOption(source="SCALAR", key=key, unit=unit, members=0)
+        )
+        option.members += len(rows_of[pk])
+        if magnitude is not None:
+            option.low = magnitude if option.low is None else min(option.low, magnitude)
+            option.high = (
+                magnitude if option.high is None else max(option.high, magnitude)
+            )
+    found, _, _ = _path_tables(organization, page, path)
+    _, columns, _ = _tables_info({f.table for held in found.values() for f in held})
+    for held in found.values():
+        names = {
+            name: columns[f.table][name] for f in held for name in columns[f.table]
+        }
+        for name, unit in names.items():
+            option = values.setdefault(
+                ("TABLE", name),
+                ValueOption(source="TABLE", key=name, unit=unit, members=0),
+            )
+            option.members += 1
+    return ValueOptions(
+        options=path_options(organization, page, path),
+        values=sorted(values.values(), key=lambda v: (-v.members, v.source, v.key)),
+        looked_at=len(page),
+    )
+
+
+def cell_plans(
+    organization: "Organization", rows: list[int], measures: list[dict]
+) -> dict[tuple[int, str], tuple[CellPlan | None, list[str]]]:
+    """`(entity, measure key)` → what the client runs for a TABLE column down its own path, and why
+    there is nothing to run or it is in doubt."""
+    out: dict[tuple[int, str], tuple[CellPlan | None, list[str]]] = {}
+    for measure in measures:
+        path = measure.get("path")
+        if measure["source"]["type"] != "TABLE" or not path:
+            continue
+        found, notes, measured = _path_tables(organization, rows, path)
+        info_of, columns, _ = _tables_info(
+            {f.table for held in found.values() for f in held}
+        )
+        column, aggregate = measure["source"]["key"], measure["aggregate"]
+        for row in rows:
+            _, chosen, warnings = _choose(
+                found.get(row, []), info_of, notes.get(row, []), row in measured, path
+            )
+            out[(row, measure["key"])] = (None, warnings)
+            if chosen is None:
+                continue
+            held = columns[chosen.table]
+            if column not in held:
+                out[(row, measure["key"])] = (
+                    None,
+                    [*warnings, f"Its table has no column `{column}`"],
+                )
+                continue
+            count = aggregate == "COUNT"
+            try:
+                factor = 1.0 if count else _unit_factor(held[column], measure["unit"])
+            except ValueError as error:
+                out[(row, measure["key"])] = (None, [*warnings, f"`{column}`: {error}"])
+                continue
+            out[(row, measure["key"])] = (
+                CellPlan(
+                    found=chosen,
+                    store=info_of[chosen.table]["store_id"],
+                    sql=build_aggregate_sql(column, aggregate),
+                    column=column,
+                    factor=factor,
+                    unit=None if count else measure["unit"] or held[column],
+                    aggregate=aggregate,
+                ),
+                warnings,
+            )
+    return out
+
+
 def row_plans(
     info: Info,
     project: models.Project,
@@ -1013,48 +1328,23 @@ def row_plans(
     path: dict,
 ) -> dict[int, tuple[RowPlan | None, list[Found], list[str], dict[str, list[str]]]]:
     """Each row → its plan, the tables its path ends at, its warnings, and each TABLE column's own."""
-    wanted = [m for m in measures if m["source"]["type"] == "TABLE"]
+    wanted = [
+        m for m in measures if m["source"]["type"] == "TABLE" and not m.get("path")
+    ]
     found, notes, measured = _path_tables(project.organization, rows, path)
-    every = {f.table for held in found.values() for f in held}
-    info_of = {
-        row["pk"]: row
-        for row in core_models.TableDataset.objects.filter(pk__in=every).values(
-            "pk", "name", "created_at", "store_id"
-        )
-    }
-    columns: dict[int, dict[str, str | None]] = defaultdict(dict)
-    keys: dict[int, str] = {}
-    for table, column, unit, axis in (
-        core_models.Column.objects.filter(table_id__in=every)
-        .order_by("order")
-        .values_list("table_id", "name", "unit", "axis_type")
-    ):
-        columns[table][column] = unit
-        if axis == "INDEX":
-            keys.setdefault(table, column)
+    info_of, columns, keys = _tables_info(
+        {f.table for held in found.values() for f in held}
+    )
 
     out = {}
     for row in rows:
-        candidates = sorted(
-            found.get(row, []),
-            key=lambda f: (info_of[f.table]["created_at"], f.table),
+        candidates, chosen, warnings = _choose(
+            found.get(row, []), info_of, notes.get(row, []), row in measured, path
         )
-        warnings = list(dict.fromkeys(notes.get(row, [])))
         per_column: dict[str, list[str]] = {}
         out[row] = (None, candidates, warnings, per_column)
-        if not candidates:
-            warnings.append(
-                "The path finds no table under its data"
-                if row in measured
-                else f"No data measures its {path['feature']}"
-            )
+        if chosen is None:
             continue
-        if len(candidates) > 1 and path["pick"] == "ONLY":
-            warnings.append(
-                f"The path ends at {len(candidates)} tables and reads only one: narrow a step, or read the newest or oldest"
-            )
-            continue
-        chosen = candidates[-1 if path["pick"] == "LATEST" else 0]
         held = columns[chosen.table]
         planned = []
         for measure in wanted:
@@ -1154,6 +1444,8 @@ def table(
         ).values_list("entity_id", "feature"):
             marks[(entity, feature)] += 1
     planned = row_plans(info, project, page, own, path) if path else {}
+    down_values = _down_path_values(project.organization, page, own)
+    down_plans = cell_plans(project.organization, page, own)
     entities = models.Entity.objects.select_related("kind").in_bulk(page)
     rows = []
     for pk in page:
@@ -1170,6 +1462,12 @@ def table(
                 made.warnings += inside_warnings.get((pk, measure["key"]), [])
                 cells.append(made)
                 continue
+            if type_ == "TABLE" and measure.get("path"):
+                plan, warnings = down_plans.get((pk, measure["key"]), (None, []))
+                cells.append(
+                    Cell(measure=measure["key"], warnings=list(warnings), plan=plan)
+                )
+                continue
             if type_ == "TABLE":
                 cells.append(
                     Cell(
@@ -1182,7 +1480,9 @@ def table(
                     )
                 )
                 continue
-            if type_ == "SCALAR":
+            if type_ == "SCALAR" and measure.get("path"):
+                values = down_values.get((pk, measure["key"]), [])
+            elif type_ == "SCALAR":
                 values = scalar_values.get((pk, measure["key"]), [])
             elif type_ == "ATTRIBUTE":
                 found = _attribute_value(entities[pk], measure["source"]["key"])
@@ -1224,9 +1524,13 @@ def _withheld(
         type_, key = measure["source"]["type"], measure["source"]["key"]
         if type_ in ("ATTRIBUTE", "TABLE") and key in view.attribute_keys:
             out[measure["key"]] = f"Withheld: you are blind to `{key}`"
+        elif (measure.get("path") or {}).get("protocol") in view.protocols:
+            out[measure["key"]] = (
+                "Withheld: its path follows a protocol you are blind to"
+            )
         elif type_ == "SCALAR" and measure.get("protocol") in view.protocols:
             out[measure["key"]] = "Withheld: it reads a protocol you are blind to"
-        elif type_ == "TABLE" and path_hidden:
+        elif type_ == "TABLE" and path_hidden and not measure.get("path"):
             out[measure["key"]] = (
                 "Withheld: the rows' path follows a protocol you are blind to"
             )

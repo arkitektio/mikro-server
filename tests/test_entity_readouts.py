@@ -848,3 +848,56 @@ async def test_the_owner_sees_which_names_give_the_condition_away(
         }
     ], "a word of the condition, matched whole: `kosmos` is in no name"
     assert "owner" in await refused(bot_context, LEAKS, {"project": project})
+
+
+VALUES = """
+query V($project: ID!, $path: ReadoutPathInput!) {
+  readoutValues(project: $project, path: $path) { values { source key unit members low high } lookedAt }
+}
+"""
+
+
+async def test_a_column_reads_the_scalar_its_path_ends_at(
+    authenticated_context: HttpContext,
+) -> None:
+    """A column is a path down from the member's measured data: the picker offers what lies
+    there, and the cell reads the scalar of the key picked."""
+    ctx = authenticated_context
+    slice_, _, project = await slice_study(ctx)
+    image, _ = await measured_data(ctx, slice_)
+    await scalar(ctx, 34, "µm", kind="DATASET", dataset=str(image.pk))
+    down = {
+        "feature": "lesion",
+        "steps": [{"kinds": ["SCALAR_DATASET"], "direct": True}],
+    }
+
+    offered = (await run(ctx, VALUES, {"project": project, "path": down}))[
+        "readoutValues"
+    ]
+    assert offered["lookedAt"] == 1
+    assert offered["values"] == [
+        {
+            "source": "SCALAR",
+            "key": LENGTH,
+            "unit": "µm",
+            "members": 1,
+            "low": 34.0,
+            "high": 34.0,
+        }
+    ]
+
+    draft = {
+        "measures": [
+            {
+                "key": "length",
+                "source": "SCALAR",
+                "sourceKey": LENGTH,
+                "unit": "nm",
+                "path": down,
+            }
+        ]
+    }
+    read = (await run(ctx, PLANNED, {"project": project, "draft": draft}))[
+        "readoutTable"
+    ]
+    assert read["rows"][0]["cells"][0]["value"] == 34000.0

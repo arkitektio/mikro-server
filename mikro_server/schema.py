@@ -485,6 +485,10 @@ class Query:
         resolver=entity_types.readout_table,
         description="A project's readout read now: one row per member (a slot's), one value per measure, with warnings where a value is missing or doubtful; TABLE columns come as each member's plan, whose rows are the table's rows. Values are worked out on every read; a blinded user reads it coded. Paged by member",
     )
+    readout_values = field(
+        resolver=entity_types.readout_values,
+        description="(Its owner) What a readout column down `path` can read for the slot's members: the scalar keys and table columns found where it ends (with how many members have each), and what its next step can ask",
+    )
     blinding_leaks = field(
         resolver=entity_types.blinding_leaks,
         description="(Its owner) Data about a project's members whose name holds a word of its condition -- a group's name, what decides it, what a blinded protocol recorded -- matched word by word: what to rename before a blinded user reads it",

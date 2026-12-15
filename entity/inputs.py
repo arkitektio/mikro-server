@@ -59,6 +59,44 @@ class ReadoutRangeInput:
 
 
 @strawberry.input(
+    description="A readout's rows as a path: from the data that MEASURES each member's `feature`, down its lineage step by step (the lineage page's steps), to the table TABLE columns read -- a step's match, or the table a matched mask's labels key"
+)
+class ReadoutPathInput:
+    feature: str = strawberry.field(
+        default="general",
+        description="The member's feature whose measured data the path starts at",
+    )
+    protocol: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="Only data recorded by a measurement following this protocol",
+    )
+    steps: list[LineageStepInput] = strawberry.field(default_factory=list)
+    pick: enums.ReadoutPick = strawberry.field(
+        default=enums.ReadoutPick.ONLY,
+        description="Which table when the path ends at several: ONLY warns and reads none",
+    )
+
+
+def path_of(path: ReadoutPathInput | None) -> dict | None:
+    if path is None:
+        return None
+    return {
+        "feature": path.feature,
+        "protocol": str(path.protocol) if path.protocol else None,
+        "steps": [
+            {
+                "app": step.app,
+                "action": step.action,
+                "kinds": [k.value for k in step.kinds] if step.kinds else None,
+                "direct": step.direct,
+            }
+            for step in path.steps
+        ],
+        "pick": path.pick.value,
+    }
+
+
+@strawberry.input(
     description="One measure of a readout: what it reads, on which feature, and how it makes one value"
 )
 class ReadoutMeasureInput:
@@ -95,6 +133,10 @@ class ReadoutMeasureInput:
         default=None,
         description="Within INSIDE: the kind whose feature the places are (an AIS is a Neuron's)",
     )
+    path: ReadoutPathInput | None = strawberry.field(
+        default=None,
+        description="(SCALAR, TABLE) Where its value lies: from the data measuring its feature, down these steps (the feature and protocol are the path's). A TABLE column without one, or down the rows' own path, reads the rows' table row by row",
+    )
 
 
 def measures_of(items: list[ReadoutMeasureInput]) -> list[dict]:
@@ -111,47 +153,10 @@ def measures_of(items: list[ReadoutMeasureInput]) -> list[dict]:
             "range": {"min": m.range.min, "max": m.range.max} if m.range else None,
             "within": m.within.value,
             "kind": str(m.kind) if m.kind else None,
+            "path": path_of(m.path),
         }
         for m in items
     ]
-
-
-@strawberry.input(
-    description="A readout's rows as a path: from the data that MEASURES each member's `feature`, down its lineage step by step (the lineage page's steps), to the table TABLE columns read -- a step's match, or the table a matched mask's labels key"
-)
-class ReadoutPathInput:
-    feature: str = strawberry.field(
-        default="general",
-        description="The member's feature whose measured data the path starts at",
-    )
-    protocol: strawberry.ID | None = strawberry.field(
-        default=None,
-        description="Only data recorded by a measurement following this protocol",
-    )
-    steps: list[LineageStepInput] = strawberry.field(default_factory=list)
-    pick: enums.ReadoutPick = strawberry.field(
-        default=enums.ReadoutPick.ONLY,
-        description="Which table when the path ends at several: ONLY warns and reads none",
-    )
-
-
-def path_of(path: ReadoutPathInput | None) -> dict | None:
-    if path is None:
-        return None
-    return {
-        "feature": path.feature,
-        "protocol": str(path.protocol) if path.protocol else None,
-        "steps": [
-            {
-                "app": step.app,
-                "action": step.action,
-                "kinds": [k.value for k in step.kinds] if step.kinds else None,
-                "direct": step.direct,
-            }
-            for step in path.steps
-        ],
-        "pick": path.pick.value,
-    }
 
 
 @strawberry.input(

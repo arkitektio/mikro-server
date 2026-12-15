@@ -1,4 +1,4 @@
-"""The DuckDB statement a readout's TABLE columns run over the table a member's path ends at.
+"""The DuckDB statements a readout's TABLE columns run over the tables its paths end at.
 
 Built here, carried by the plan: Orkestrator, the Python client and any export run the same
 statement and build none of their own. The one parameter is the Parquet URL (the executor's
@@ -26,3 +26,22 @@ def build_rows_sql(columns: list[str], key: str | None) -> str:
             f"TRY_CAST({target} AS VARCHAR) AS c{index}",
         ]
     return f"SELECT {', '.join(parts)} FROM read_parquet(?)"
+
+
+NUMERIC = {"MEAN": "avg", "MEDIAN": "median", "MIN": "min", "MAX": "max", "SUM": "sum"}
+
+
+def build_aggregate_sql(column: str, aggregate: str) -> str:
+    """One row for a member: `v0` the column made one value, `c0` its text (ONLY), `n` the rows."""
+    target = quote_identifier(column)
+    number = f"TRY_CAST({target} AS DOUBLE)"
+    if aggregate == "COUNT":
+        value, code = f"CAST(COUNT({target}) AS DOUBLE)", "NULL"
+    elif aggregate == "ONLY":
+        value = f"CASE WHEN COUNT(*) = 1 THEN max({number}) END"
+        code = f"CASE WHEN COUNT(*) = 1 THEN max(TRY_CAST({target} AS VARCHAR)) END"
+    elif aggregate in NUMERIC:
+        value, code = f"{NUMERIC[aggregate]}({number})", "NULL"
+    else:
+        raise ValueError(f"A table column does not {aggregate}")
+    return f"SELECT {value} AS v0, {code} AS c0, COUNT(*) AS n FROM read_parquet(?)"

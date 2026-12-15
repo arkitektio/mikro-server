@@ -48,7 +48,7 @@ from entity import (
     storage,
 )
 from entity.identity_types import Identity, identity_of
-from entity.inputs import ReadoutDraftInput, measures_of, path_of
+from entity.inputs import ReadoutDraftInput, ReadoutPathInput, measures_of, path_of
 from kanne_server import scalars as kanne_scalars
 from optikit.types import ChannelSpectrum
 
@@ -2137,6 +2137,9 @@ class ReadoutMeasure:
     kind: strawberry.ID | None = strawberry.field(
         description="Within INSIDE: the kind whose feature the places are"
     )
+    path: "ReadoutPath | None" = strawberry.field(
+        description="(SCALAR, TABLE) Where its value lies, down from the data measuring its feature; none: about the feature itself, or (TABLE) the rows' table, row by row"
+    )
 
     @classmethod
     def of(cls, spec: dict) -> "ReadoutMeasure":
@@ -2156,6 +2159,7 @@ class ReadoutMeasure:
             else None,
             within=enums.ReadoutWithin(spec.get("within") or "SELF"),
             kind=strawberry.ID(spec["kind"]) if spec.get("kind") else None,
+            path=ReadoutPath.of(spec.get("path")),
         )
 
 
@@ -2303,6 +2307,68 @@ class ReadoutPathOptions:
 
 
 @strawberry.type(
+    description="What a client runs for one member's TABLE column down its own path: `sql` over the table's Parquet, its URL the one parameter; one result row, `v0` the value (`v0 * factor` in `unit`), `c0` its text, `n` the rows read"
+)
+class ReadoutCellPlan:
+    found: ReadoutCandidate
+    store: strawberry.ID
+    sql: str
+    column: str
+    factor: float
+    unit: str | None
+    aggregate: enums.ReadoutAggregate
+
+
+@strawberry.type(
+    description="A value found where a column's path ends: a scalar key, or a column of a table"
+)
+class ReadoutValueOption:
+    source: enums.ReadoutSource = strawberry.field(description="SCALAR or TABLE")
+    key: str = strawberry.field(description="The scalars' key, or the column's name")
+    unit: str | None
+    members: int = strawberry.field(description="How many members looked at have it")
+    low: float | None = strawberry.field(description="(SCALAR) The least found")
+    high: float | None = strawberry.field(description="(SCALAR) The most found")
+
+
+@strawberry.type(
+    description="What a column down a path can read, and where it can go next"
+)
+class ReadoutValues:
+    options: ReadoutPathOptions
+    values: list[ReadoutValueOption]
+    looked_at: int = strawberry.field(description="How many members were looked at")
+
+
+def readout_values(
+    info: Info,
+    project: strawberry.ID,
+    path: ReadoutPathInput,
+    slot: str | None = None,
+) -> ReadoutValues:
+    found = get_for_org(models.Project, info, pk=project)
+    got = readouts.value_options(info, found, slot, path_of(path) or {})
+    return ReadoutValues(
+        options=ReadoutPathOptions(
+            apps=got.options.apps,
+            kinds=[LineageNodeKind(k) for k in got.options.kinds],
+        ),
+        values=[
+            ReadoutValueOption(
+                source=enums.ReadoutSource(v.source),
+                key=v.key,
+                unit=v.unit,
+                members=v.members,
+                low=v.low,
+                high=v.high,
+            )
+            for v in got.values
+        ],
+        looked_at=got.looked_at,
+    )
+
+
+@strawberry.type(
     description="One measure's value for one row, with what is wrong with it"
 )
 class ReadoutCell:
@@ -2316,6 +2382,10 @@ class ReadoutCell:
     )
     scalars: list[strawberry.ID] = strawberry.field(
         description="The scalars it was made of"
+    )
+    plan: "ReadoutCellPlan | None" = strawberry.field(
+        default=None,
+        description="(A TABLE column down its own path) What the client runs for its value",
     )
 
 
@@ -2389,7 +2459,10 @@ def readout_table(
         else None,
     )
     entities = models.Entity.objects.in_bulk([row.entity for row in found.rows])
-    founds = [f for row in found.rows for f in row.candidates]
+    founds = [
+        *(f for row in found.rows for f in row.candidates),
+        *(c.plan.found for row in found.rows for c in row.cells if c.plan),
+    ]
     tables = core_models.TableDataset.objects.select_related(
         "creator_client__release__app"
     ).in_bulk({f.table for f in founds})
@@ -2478,6 +2551,17 @@ def readout_table(
                         count=c.count,
                         warnings=c.warnings,
                         scalars=[strawberry.ID(str(pk)) for pk in c.scalars],
+                        plan=ReadoutCellPlan(
+                            found=candidate(c.plan.found),
+                            store=strawberry.ID(str(c.plan.store)),
+                            sql=c.plan.sql,
+                            column=c.plan.column,
+                            factor=c.plan.factor,
+                            unit=c.plan.unit,
+                            aggregate=enums.ReadoutAggregate(c.plan.aggregate),
+                        )
+                        if c.plan
+                        else None,
                     )
                     for c in row.cells
                 ],
