@@ -19,7 +19,10 @@ the row is of: shapes classified as (or marking) a feature of another kind (an A
 lying on an image of the sample. A shape lies on the image it was traced on, else on the images it
 is spatially inside; one on data of several things counts for none of them, with a warning.
 
-A blinded user reads no values: the readout is what the blinding protects.
+A user blind to the project reads it *coded*: its members by code and in code order, without
+groups, and without any column reading what the blinding hides (a blinded attribute, a protocol
+deciding groups or blinded, a path filtered by one); the tables a path ends at go unnamed. The
+values themselves stay visible -- measuring blind is the point. Only its owner writes its rules.
 """
 
 import dataclasses
@@ -150,6 +153,8 @@ def check_measures(
             raise ValueError(
                 f"{name}: no kind it reads ({', '.join(k.label for k in kinds)}) declares a feature `{feature}`"
             )
+        if type_ in ("ATTRIBUTE", "TABLE") and source_key in view.attribute_keys:
+            raise ValueError(f"{name}: you are blind to `{source_key}`")
         if type_ == "ATTRIBUTE" and kinds:
             declared = {a["key"] for kind in kinds for a in kind.attributes or []}
             if source_key not in declared:
@@ -412,8 +417,9 @@ class PathOptions:
 class Table:
     readout: models.ProjectReadout | None
     total: int
-    withheld: bool
     rows: list[Row]
+    #: Whether the reader is blind to the project: members coded, no groups, some columns withheld.
+    coded: bool = False
     #: The measures read, in column order: the version's, or the draft's as checked.
     measures: list[dict] = dataclasses.field(default_factory=list)
     #: The row path read, as checked.
@@ -1105,7 +1111,13 @@ def table(
     slot = readout.slot if readout else None
     measures: list[dict] = readout.measures if readout else []
     path: dict | None = readout.path if readout else None
+    view = blinding.view_of(info)
+    coded = project.pk in view.projects
     if draft is not None:
+        if coded:
+            raise ValueError(
+                f"You are blind to '{project.name}'; its owner writes its rules"
+            )
         slot = draft[0]
         kinds = slot_kinds(project, slot)
         what = f"Draft readout of '{project.name}'"
@@ -1113,29 +1125,25 @@ def table(
         measures = check_measures(info, draft[1], kinds, what, path=path)
         readout = None
     every = sorted(design.subjects(project, slot))
-    rest = (
-        [pk for pk in every if pk > after]
-        if after is not None
-        else every[max(offset, 0) :]
-    )
+    if coded:
+        # By code, never by id: ids follow the order members were made, which may be the groups'.
+        codes = blinding.assign_codes(project, every)
+        every.sort(key=lambda pk: (len(codes[pk]), codes[pk]))
+    start = every.index(after) + 1 if after is not None and after in every else None
+    rest = every[start:] if start is not None else every[max(offset, 0) :]
     page = rest[: max(0, min(limit, MAX_ROWS))]
-    if project.pk in blinding.view_of(info).projects:
-        return Table(
-            readout=readout,
-            total=len(every),
-            withheld=True,
-            rows=[Row(entity=pk, groups=[], cells=[]) for pk in page],
-            measures=measures,
-            path=path,
-        )
-    groups = design.group_members(project)
-    own = [m for m in measures if not _inside(m)]
+    withheld = _withheld(view, measures, path) if coded else {}
+    if path and coded and path.get("protocol") in view.protocols:
+        path = None
+    groups = {} if coded else design.group_members(project)
+    read = [m for m in measures if m["key"] not in withheld]
+    own = [m for m in read if not _inside(m)]
     scalar_values = _scalar_values(project.organization_id, page, own)  # pyright: ignore[reportAttributeAccessIssue]
     inside_values, inside_warnings = _inside_values(
         info,
         project.organization_id,  # pyright: ignore[reportAttributeAccessIssue]
         page,
-        measures,
+        read,
     )
     marks: dict[tuple[int, str], int] = defaultdict(int)
     if any(m["source"]["type"] == "MARKS" for m in own):
@@ -1150,6 +1158,11 @@ def table(
         cells = []
         for measure in measures:
             type_ = measure["source"]["type"]
+            if measure["key"] in withheld:
+                cells.append(
+                    Cell(measure=measure["key"], warnings=[withheld[measure["key"]]])
+                )
+                continue
             if _inside(measure):
                 made = cell(measure, inside_values.get((pk, measure["key"]), []))
                 made.warnings += inside_warnings.get((pk, measure["key"]), [])
@@ -1189,7 +1202,7 @@ def table(
     return Table(
         readout=readout,
         total=len(every),
-        withheld=False,
+        coded=coded,
         rows=rows,
         measures=measures,
         path=path,
@@ -1197,6 +1210,25 @@ def table(
         if draft is not None
         else None,
     )
+
+
+def _withheld(
+    view: "blinding.View", measures: list[dict], path: dict | None
+) -> dict[str, str]:
+    """Measure key → why a blind reader gets no column: it reads what the blinding hides."""
+    out = {}
+    path_hidden = bool(path and path.get("protocol") in view.protocols)
+    for measure in measures:
+        type_, key = measure["source"]["type"], measure["source"]["key"]
+        if type_ in ("ATTRIBUTE", "TABLE") and key in view.attribute_keys:
+            out[measure["key"]] = f"Withheld: you are blind to `{key}`"
+        elif type_ == "SCALAR" and measure.get("protocol") in view.protocols:
+            out[measure["key"]] = "Withheld: it reads a protocol you are blind to"
+        elif type_ == "TABLE" and path_hidden:
+            out[measure["key"]] = (
+                "Withheld: the rows' path follows a protocol you are blind to"
+            )
+    return out
 
 
 def record_export(

@@ -37,7 +37,7 @@ mutation S($input: SetProjectReadoutInput!) {
 TABLE = """
 query T($project: ID!, $version: Int) {
   readoutTable(project: $project, version: $version) {
-    total withheld readout { version measures { key } }
+    total coded readout { version measures { key } }
     rows { entity { id } groups cells { measure value unit code count warnings scalars } }
   }
 }
@@ -199,7 +199,7 @@ async def test_a_feature_is_read_from_its_data_its_shapes_and_the_data_measured_
     )
     assert set_["setProjectReadout"]["version"] == 1
     table = await read(ctx, project)
-    assert (table["total"], table["withheld"]) == (1, False)
+    assert (table["total"], table["coded"]) == (1, False)
     got = cells(table)
     mean = got["length"]
     assert (round(mean["value"], 6), mean["unit"], mean["count"]) == (32.0, "µm", 3)
@@ -330,8 +330,14 @@ async def test_versions_are_kept_the_owner_sets_them_and_the_blinded_read_no_val
         {"input": {"id": project, "blind": ["2"]}},
     )
     blind = await read(bot_context, project)
-    assert blind["withheld"] is True
-    assert blind["rows"][0]["cells"] == [] and blind["rows"][0]["groups"] == []
+    assert blind["coded"] is True
+    assert blind["rows"][0]["groups"] == [], "no groups to a blind reader"
+    assert [c["measure"] for c in blind["rows"][0]["cells"]] == ["a"], (
+        "the values stay: measuring blind is the point"
+    )
+    assert "owner writes its rules" in await refused(
+        bot_context, PLANNED, {"project": project, "draft": {"measures": []}}
+    )
 
 
 KIND_MEASURES = """
@@ -498,7 +504,7 @@ async def test_an_export_names_the_version_it_read_and_pages_by_entity(
 async def test_an_agent_reads_as_blind_as_whoever_asked(
     authenticated_context: HttpContext,
 ) -> None:
-    """The owner's agent, working on a task a blinded user started, reads no values."""
+    """The owner's agent, working on a task a blinded user started, reads the project coded."""
     from types import SimpleNamespace
 
     from koherent.vars import current_provenance
@@ -511,13 +517,13 @@ async def test_an_agent_reads_as_blind_as_whoever_asked(
         "mutation D($input: DesignProjectInput!) { designProject(input: $input) { id } }",
         {"input": {"id": project, "blind": ["2"]}},
     )
-    assert (await read(owner, project))["withheld"] is False
+    assert (await read(owner, project))["coded"] is False
 
     # The agent's next call: a fresh request, so a fresh view.
     owner._loaders.clear()
     token = current_provenance.set(SimpleNamespace(sub="1", rcb="2"))  # type: ignore[arg-type]
     try:
-        assert (await read(owner, project))["withheld"] is True
+        assert (await read(owner, project))["coded"] is True
     finally:
         current_provenance.reset(token)
 

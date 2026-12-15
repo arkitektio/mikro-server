@@ -2251,11 +2251,24 @@ class ReadoutTrailNode:
     description="A table a row's path ends at, and the way to it: the measured data first, the table last"
 )
 class ReadoutCandidate:
-    table: core_types.TableDataset
-    event: "Event | None" = strawberry.field(
-        description="The measurement the data was taken in"
+    id: strawberry.ID = strawberry.field(description="The table's id")
+    name: str = strawberry.field(
+        description="The table's name; to a reader blind to the project, `Table n`"
     )
-    trail: list[ReadoutTrailNode]
+    app: str | None = strawberry.field(
+        description="The app it was made with; none to a blind reader"
+    )
+    version: str | None = strawberry.field(description="That app's release")
+    created_at: datetime.datetime
+    table: core_types.TableDataset | None = strawberry.field(
+        description="The table itself; none to a reader blind to the project"
+    )
+    event: "Event | None" = strawberry.field(
+        description="The measurement the data was taken in; none to a blind reader"
+    )
+    trail: list[ReadoutTrailNode] = strawberry.field(
+        description="The way down, the measured data first; unnamed to a blind reader"
+    )
 
 
 @strawberry.type(
@@ -2337,9 +2350,9 @@ class ReadoutTable:
     options: ReadoutPathOptions | None = strawberry.field(
         description="(A draft) What its path's steps can ask"
     )
-    total: int = strawberry.field(description="How many rows it has in all")
-    withheld: bool = strawberry.field(
-        description="Whether you are blind to the project: its rows come without values or groups"
+    total: int = strawberry.field(description="How many members it reads in all")
+    coded: bool = strawberry.field(
+        description="Whether you are blind to the project: its members come coded and in code order, without groups, and columns reading what the blinding hides come withheld; the values stay"
     )
     rows: list[ReadoutRow]
 
@@ -2376,7 +2389,9 @@ def readout_table(
     )
     entities = models.Entity.objects.in_bulk([row.entity for row in found.rows])
     founds = [f for row in found.rows for f in row.candidates]
-    tables = core_models.TableDataset.objects.in_bulk({f.table for f in founds})
+    tables = core_models.TableDataset.objects.select_related(
+        "creator_client__release__app"
+    ).in_bulk({f.table for f in founds})
     events = models.Event.objects.in_bulk({f.event for f in founds if f.event})
     by_kind: dict[str, set[int]] = defaultdict(set)
     for f in founds:
@@ -2391,15 +2406,28 @@ def readout_table(
         ):
             names[(kind, pk)] = name or ""
 
+    coded = found.coded
+    numbers: dict[int, int] = {}
+
     def candidate(f: readouts.Found) -> ReadoutCandidate:
+        table = tables[f.table]
+        release = getattr(table.creator_client, "release", None)
+        number = numbers.setdefault(f.table, len(numbers) + 1)
         return ReadoutCandidate(
-            table=cast(core_types.TableDataset, tables[f.table]),
-            event=cast("Event", events[f.event]) if f.event in events else None,
+            id=strawberry.ID(str(f.table)),
+            name=f"Table {number}" if coded else table.name,
+            app=None if coded or release is None else release.app.identifier,
+            version=None if coded or release is None else release.version,
+            created_at=table.created_at,
+            table=None if coded else cast(core_types.TableDataset, table),
+            event=None
+            if coded or f.event not in events
+            else cast("Event", events[f.event]),
             trail=[
                 ReadoutTrailNode(
                     kind=LineageNodeKind(kind),
                     id=strawberry.ID(str(pk)),
-                    name=names.get((kind, pk), ""),
+                    name="" if coded else names.get((kind, pk), ""),
                 )
                 for kind, pk in f.trail
             ],
@@ -2434,7 +2462,7 @@ def readout_table(
         else None,
         readout=ProjectReadout.of(found.readout) if found.readout else None,
         total=found.total,
-        withheld=found.withheld,
+        coded=found.coded,
         rows=[
             ReadoutRow(
                 entity=cast("Entity", entities[row.entity]),
