@@ -18,7 +18,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from core import derived, enums, models, scalars, types
 from core.creation import CreationContext
-from core.inputs.coords import AxisInputModel, DerivedFromInput, DerivedFromSpec
+from core.input_unions import prose_errors
+from core.inputs.coords import (
+    JUDGED_FROM_DESCRIPTION,
+    AxisInputModel,
+    DerivedFromInput,
+    DerivedFromSpec,
+    DerivedSources,
+)
 from core.inputs.file_link import SourceFileInput, SourceFileInputModel
 from core.inputs.identification import IdentificationInput, IdentificationSpec
 from core.logic import coordinate_system as coordinate_system_logic
@@ -30,7 +37,7 @@ from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
 from core.logic import identification as identification_logic
 from core.logic import tables as tables_logic
-from core.mutations._generic import make_delete, self_owner
+from core.mutations._generic import assert_app_may_judge, make_delete, self_owner
 from core.mutations.array_dataset import (
     CoordinateAnchorInput,
     CoordinateAnchorInputModel,
@@ -205,9 +212,8 @@ class CreateTableDatasetInputModel(BaseModel):
     anchors: list[CoordinateAnchorInputModel] | None = None
 
 
-class CreateDerivedTableDatasetInputModel(BaseModel):
+class CreateDerivedTableDatasetInputModel(DerivedSources):
     key: str
-    derived_from: list[DerivedFromSpec]
     data: str
     columns: list[ColumnInputModel] = Field(default_factory=list)
     description: str | None = None
@@ -259,6 +265,7 @@ class CreateTableDatasetInput:
     )
 
 
+@prose_errors
 @kante.pydantic_input(
     CreateDerivedTableDatasetInputModel,
     description="Input for creating a table dataset computed from other data: named `<primary source> › <key>` and filed with its primary source. Otherwise as `CreateTableDatasetInput`",
@@ -269,8 +276,12 @@ class CreateDerivedTableDatasetInput:
     key: scalars.DerivationKey = strawberry.field(
         description="What your app calls this output: a literal, never built from data"
     )
-    derived_from: list[DerivedFromInput] = strawberry.field(
-        description="What this table was computed from -- the instance mask its rows were segmented out of, say. One entry per source; the first is the primary parent. Each names its source and how the table's own space relates to that source's: **omit the transform and the edge is UNMAPPABLE**, which records the lineage and claims no geometry, the truth for a measurement table whose rows are not anywhere. To place a localization table, state a mappable kind. Registering the table's space into a scene is a separate step: createTransformation, then the layer"
+    derived_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None,
+        description="What this table was computed from -- the instance mask its rows were segmented out of, say. One entry per source; the first is the primary parent. Each names its source and how the table's own space relates to that source's: **omit the transform and the edge is UNMAPPABLE**, which records the lineage and claims no geometry, the truth for a measurement table whose rows are not anywhere. To place a localization table, state a mappable kind. Registering the table's space into a scene is a separate step: createTransformation, then the layer",
+    )
+    judged_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None, description=JUDGED_FROM_DESCRIPTION
     )
     data: scalars.ParquetLike = strawberry.field(
         description="The uploaded Parquet store holding the rows. Upload it through the normal parquet path (requestParquetUpload) and pass the store id here"
@@ -676,14 +687,18 @@ def create_derived_table_dataset(
         **{
             field: getattr(derived, field)
             for field in type(derived).model_fields
-            if field != "key"
+            if field not in ("key", "judged_from")
         },
     )
-    return _create_table_dataset(info, model, key=derived.key)
+    assert_app_may_judge(info, derived.origin)
+    return _create_table_dataset(info, model, key=derived.key, origin=derived.origin)
 
 
 def _create_table_dataset(
-    info: Info, model: CreateTableDatasetInputModel, key: str = derivation_key.ROOT
+    info: Info,
+    model: CreateTableDatasetInputModel,
+    key: str = derivation_key.ROOT,
+    origin: str = enums.OriginChoices.COMPUTED.value,
 ) -> types.TableDataset:
     """Create a table dataset, its owned coordinate system, and (optionally) its lineage edge."""
     ctx = CreationContext.from_info(info)
@@ -803,6 +818,7 @@ def _create_table_dataset(
             own_system=system,
             derived_from=model.derived_from or [],
             ctx=ctx,
+            origin=origin,
         )
         file_link_logic.write_file_links(
             info, container=dataset, source_files=model.source_files or [], ctx=ctx

@@ -33,7 +33,7 @@ from core.logic import annotation_index, annotation_lineage
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import deletion as deletion_logic
 from core.logic import graph as graph_logic
-from core.mutations._generic import make_delete, self_owner
+from core.mutations._generic import assert_app_may_judge, make_delete, self_owner
 from core.scoping import get_for_org, get_in_org_unshared
 from mikro_server.contract import ANNOTATOR, EDITOR
 
@@ -379,6 +379,7 @@ def create_annotation(
         )
 
     origin = annotation_lineage.origin_of(model.derived_from, model.judged_from)
+    assert_app_may_judge(info, origin.origin)
     sources = annotation_lineage.resolve_sources(
         info,
         child_kind=model.kind.value,
@@ -535,6 +536,7 @@ def _replace_judged_on(
         raise ValueError(
             f"Annotation {annotation.pk} was computed, so it was judged on nothing: `judgedOn` is for a shape a person drew"
         )
+    assert_app_may_judge(info, annotation.origin)
     resolved = annotation_lineage.resolve_sources(
         info,
         child_kind=annotation.kind,
@@ -689,6 +691,8 @@ def create_annotations(
         )
         for index, spec in enumerate(model.annotations)
     ]
+    for origin in origins:
+        assert_app_may_judge(info, origin.origin)
     sources = [
         annotation_lineage.resolve_sources(
             info,

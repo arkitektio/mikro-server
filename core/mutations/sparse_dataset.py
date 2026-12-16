@@ -31,7 +31,14 @@ from pydantic import BaseModel, Field
 
 from core import derived, enums, models, scalars, types
 from core.creation import CreationContext
-from core.inputs.coords import AxisInputModel, DerivedFromInput, DerivedFromSpec
+from core.input_unions import prose_errors
+from core.inputs.coords import (
+    JUDGED_FROM_DESCRIPTION,
+    AxisInputModel,
+    DerivedFromInput,
+    DerivedFromSpec,
+    DerivedSources,
+)
 from core.inputs.file_link import SourceFileInput, SourceFileInputModel
 from core.inputs.sparse import SparseAxisInput, SparseAxisInputModel
 from core.logic import coordinate_system as coordinate_system_logic
@@ -41,7 +48,7 @@ from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
 from core.logic import identification as identification_logic
-from core.mutations._generic import make_delete, self_owner
+from core.mutations._generic import assert_app_may_judge, make_delete, self_owner
 from core.mutations.array_dataset import (
     CoordinateAnchorInput,
     CoordinateAnchorInputModel,
@@ -78,9 +85,8 @@ class CreateSparseDatasetInputModel(BaseModel):
     anchors: list[CoordinateAnchorInputModel] | None = None
 
 
-class CreateDerivedSparseDatasetInputModel(BaseModel):
+class CreateDerivedSparseDatasetInputModel(DerivedSources):
     key: str
-    derived_from: list[DerivedFromSpec]
     store: str
     axes: list[SparseAxisInputModel] = Field(default_factory=list)
     description: str | None = None
@@ -133,6 +139,7 @@ class CreateSparseDatasetInput:
     )
 
 
+@prose_errors
 @kante.pydantic_input(
     CreateDerivedSparseDatasetInputModel,
     description="Input for creating a sparse dataset computed from other data: named `<primary source> › <key>` and filed with its primary source. Otherwise as `CreateSparseDatasetInput`",
@@ -143,8 +150,11 @@ class CreateDerivedSparseDatasetInput:
     key: scalars.DerivationKey = strawberry.field(
         description="What your app calls this output: a literal, never built from data"
     )
-    derived_from: list[DerivedFromInput] = strawberry.field(
-        description="The data this matrix was computed from"
+    derived_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None, description="The data this matrix was computed from"
+    )
+    judged_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None, description=JUDGED_FROM_DESCRIPTION
     )
     store: scalars.SporadikLike = strawberry.field(
         description=(
@@ -300,14 +310,18 @@ def create_derived_sparse_dataset(
         **{
             field: getattr(derived, field)
             for field in type(derived).model_fields
-            if field != "key"
+            if field not in ("key", "judged_from")
         },
     )
-    return _create_sparse_dataset(info, model, key=derived.key)
+    assert_app_may_judge(info, derived.origin)
+    return _create_sparse_dataset(info, model, key=derived.key, origin=derived.origin)
 
 
 def _create_sparse_dataset(
-    info: Info, model: CreateSparseDatasetInputModel, key: str = derivation_key.ROOT
+    info: Info,
+    model: CreateSparseDatasetInputModel,
+    key: str = derivation_key.ROOT,
+    origin: str = enums.OriginChoices.COMPUTED.value,
 ) -> types.SparseDataset:
     """Create a sparse dataset, its owned coordinate system, and the edges identifying its axes."""
     ctx = CreationContext.from_info(info)
@@ -404,6 +418,7 @@ def _create_sparse_dataset(
             own_system=system,
             derived_from=model.derived_from or [],
             ctx=ctx,
+            origin=origin,
         )
         file_link_logic.write_file_links(
             info, container=dataset, source_files=model.source_files or [], ctx=ctx

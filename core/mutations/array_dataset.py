@@ -11,11 +11,13 @@ from pydantic import BaseModel, Field, model_validator
 
 from core import derived, enums, models, scalars, types
 from core.creation import CreationContext
+from core.input_unions import prose_errors
 from core.inputs.coords import (
+    JUDGED_FROM_DESCRIPTION,
     AxisInput,
     AxisInputModel,
     DerivedFromInput,
-    DerivedFromSpec,
+    DerivedSources,
 )
 from core.inputs.display import DefaultDisplayInput, DefaultDisplayInputModel
 from core.inputs.file_link import SourceFileInput, SourceFileInputModel
@@ -28,7 +30,12 @@ from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
 from core.logic import instrument as instrument_logic
 from core.logic import scene as scene_logic
-from core.mutations._generic import assert_can_delete, make_delete, self_owner
+from core.mutations._generic import (
+    assert_app_may_judge,
+    assert_can_delete,
+    make_delete,
+    self_owner,
+)
 from core.scoping import get_for_org
 from ctkit.inputs import CtStateInput
 from ctkit.models import CtStateInputModel, CtStateModel
@@ -515,12 +522,11 @@ class CreateDatasetInputModel(BaseModel):
     source_files: list[SourceFileInputModel] | None = None
 
 
-class CreateDerivedDatasetInputModel(BaseModel):
+class CreateDerivedDatasetInputModel(DerivedSources):
     data: str
     scales: list[ScaleInputModel] = Field(default_factory=list)
     key: str
     axes: list[AxisInputModel]
-    derived_from: list[DerivedFromSpec]
     anchors: list[CoordinateAnchorInputModel] | None = None
 
 
@@ -560,6 +566,7 @@ class CreateArrayDatasetInput:
     )
 
 
+@prose_errors
 @kante.pydantic_input(
     CreateDerivedDatasetInputModel,
     description="Input type for creating an array dataset computed from other data. It has no name of its own -- it is named `<primary source> › <key>` and filed with its primary source -- and says what its app calls it through `key`",
@@ -580,8 +587,12 @@ class CreateDerivedArrayDatasetInput:
     axes: list[AxisInput] = strawberry.field(
         description="The dataset's structural axes, in array order, as on `createArrayDataset`"
     )
-    derived_from: list[DerivedFromInput] = strawberry.field(
-        description="Where this dataset's pixels came from, at least one entry: one entry per source lens -- a deconvolution or resample has one, a fusion of two channels or tiles has several -- each carrying the map back into that lens' space. Stored as edges of the coordinate graph, not as labels: the derived dataset then inherits its sources' placements, so refining a source's registration moves it too, and a layer over it resolves `pathToWorld` through a source. The order is the priority: the first entry is the primary parent (it drives `derivedFrom` order and the lineage root); later entries are additional sources whose edges are just as walkable. An UNMAPPABLE entry records history only and may not precede a mappable one"
+    derived_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None,
+        description="Where this dataset's pixels came from, at least one entry: one entry per source lens -- a deconvolution or resample has one, a fusion of two channels or tiles has several -- each carrying the map back into that lens' space. Stored as edges of the coordinate graph, not as labels: the derived dataset then inherits its sources' placements, so refining a source's registration moves it too, and a layer over it resolves `pathToWorld` through a source. The order is the priority: the first entry is the primary parent (it drives `derivedFrom` order and the lineage root); later entries are additional sources whose edges are just as walkable. An UNMAPPABLE entry records history only and may not precede a mappable one",
+    )
+    judged_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None, description=JUDGED_FROM_DESCRIPTION
     )
     anchors: list[CoordinateAnchorInput] | None = strawberry.field(
         default=None,
@@ -773,12 +784,14 @@ def create_derived_array_dataset(
     """Create an array dataset computed from other data, named by its source and key."""
     model = input.to_pydantic()
     derivation_key.assert_derived(model.key, model.derived_from)
+    assert_app_may_judge(info, model.origin)
     return _create_array_dataset(
         info,
         model,
         name=derivation_key.derived_name(info, model.key, model.derived_from),
         derived_from=model.derived_from,
         key=model.key,
+        origin=model.origin,
     )
 
 
@@ -791,6 +804,7 @@ def _create_array_dataset(
     derived_from: list | None = None,
     key: str = derivation_key.ROOT,
     source_files: list | None = None,
+    origin: str = enums.OriginChoices.COMPUTED.value,
 ) -> types.ArrayDataset:
     """Create an array dataset, its coordinate systems and the edges placing every level in its intrinsic space."""
     # Before anything is written: a pyramid the values forbid must not leave a dataset behind.
@@ -916,6 +930,7 @@ def _create_array_dataset(
             own_system=intrinsic,
             derived_from=derived_from,
             ctx=ctx,
+            origin=origin,
         )
 
     file_link_logic.write_file_links(

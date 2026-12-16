@@ -1216,6 +1216,47 @@ DerivedFromSpec = Annotated[
     Field(discriminator="kind"),
 ]
 
+
+class DerivedSources(BaseModel):
+    """A derived container's sources: computed (`derivedFrom`) or judged (`judgedFrom`).
+
+    Either way they land in ``derived_from``; ``origin`` says which was given.
+    """
+
+    derived_from: list[DerivedFromSpec]
+    judged_from: list[DerivedFromSpec] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_of(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        judged, derived = data.get("judged_from"), data.get("derived_from")
+        if judged is None:
+            return {**data, "derived_from": derived or []}
+        if derived:
+            raise ValueError(
+                "computed (`derivedFrom`) or judged (`judgedFrom`), not both"
+            )
+        if not judged:
+            raise ValueError(
+                "`judgedFrom` names what the person looked at: at least one entry"
+            )
+        return {**data, "derived_from": judged}
+
+    @property
+    def origin(self) -> str:
+        return (
+            enums.OriginChoices.JUDGED.value
+            if self.judged_from is not None
+            else enums.OriginChoices.COMPUTED.value
+        )
+
+
+#: The description of `judgedFrom` on every derived create.
+JUDGED_FROM_DESCRIPTION = "Instead of `derivedFrom`, when a person made this (a mask corrected by hand, shapes drawn): the same entries, stored as edges marked JUDGED. Needs the `mikro_judge` scope"
+
+
 #: The wire fields carrying a source id, one per member.
 _DERIVED_FROM_SOURCE_FIELDS = (
     "lens",

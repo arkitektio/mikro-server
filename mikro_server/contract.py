@@ -52,6 +52,8 @@ from mikro_server.vocabulary import (
 #: What a delete asks of the app: its own rows, or any.
 DELETE_OWN = "mikro_delete_own"
 DELETE_OTHER = "mikro_delete_other"
+#: What writing a person's judgement (`judgedFrom`) asks of the app.
+JUDGE = "mikro_judge"
 #: What revealing who someone is asks: of the app this scope (never granted by `mikro_all`),
 #: of the person this role.
 IDENTITIES = "mikro_identities"
@@ -79,6 +81,10 @@ SCOPES = [
     Scope(
         key=DELETE_OTHER,
         description="Delete what other apps made, or what records no app.",
+    ),
+    Scope(
+        key=JUDGE,
+        description="Store what people say they see (drawn shapes, counts, corrected masks) as their judgement, not as an algorithm's result.",
     ),
     Scope(
         key="mikro_share",

@@ -14,14 +14,16 @@ from django.db import transaction
 from kante.types import Info
 from pydantic import BaseModel, Field
 
-from core import models, scalars, types
+from core import enums, models, scalars, types
 from core.creation import CreationContext
 from core.input_unions import prose_errors
 from core.inputs.coords import (
+    JUDGED_FROM_DESCRIPTION,
     AxisInput,
     AxisInputModel,
     DerivedFromInput,
     DerivedFromSpec,
+    DerivedSources,
 )
 from core.inputs.file_link import SourceFileInput, SourceFileInputModel
 from core.logic import coordinate_system as coordinate_system_logic
@@ -30,7 +32,7 @@ from core.logic import derivation_key
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
-from core.mutations._generic import make_delete, self_owner
+from core.mutations._generic import assert_app_may_judge, make_delete, self_owner
 from core.scoping import get_for_org
 
 
@@ -44,9 +46,8 @@ class CreateMeshCollectionInputModel(BaseModel):
     provenance_metadata: dict | None = None
 
 
-class CreateDerivedMeshCollectionInputModel(BaseModel):
+class CreateDerivedMeshCollectionInputModel(DerivedSources):
     key: str
-    derived_from: list[DerivedFromSpec]
     store: str
     axes: list[AxisInputModel]
     provenance_metadata: dict | None = None
@@ -106,8 +107,12 @@ class CreateDerivedMeshCollectionInput:
     key: scalars.DerivationKey = strawberry.field(
         description="What your app calls this output: a literal, never built from data"
     )
-    derived_from: list[DerivedFromInput] = strawberry.field(
-        description="What this mesh collection was computed from. One entry per source; the first is the primary parent. Each names its source and how this collection's own space relates to that source's: **omit the transform and the edge is UNMAPPABLE**, recording the lineage and claiming no geometry. State IDENTITY when the geometry is expressed directly in the source's grid, SCALE when it was extracted from a downsampled one"
+    derived_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None,
+        description="What this mesh collection was computed from. One entry per source; the first is the primary parent. Each names its source and how this collection's own space relates to that source's: **omit the transform and the edge is UNMAPPABLE**, recording the lineage and claiming no geometry. State IDENTITY when the geometry is expressed directly in the source's grid, SCALE when it was extracted from a downsampled one",
+    )
+    judged_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None, description=JUDGED_FROM_DESCRIPTION
     )
     store: scalars.FabriksLike = strawberry.field(
         description=(
@@ -184,6 +189,7 @@ def _write_collection(
     encoding: dict,
     store: "models.FabriksStore",
     key: str,
+    origin: str,
 ) -> types.MeshCollection:
     """Write the row, its space and its edges.
 
@@ -221,6 +227,7 @@ def _write_collection(
             own_system=system,
             derived_from=model.derived_from or [],
             ctx=ctx,
+            origin=origin,
         )
         file_link_logic.write_file_links(
             info, container=collection, source_files=model.source_files or [], ctx=ctx
@@ -249,14 +256,18 @@ def create_derived_mesh_collection(
         **{
             field: getattr(derived, field)
             for field in type(derived).model_fields
-            if field != "key"
+            if field not in ("key", "judged_from")
         },
     )
-    return _create_mesh_collection(info, model, key=derived.key)
+    assert_app_may_judge(info, derived.origin)
+    return _create_mesh_collection(info, model, key=derived.key, origin=derived.origin)
 
 
 def _create_mesh_collection(
-    info: Info, model: CreateMeshCollectionInputModel, key: str = derivation_key.ROOT
+    info: Info,
+    model: CreateMeshCollectionInputModel,
+    key: str = derivation_key.ROOT,
+    origin: str = enums.OriginChoices.COMPUTED.value,
 ) -> types.MeshCollection:
     """Register an immutable mesh collection, in a coordinate system of its own.
 
@@ -294,6 +305,7 @@ def _create_mesh_collection(
         encoding=store.encoding or {},
         store=store,
         key=key,
+        origin=origin,
     )
 
 

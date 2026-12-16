@@ -12,7 +12,7 @@ from core.input_unions import prose_errors
 from core.inputs.coords import DerivedFromInput, DerivedFromSpec
 from core.logic import deletion as deletion_logic
 from core.logic import scalar as scalar_logic
-from core.mutations._generic import make_delete, self_owner
+from core.mutations._generic import assert_app_may_judge, make_delete, self_owner
 
 
 class ScalarInputModel(BaseModel):
@@ -89,8 +89,18 @@ class CreateScalarDatasetsInput:
     scalars: list[ScalarInput] = strawberry.field(description="The values to record")
 
 
+def _judged_allowed(
+    info: Info, specs: list[scalar_logic.ScalarSpec]
+) -> list[scalar_logic.ScalarSpec]:
+    for spec in specs:
+        assert_app_may_judge(info, spec.origin)
+    return specs
+
+
 def create_scalar_dataset(info: Info, input: ScalarInput) -> types.ScalarDataset:
-    (scalar,) = scalar_logic.create_scalars(info, [input.to_pydantic().spec()])
+    (scalar,) = scalar_logic.create_scalars(
+        info, _judged_allowed(info, [input.to_pydantic().spec()])
+    )
     return cast(types.ScalarDataset, scalar)
 
 
@@ -100,7 +110,10 @@ def create_scalar_datasets(
     return cast(
         list[types.ScalarDataset],
         scalar_logic.create_scalars(
-            info, [scalar.spec() for scalar in input.to_pydantic().scalars]
+            info,
+            _judged_allowed(
+                info, [scalar.spec() for scalar in input.to_pydantic().scalars]
+            ),
         ),
     )
 

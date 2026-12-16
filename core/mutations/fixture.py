@@ -14,12 +14,14 @@ from django.db import transaction
 from kante.types import Info
 from pydantic import BaseModel, Field
 
-from core import models, scalars, types
+from core import enums, models, scalars, types
 from core.creation import CreationContext
 from core.input_unions import prose_errors
 from core.inputs.coords import (
+    JUDGED_FROM_DESCRIPTION,
     DerivedFromInput,
     DerivedFromSpec,
+    DerivedSources,
     PhysicalAxisInput,
     PhysicalAxisInputModel,
 )
@@ -28,7 +30,7 @@ from core.logic import deletion as deletion_logic
 from core.logic import derivation_key
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
-from core.mutations._generic import make_delete, self_owner
+from core.mutations._generic import assert_app_may_judge, make_delete, self_owner
 from core.scoping import get_for_org
 
 
@@ -41,9 +43,8 @@ class CreateFixtureInputModel(BaseModel):
     provenance_metadata: dict | None = None
 
 
-class CreateDerivedFixtureInputModel(BaseModel):
+class CreateDerivedFixtureInputModel(DerivedSources):
     key: str
-    derived_from: list[DerivedFromSpec]
     store: str
     axes: list[PhysicalAxisInputModel]
     provenance_metadata: dict | None = None
@@ -92,8 +93,12 @@ class CreateDerivedFixtureInput:
     key: scalars.DerivationKey = strawberry.field(
         description="What your app calls this output: a literal, never built from data"
     )
-    derived_from: list[DerivedFromInput] = strawberry.field(
-        description="What this model was made from: a segmentation it was printed from, say. A coverslip derives from nothing: it is a root, made with `createFixture` and placed by a registration"
+    derived_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None,
+        description="What this model was made from: a segmentation it was printed from, say. A coverslip derives from nothing: it is a root, made with `createFixture` and placed by a registration",
+    )
+    judged_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None, description=JUDGED_FROM_DESCRIPTION
     )
     store: KulisseLike = strawberry.field(
         description="The model: a kulisse store (one self-contained binary glTF). Request it with `requestKulisseUpload`, write the file, then `finishKulisseUpload`, which reads and checks it"
@@ -154,14 +159,18 @@ def create_derived_fixture(
         **{
             field: getattr(derived, field)
             for field in type(derived).model_fields
-            if field != "key"
+            if field not in ("key", "judged_from")
         },
     )
-    return _create_fixture(info, model, key=derived.key)
+    assert_app_may_judge(info, derived.origin)
+    return _create_fixture(info, model, key=derived.key, origin=derived.origin)
 
 
 def _create_fixture(
-    info: Info, model: CreateFixtureInputModel, key: str = derivation_key.ROOT
+    info: Info,
+    model: CreateFixtureInputModel,
+    key: str = derivation_key.ROOT,
+    origin: str = enums.OriginChoices.COMPUTED.value,
 ) -> types.Fixture:
     """Register a fixture, in a unit-carrying coordinate system of its own.
 
@@ -201,6 +210,7 @@ def _create_fixture(
             own_system=system,
             derived_from=model.derived_from or [],
             ctx=ctx,
+            origin=origin,
         )
         # The lens selecting all of it, from the start: what a layer draws through.
         coordinate_system_logic.whole_lens(fixture)

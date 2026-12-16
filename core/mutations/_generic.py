@@ -26,10 +26,10 @@ from django.db import transaction
 from django.db.models import Model
 from kante.types import Info
 
-from core import scoping
+from core import enums, scoping
 from core.logic import compositions as compositions_logic
 from core.logic import deletion as deletion_logic
-from mikro_server.contract import ADMIN, DELETE_OTHER
+from mikro_server.contract import ADMIN, DELETE_OTHER, JUDGE
 
 #: Who may delete a row: the user ids an owner function returns for it.
 Owner: TypeAlias = Callable[[Model], Iterable[int | None]]
@@ -107,6 +107,19 @@ def foreign_rows(info: Info, rows: Iterable[Model]) -> list[tuple[Model, str | N
         for row in rows
         if app is None or made[(type(row), row.pk)] != app
     ]
+
+
+def assert_app_may_judge(info: Info, origin: str) -> None:
+    """Raise unless the request's app may store a JUDGED write: it needs ``mikro_judge``.
+
+    Without it a pipeline could label its own output a person's judgement.
+    """
+    if origin == enums.OriginChoices.JUDGED.value and not holds_scope(info, JUDGE):
+        app = client_app(info)
+        by = f"The app '{app}'" if app else "This app"
+        raise PermissionError(
+            f"{by} may not store a person's judgement (`judgedFrom`): that needs the `{JUDGE}` scope"
+        )
 
 
 def app_refusal(row: Model, made: str | None) -> str:
