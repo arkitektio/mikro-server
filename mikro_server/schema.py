@@ -1235,7 +1235,7 @@ class Mutation:
     )
     create_derived_array_dataset = mutation(
         resolver=mutations.create_derived_array_dataset,
-        description="Create a dataset computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived array dataset",
+        description="Create a dataset computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived array dataset. A person's version (a mask corrected by hand) passes `judgedFrom` instead of `derivedFrom`; that needs `mikro_judge`",
     )
     update_array_dataset = mutation(
         resolver=mutations.update_array_dataset,
@@ -1305,7 +1305,7 @@ class Mutation:
         roles=[EDITOR, ANNOTATOR],
         guests=True,
         resolver=mutations.create_annotation,
-        description="Draw an annotation into a collection, or onto a scene (exactly one of the two). Drawing on a scene finds its annotation collection or mints it on first use: a coordinate system copying the world's axes, an identity registration into the world, and one annotation layer",
+        description="Draw an annotation into a collection, or onto a scene (exactly one of the two). Drawing on a scene finds its annotation collection or mints it on first use: a coordinate system copying the world's axes, an identity registration into the world, and one annotation layer. A shape a person drew passes `judgedFrom` (the lenses looked at, or empty); that needs `mikro_judge`",
     )
     create_annotations = mutation(
         scope="mikro_annotate",
@@ -1338,7 +1338,7 @@ class Mutation:
     )
     create_derived_annotation_collection = mutation(
         resolver=mutations.create_derived_annotation_collection,
-        description="Create an annotation collection computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived annotation collection; `createAnnotationCollection` makes roots",
+        description="Create an annotation collection computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived annotation collection; `createAnnotationCollection` makes roots. A person's version (a mask corrected by hand) passes `judgedFrom` instead of `derivedFrom`; that needs `mikro_judge`",
     )
     delete_annotation_collection = mutation(
         scope=DELETE_OWN,
@@ -1541,7 +1541,7 @@ class Mutation:
 
     create_scalar_dataset = mutation(
         resolver=mutations.create_scalar_dataset,
-        description="Record one value (a quantity or a code) in a space of its own with no axes, derived from what it was computed from",
+        description="Record one value (a quantity or a code) in a space of its own with no axes, derived from what it was computed from. A value a person states (`org/cluster_count`) passes `judgedFrom` instead; that needs `mikro_judge`",
     )
     create_scalar_datasets = mutation(
         resolver=mutations.create_scalar_datasets,
@@ -1955,7 +1955,7 @@ class Mutation:
     )
     create_derived_mesh_collection = mutation(
         resolver=mutations.create_derived_mesh_collection,
-        description="Create a mesh collection computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived mesh collection; `createMeshCollection` makes roots",
+        description="Create a mesh collection computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived mesh collection; `createMeshCollection` makes roots. A person's version (a mask corrected by hand) passes `judgedFrom` instead of `derivedFrom`; that needs `mikro_judge`",
     )
     delete_mesh_collection = mutation(
         scope=DELETE_OWN,
@@ -1968,7 +1968,7 @@ class Mutation:
     )
     create_derived_network_collection = mutation(
         resolver=mutations.create_derived_network_collection,
-        description="Create a network collection computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived network collection; `createNetworkCollection` makes roots",
+        description="Create a network collection computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived network collection; `createNetworkCollection` makes roots. A person's version (a mask corrected by hand) passes `judgedFrom` instead of `derivedFrom`; that needs `mikro_judge`",
     )
     delete_network_collection = mutation(
         scope=DELETE_OWN,
@@ -2047,7 +2047,7 @@ class Mutation:
     )
     create_derived_fixture = mutation(
         resolver=mutations.create_derived_fixture,
-        description="Create a fixture computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived fixture; `createFixture` makes roots",
+        description="Create a fixture computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived fixture; `createFixture` makes roots. A person's version (a mask corrected by hand) passes `judgedFrom` instead of `derivedFrom`; that needs `mikro_judge`",
     )
     delete_fixture = mutation(
         scope=DELETE_OWN,
@@ -2066,7 +2066,7 @@ class Mutation:
     )
     create_derived_sparse_dataset = mutation(
         resolver=mutations.create_derived_sparse_dataset,
-        description="Create a sparse dataset computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived sparse dataset; `createSparseDataset` makes roots",
+        description="Create a sparse dataset computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived sparse dataset; `createSparseDataset` makes roots. A person's version (a mask corrected by hand) passes `judgedFrom` instead of `derivedFrom`; that needs `mikro_judge`",
     )
     update_sparse_dataset = mutation(
         resolver=mutations.update_sparse_dataset,
@@ -2084,7 +2084,7 @@ class Mutation:
     )
     create_derived_table_dataset = mutation(
         resolver=mutations.create_derived_table_dataset,
-        description="Create a table dataset computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived table dataset; `createTableDataset` makes roots",
+        description="Create a table dataset computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived table dataset; `createTableDataset` makes roots. A person's version (a mask corrected by hand) passes `judgedFrom` instead of `derivedFrom`; that needs `mikro_judge`",
     )
     update_table_dataset = mutation(
         resolver=mutations.update_table_dataset,
