@@ -35,18 +35,18 @@ class ScalarSpec:
     #: `DerivedFromSpec`s; each must be UNMAPPABLE (a space with no axes maps nothing).
     derived_from: Sequence[object] = ()
     #: The same, when a person judged it looking at these: exclusive with ``derived_from``.
-    judged_from: Sequence[object] = ()
+    judged_from: Sequence[object] | None = None
     provenance_metadata: dict | None = None
 
     @property
     def sources(self) -> Sequence[object]:
-        return self.judged_from or self.derived_from
+        return self.judged_from if self.judged_from is not None else self.derived_from
 
     @property
     def origin(self) -> str:
         return (
             enums.OriginChoices.JUDGED.value
-            if self.judged_from
+            if self.judged_from is not None
             else enums.OriginChoices.COMPUTED.value
         )
 
@@ -57,9 +57,13 @@ def check(spec: ScalarSpec) -> ScalarSpec:
         raise ValueError(
             f"A scalar key is '<namespace>/<name>' (`ais_suite/ais_length`, `org/cluster_count`), not {spec.key!r}"
         )
-    if spec.derived_from and spec.judged_from:
+    if spec.derived_from and spec.judged_from is not None:
         raise ValueError(
             f"{spec.key!r} is computed (`derivedFrom`) or judged (`judgedFrom`), not both"
+        )
+    if spec.judged_from is not None and not spec.judged_from:
+        raise ValueError(
+            f"{spec.key!r} is judged on nothing: `judgedFrom` names what the person looked at (the shape, the lens)"
         )
     is_quantity = spec.magnitude is not None or spec.unit is not None
     if is_quantity == (spec.code is not None):

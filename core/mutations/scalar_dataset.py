@@ -35,7 +35,7 @@ class ScalarInputModel(BaseModel):
             name=self.name,
             supersedes=self.supersedes,
             derived_from=self.derived_from or [],
-            judged_from=self.judged_from or [],
+            judged_from=self.judged_from,
             provenance_metadata=self.provenance_metadata,
         )
 
