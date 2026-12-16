@@ -22,7 +22,7 @@ class ScalarDataset(Described, MadeWith, Assigned):
     name = models.TextField(help_text="What to call it; its key when none is given")
     key = models.CharField(
         max_length=500,
-        help_text="What was measured, namespaced by who measured it: `ais_suite/ais_length`, `user:<sub>/weight`",
+        help_text="What was measured, namespaced by who measured it: an app's (`ais_suite/ais_length`), or `org/` for what people enter",
     )
     magnitude = models.FloatField(
         null=True, blank=True, help_text="(quantity) The number, in `unit`"

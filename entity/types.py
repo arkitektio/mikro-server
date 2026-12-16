@@ -16,6 +16,7 @@ from kursiv import document as kursiv_document
 from strawberry import auto
 from strawberry.scalars import JSON
 
+from core import enums as core_enums
 from core import models as core_models
 from core import types as core_types
 from core.creation import app_identifier_of
@@ -2146,6 +2147,14 @@ class ReadoutRange:
     max: float | None
 
 
+@strawberry.type(description="One scalar variant a SCALAR column accepts")
+class ReadoutScalarVariant:
+    key: str
+    origin: core_enums.Origin | None
+    creator: strawberry.ID | None
+    app: str | None
+
+
 @strawberry.type(
     description="One measure of a readout (or a kind's default): what it reads, on which feature, and how it makes one value"
 )
@@ -2157,6 +2166,9 @@ class ReadoutMeasure:
     source: enums.ReadoutSource
     source_key: str | None = strawberry.field(
         description="The scalars' key (`ais_suite/ais_length`) or the attribute's"
+    )
+    accepts: list[ReadoutScalarVariant] = strawberry.field(
+        description="(SCALAR) The variants it reads: `sourceKey` alone unless it accepts several"
     )
     protocol: strawberry.ID | None = strawberry.field(
         description="Only data recorded by a measurement following it"
@@ -2184,6 +2196,15 @@ class ReadoutMeasure:
             feature=spec.get("feature") or features.GENERAL,
             source=enums.ReadoutSource(spec["source"]["type"]),
             source_key=spec["source"].get("key"),
+            accepts=[
+                ReadoutScalarVariant(
+                    key=v["key"],
+                    origin=core_enums.Origin(v["origin"]) if v.get("origin") else None,
+                    creator=strawberry.ID(v["creator"]) if v.get("creator") else None,
+                    app=v.get("app"),
+                )
+                for v in (spec["source"].get("accepts") or [])
+            ],
             protocol=strawberry.ID(spec["protocol"]) if spec.get("protocol") else None,
             unit=spec.get("unit"),
             aggregate=enums.ReadoutAggregate(spec["aggregate"]),
@@ -2362,6 +2383,10 @@ class ReadoutValueOption:
     members: int = strawberry.field(description="How many members looked at have it")
     low: float | None = strawberry.field(description="(SCALAR) The least found")
     high: float | None = strawberry.field(description="(SCALAR) The most found")
+    origin: core_enums.Origin | None = strawberry.field(
+        default=None,
+        description="(SCALAR) COMPUTED or JUDGED: one option per key, unit and origin",
+    )
 
 
 @strawberry.type(
@@ -2401,6 +2426,7 @@ def readout_values(
                 members=v.members,
                 low=v.low,
                 high=v.high,
+                origin=core_enums.Origin(v.origin) if v.origin else None,
             )
             for v in got.values
         ],

@@ -4,8 +4,10 @@ A readout is versioned (`ProjectReadout`, append-only) and holds rules, never va
 works the values out from what is recorded now. A measure reads one source on the row entity's
 feature:
 
-- ``SCALAR`` -- scalars of a key that MEASURE the feature, and those derived (one hop) from a shape
-  that MARKS it: a pipeline measuring the AIS path's length is about the AIS without saying so;
+- ``SCALAR`` -- scalars of a key that MEASURE the feature, and those derived or judged (one hop)
+  from a shape that MARKS it: a pipeline measuring the AIS path's length is about the AIS without
+  saying so. ``accepts`` widens one column to several variants (``ais_suite/n_clusters`` and
+  ``org/cluster_count``, only JUDGED, only one person's), converted to the column's unit;
 - ``ATTRIBUTE`` -- the entity's own attribute (of the whole thing: ``general``);
 - ``MARKS`` -- how many places are said to be the feature;
 - ``TABLE`` -- a column of the table the readout's row *path* ends at: from the data that MEASURES
@@ -98,6 +100,11 @@ def check_measures(
         if type_ not in SOURCES:
             raise ValueError(f"{name}: a source is one of {', '.join(SOURCES)}")
         source_key = (source.get("key") or "").strip() or None
+        accepts = (
+            _check_accepts(source.get("accepts"), name) if type_ == "SCALAR" else None
+        )
+        if accepts:
+            source_key = accepts[0]["key"]
         if type_ == "SCALAR" and not (
             source_key and scalar_logic.KEY.match(source_key)
         ):
@@ -231,7 +238,11 @@ def check_measures(
                 "label": (raw.get("label") or "").strip() or None,
                 "description": (raw.get("description") or "").strip() or None,
                 "feature": feature,
-                "source": {"type": type_, "key": source_key},
+                "source": {
+                    "type": type_,
+                    "key": source_key,
+                    **({"accepts": accepts} if accepts else {}),
+                },
                 "protocol": protocol,
                 "unit": unit,
                 "aggregate": aggregate,
@@ -241,6 +252,96 @@ def check_measures(
             }
         )
     return out
+
+
+ORIGINS = ("COMPUTED", "JUDGED")
+
+
+def _check_accepts(raw: object, name: str) -> list[dict] | None:
+    """A SCALAR column's variants, normalized: ``{key, origin?, creator?, app?}`` each."""
+    if not raw:
+        return None
+    if not isinstance(raw, list):
+        raise ValueError(f"{name}: `accepts` is a list of variants")
+    out = []
+    for variant in raw:
+        key = str((variant or {}).get("key") or "").strip()
+        if not scalar_logic.KEY.match(key):
+            raise ValueError(
+                f"{name}: a variant names a scalar key, `<namespace>/<name>`, not {key!r}"
+            )
+        origin = variant.get("origin") or None
+        if origin is not None and origin not in ORIGINS:
+            raise ValueError(
+                f"{name}: a variant's origin is one of {', '.join(ORIGINS)}"
+            )
+        normalized = {
+            "key": key,
+            "origin": origin,
+            "creator": str(variant["creator"]) if variant.get("creator") else None,
+            "app": variant.get("app") or None,
+        }
+        compact = {k: v for k, v in normalized.items() if v is not None}
+        if compact in out:
+            raise ValueError(f"{name}: variant {key!r} is accepted twice")
+        out.append(compact)
+    return out
+
+
+def accepts_of(measure: dict) -> list[dict]:
+    """The variants a SCALAR measure reads: its ``accepts``, else its one key."""
+    return measure["source"].get("accepts") or [{"key": measure["source"]["key"]}]
+
+
+@dataclasses.dataclass(frozen=True)
+class ScalarFacts:
+    """What a variant may ask of a scalar beside its key."""
+
+    key: str
+    origin: str
+    creator: str | None
+    app: str | None
+
+
+def scalar_facts(pks: Iterable[int]) -> dict[int, ScalarFacts]:
+    """Scalar → its key, origin, creator and app, in two queries."""
+    pks = set(pks)
+    if not pks:
+        return {}
+    judged = set(
+        core_models.ScalarDataset.objects.filter(
+            pk__in=pks,
+            coordinate_system_id__in=core_models.Transformation.objects.filter(
+                origin="JUDGED"
+            ).values("input_id"),
+        ).values_list("pk", flat=True)
+    )
+    return {
+        pk: ScalarFacts(
+            key=key,
+            origin="JUDGED" if pk in judged else "COMPUTED",
+            creator=str(creator) if creator is not None else None,
+            app=app,
+        )
+        for pk, key, creator, app in core_models.ScalarDataset.objects.filter(
+            pk__in=pks
+        ).values_list(
+            "pk", "key", "creator_id", "creator_client__release__app__identifier"
+        )
+    }
+
+
+def accepted(measure: dict, facts: ScalarFacts | None) -> bool:
+    """Whether a scalar is one of the variants the measure reads."""
+    if facts is None:
+        return False
+    return any(
+        variant["key"] == facts.key
+        and variant.get("origin") in (None, facts.origin)
+        and variant.get("creator") in (None, facts.creator)
+        and variant.get("app") in (None, facts.app)
+        for variant in accepts_of(measure)
+    )
 
 
 def same_path(one: dict | None, other: dict | None) -> bool:
@@ -608,13 +709,14 @@ def _scalar_values(
             pk__in={pk for held in found.values() for pk in held}
         ).only("pk", "key", "magnitude", "unit", "code", "created_at")
     }
+    facts = scalar_facts(scalars)
     out: dict[tuple[int, str], list[Value]] = {}
     for measure in wanted:
         for entity in rows:
             values = []
             for pk, event in found.get((entity, measure["feature"]), {}).items():
                 scalar = scalars[pk]
-                if scalar.key != measure["source"]["key"]:
+                if not accepted(measure, facts.get(pk)):
                     continue
                 protocol = events[event] if event else None
                 if measure["protocol"] and protocol != measure["protocol"]:
@@ -637,7 +739,7 @@ def _inside(measure: dict) -> bool:
 
 
 def _shapes_under(info: Info, annotations: set[int]) -> dict[int, set[int]]:
-    """Each shape → the things the image it lies on is of: the one it was traced on, else every
+    """Each shape → the things the image it lies on is of: the images it was judged on, else every
     image it lies inside (decided spatially, as `relatedTo: INSIDE` does)."""
     from core import enums as core_enums
     from core.logic import space_graph
@@ -648,14 +750,14 @@ def _shapes_under(info: Info, annotations: set[int]) -> dict[int, set[int]]:
         .prefetch_related("collection__coordinate_system__axes")
     )
     images: dict[int, set[int]] = defaultdict(set)
-    traced = dict(
-        core_models.ArrayLens.objects.filter(
-            pk__in={s.traced_on_id for s in shapes if s.traced_on_id}
-        ).values_list("pk", "dataset_id")
-    )
+    judged: dict[int, set[int]] = defaultdict(set)
+    for shape_pk, dataset_pk in core_models.ArrayLens.objects.filter(
+        judged_links__child_id__in=annotations
+    ).values_list("judged_links__child_id", "dataset_id"):
+        judged[shape_pk].add(dataset_pk)
     for shape in shapes:
-        if shape.traced_on_id in traced:
-            images[shape.pk].add(traced[shape.traced_on_id])
+        if judged.get(shape.pk):
+            images[shape.pk] |= judged[shape.pk]
             continue
         under = space_graph.lenses_related_to(
             info, shape, core_enums.AnnotationLensRelation.INSIDE
@@ -742,6 +844,7 @@ def _inside_values(
             pk__in={pk for pks in scalars.values() for pk in pks}
         ).only("pk", "key", "magnitude", "unit", "code", "created_at")
     }
+    facts = scalar_facts(held)
     for measure in wanted:
         found: dict[int, list[Value]] = defaultdict(list)
         shared: dict[int, int] = defaultdict(int)
@@ -759,7 +862,7 @@ def _inside_values(
                 continue
             for pk in scalars.get(shape, []):
                 scalar = held[pk]
-                if scalar.key == measure["source"]["key"]:
+                if accepted(measure, facts.get(pk)):
                     found[thing].append(
                         Value(
                             magnitude=scalar.magnitude,
@@ -1164,11 +1267,12 @@ def _down_path_values(
     out: dict[tuple[int, str], list[Value]] = {}
     for measure in wanted:
         found = _path_scalars(organization, rows, measure["path"])
+        candidates = {pk for held in found.values() for pk in held}
+        facts = scalar_facts(candidates)
         scalars = {
             s.pk: s
             for s in core_models.ScalarDataset.objects.filter(
-                pk__in={pk for held in found.values() for pk in held},
-                key=measure["source"]["key"],
+                pk__in={pk for pk in candidates if accepted(measure, facts.get(pk))},
             ).only("pk", "magnitude", "unit", "code", "created_at")
         }
         for row in rows:
@@ -1201,6 +1305,8 @@ class ValueOption:
     members: int
     low: float | None = None
     high: float | None = None
+    #: (SCALAR) COMPUTED or JUDGED: one option per key, unit and origin.
+    origin: str | None = None
 
 
 @dataclasses.dataclass
@@ -1226,7 +1332,7 @@ def value_options(
     assert path is not None
     page = sorted(design.subjects(project, slot))[:OPTION_MEMBERS]
     organization = project.organization
-    values: dict[tuple[str, str], ValueOption] = {}
+    values: dict[tuple[str, ...], ValueOption] = {}
     if path["steps"]:
         scalars = _path_scalars(organization, page, path)
     else:
@@ -1245,14 +1351,18 @@ def value_options(
     for row, held in scalars.items():
         for pk in held:
             rows_of[pk].add(row)
-    members_of: dict[tuple[str, str], set[int]] = defaultdict(set)
+    members_of: dict[tuple[str, ...], set[int]] = defaultdict(set)
+    facts = scalar_facts(rows_of)
     for pk, key, magnitude, unit in core_models.ScalarDataset.objects.filter(
         pk__in=rows_of
     ).values_list("pk", "key", "magnitude", "unit"):
+        origin = facts[pk].origin
+        variant = ("SCALAR", key, unit or "", origin)
         option = values.setdefault(
-            ("SCALAR", key), ValueOption(source="SCALAR", key=key, unit=unit, members=0)
+            variant,
+            ValueOption(source="SCALAR", key=key, unit=unit, members=0, origin=origin),
         )
-        members_of[("SCALAR", key)] |= rows_of[pk]
+        members_of[variant] |= rows_of[pk]
         if magnitude is not None:
             option.low = magnitude if option.low is None else min(option.low, magnitude)
             option.high = (
@@ -1299,10 +1409,10 @@ def inside_options(
         for shape, things in _shapes_under(info, shapes).items()
         if len(things) == 1 and things <= rows
     }
-    values: dict[str, ValueOption] = {}
-    members_of: dict[str, set[int]] = defaultdict(set)
+    values: dict[tuple[str, ...], ValueOption] = {}
+    members_of: dict[tuple[str, ...], set[int]] = defaultdict(set)
     if on:
-        values["MARKS"] = ValueOption(
+        values[("MARKS",)] = ValueOption(
             source="MARKS", key="", unit=None, members=len(set(on.values()))
         )
     scalars = _shape_scalars(organization, set(on))
@@ -1312,13 +1422,19 @@ def inside_options(
             pk__in={pk for pks in scalars.values() for pk in pks}
         ).values_list("pk", "key", "magnitude", "unit")
     )
+    facts = scalar_facts(held)
     for shape, pks in scalars.items():
         for pk in pks:
             key, magnitude, unit = held[pk]
+            origin = facts[pk].origin
+            variant = ("SCALAR", key, unit or "", origin)
             option = values.setdefault(
-                key, ValueOption(source="SCALAR", key=key, unit=unit, members=0)
+                variant,
+                ValueOption(
+                    source="SCALAR", key=key, unit=unit, members=0, origin=origin
+                ),
             )
-            members_of[key].add(on[shape])
+            members_of[variant].add(on[shape])
             if magnitude is not None:
                 option.low = (
                     magnitude if option.low is None else min(option.low, magnitude)
@@ -1326,8 +1442,8 @@ def inside_options(
                 option.high = (
                     magnitude if option.high is None else max(option.high, magnitude)
                 )
-    for key, members in members_of.items():
-        values[key].members = len(members)
+    for variant, members in members_of.items():
+        values[variant].members = len(members)
     return ValueOptions(
         options=PathOptions(apps=[], kinds=[]),
         values=sorted(values.values(), key=lambda v: (-v.members, v.source, v.key)),

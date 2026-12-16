@@ -465,6 +465,14 @@ class Transformation(Described, MadeWith, Assigned):
             "(cross-container fact) edge: a registration relates spaces, and values do not cross it"
         ),
     )
+    origin = TextChoicesField(  # pyright: ignore[reportCallIssue]
+        choices_enum=enums.OriginChoices,  # pyright: ignore[reportCallIssue]
+        default=enums.OriginChoices.COMPUTED.value,  # pyright: ignore[reportArgumentType]
+        help_text=(
+            "On a derivation edge: whether a function made the child from this source (COMPUTED) or a person "
+            "judged it looking at the source (JUDGED). Every derivation edge of one child says the same"
+        ),
+    )
 
     def field_of(self, part: dict) -> "CoordinateSystem | None":
         """The array whose values are a FIELD part's map: its linked system, or the input when it is its own.

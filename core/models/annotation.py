@@ -20,6 +20,7 @@ from authentikate.models import Organization
 from django.contrib.auth import get_user_model
 from django.contrib.postgres.indexes import GinIndex, GistIndex
 from django.db import models
+from django.db.models import Q
 from django_choices_field import TextChoicesField
 from koherent.fields import ProvenanceField
 
@@ -28,6 +29,8 @@ from core.fields import CubeField
 from core.made import Keyed, MadeWith
 
 if TYPE_CHECKING:
+    from django.db.models.fields.related_descriptors import RelatedManager
+
     from core.models.coords import CoordinateSystem
 
 
@@ -227,6 +230,8 @@ class Annotation(Described, MadeWith):
         help_text="The collection this annotation belongs to; its geometry is expressed in the collection's own coordinate system",
     )
     collection_id: int
+    if TYPE_CHECKING:
+        source_links: "RelatedManager[AnnotationSource]"
     name = models.TextField()
     # Nullable in the database only for the history twin and rows made outside a mutation;
     # both create mutations allocate one (`core.logic.annotation_index`).
@@ -295,18 +300,11 @@ class Annotation(Described, MadeWith):
         default=False, help_text="Whether the geometry is filled with fill_color"
     )
 
-    # Metadata only, like the creator: which data the person was looking at when they drew,
-    # e.g. the channel a neurite was traced on. Never a pin (that is `coordinates`) and never
-    # a placement -- the collection's own edges place the shape, so nothing here is walked.
-    traced_on = models.ForeignKey(
-        "core.Lens",
-        on_delete=models.SET_NULL,
-        null=True,
-        blank=True,
-        related_name="traced_annotations",
-        help_text="The lens the shape was traced on -- the channel or layer it was drawn against. Metadata only: it neither pins nor places the shape",
+    origin = TextChoicesField(  # pyright: ignore[reportCallIssue]
+        choices_enum=enums.OriginChoices,  # pyright: ignore[reportCallIssue]
+        default=enums.OriginChoices.COMPUTED.value,  # pyright: ignore[reportArgumentType]
+        help_text="JUDGED: a person drew it, looking at its sources (`judgedFrom`). COMPUTED: a function made it",
     )
-    traced_on_id: int | None
 
     creator = models.ForeignKey(
         get_user_model(),
@@ -378,44 +376,48 @@ class Annotation(Described, MadeWith):
         return f"{self.name} ({self.kind})"
 
 
-class AnnotationDerivation(models.Model):
-    """That a shape was made from another shape: a path refined, a rectangle converted to a polygon.
+class AnnotationSource(models.Model):
+    """One thing a shape was made from: a shape (refined, converted, split, merged) or a lens it was judged on.
 
-    **A row of its own, never an edge.** Container lineage is the coordinate graph -- a
-    derived dataset's edge back into its source, narrowed to a shape by
-    ``Transformation.annotation`` when it was computed along or within one. A shape made
-    from a shape is not that sentence: neither end is a space, both are already placed by
-    their collections, and a refinement inside one collection would be an edge from a space
-    to itself -- which, on a collection that has no other derivation, the placement walks
-    would take for its primary parent. Where a conversion crosses into another collection,
-    the map between the two drawing spaces is that collection's own ``derivedFrom`` edge,
-    stated once for every shape in it.
+    A record of the act, never an edge in space: both shapes are placed by their collections, and
+    editing either afterwards changes nothing here. A lens row is what the person looked at
+    (the channel a neurite was traced in); only a JUDGED shape has those. The order is the
+    creator's: pk order.
 
-    **A record of the act, not a relation in space**, as ``LensCut`` is: editing either shape
-    afterwards changes nothing here, and editing a shape in place is its history, never a
-    derivation. The order is the creator's: pk order, as ``derivedFrom`` keeps it.
-
-    RESTRICT on the source: a shape something was made from is not deleted while that stands
-    (``core.logic.deletion`` refuses first, naming it, and ``cascade`` takes the children
-    along). RESTRICT rather than PROTECT, so a source and its child still go together when
-    their collection does. The child's own CASCADE removes the row with it.
+    RESTRICT on a source shape (``core.logic.deletion`` refuses first, naming it); CASCADE on a
+    lens, which only says what was looked at.
     """
 
     child = models.ForeignKey(
         Annotation,
         on_delete=models.CASCADE,
-        related_name="derived_from_links",
+        related_name="source_links",
         help_text="The shape that was made",
     )
+    child_id: int
     source = models.ForeignKey(
         Annotation,
         on_delete=models.RESTRICT,
+        null=True,
+        blank=True,
         related_name="derived_links",
-        help_text="The shape it was made from. It cannot be deleted while this shape stands, unless the delete cascades to it",
+        help_text="The shape it was made from. It cannot be deleted while this shape stands, unless the delete cascades to it. Null on a lens row",
     )
+    source_lens = models.ForeignKey(
+        "core.Lens",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="judged_links",
+        help_text="The lens (channel, layer) a person judged the shape on. Null on a shape row",
+    )
+    source_id: int | None
+    source_lens_id: int | None
     relation = TextChoicesField(
-        choices_enum=enums.AnnotationRelationChoices,
-        help_text="How the child came from the source: refined, converted, split or merged",
+        choices_enum=enums.AnnotationRelationChoices,  # pyright: ignore[reportCallIssue]
+        null=True,
+        blank=True,
+        help_text="How the child came from the source shape: refined, converted, split or merged. Null on a lens row",
     )
     reason = models.TextField(
         null=True,
@@ -435,7 +437,7 @@ class AnnotationDerivation(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="annotation_derivations",
+        related_name="annotation_sources",
         help_text="Who made the child",
     )
     created_through = models.ForeignKey(
@@ -443,7 +445,7 @@ class AnnotationDerivation(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="annotation_derivations",
+        related_name="annotation_sources",
         help_text="The task the child was made under, if any",
     )
     created_through_by = models.ForeignKey(
@@ -451,22 +453,42 @@ class AnnotationDerivation(models.Model):
         on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="assigned_annotation_derivations",
+        related_name="assigned_annotation_sources",
         help_text="The assigner of the creating task, denormalized for fast filtering",
     )
 
     class Meta:
-        """One row per (child, source); pk order is the declared order."""
+        """One row per (child, source shape) and (child, lens); pk order is the declared order."""
 
         ordering = ["id"]
         constraints = [
             models.UniqueConstraint(
                 fields=["child", "source"], name="annotation_derived_once"
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["child", "source_lens"], name="annotation_judged_on_once"
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        source__isnull=False,
+                        source_lens__isnull=True,
+                        relation__isnull=False,
+                    )
+                    | Q(
+                        source__isnull=True,
+                        source_lens__isnull=False,
+                        relation__isnull=True,
+                    )
+                ),
+                name="annotation_source_is_a_shape_or_a_lens",
+            ),
         ]
 
     def __str__(self) -> str:
-        """The child and the source it was made from."""
+        """The child and what it was made from."""
+        if self.source_lens_id is not None:
+            return f"annotation {self.child_id} judged on lens {self.source_lens_id}"
         return (
             f"annotation {self.child_id} <- {self.relation} annotation {self.source_id}"
         )

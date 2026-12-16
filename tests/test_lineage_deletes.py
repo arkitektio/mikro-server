@@ -363,7 +363,7 @@ async def test_delete_derived_of_a_path_keeps_the_path(
     assert await models.ArrayDataset.objects.filter(pk=dataset.pk).aexists(), (
         "what the path was drawn on is upstream"
     )
-    assert not await models.AnnotationDerivation.objects.filter(
+    assert not await models.AnnotationSource.objects.filter(
         source_id=path["id"]
     ).aexists()
     assert not (

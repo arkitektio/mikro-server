@@ -45,7 +45,7 @@ is recorded beside the lens (`LensCut`, read as `Annotation.derivedLenses`), and
 from a shape names it as an ANNOTATION source of `derivedFrom` (`Transformation.annotation`,
 read as `Annotation.derivedResidents`): both a record of the act, never a relation in space. A shape
 made from a shape (refined, converted, split, merged) is neither: it names its sources in
-`createAnnotation(s)`'s `derivedFrom` and is an `AnnotationDerivation` row (`core/logic/annotation_lineage.py`,
+`createAnnotation(s)`'s `derivedFrom` (or `judgedFrom`) and is an `AnnotationSource` row (`core/logic/annotation_lineage.py`,
 read as `Annotation.derivedFrom` / `derivedAnnotations`), **never an edge** -- a refinement inside one
 collection would be a space's edge to itself, and the placement walks would take it for the
 collection's primary parent. The `lineage` walk reaches a shape only from a shape (`kind: ANNOTATION`
@@ -186,6 +186,12 @@ A **scalar** (`ScalarDataset`) is one value: a quantity (`magnitude` + pint `uni
 never both, under a producer-namespaced `key` (`ais_suite/ais_length`). It owns a zero-axis
 space; `derivedFrom` edges from it are always UNMAPPABLE, so lineage and deletes treat it like
 any other container. It has no lens. Immutable: a correction `supersedes` it, with the same key.
+
+**Computed or judged.** `judgedFrom` (scalars, shapes) instead of `derivedFrom` says a person made it,
+looking at its sources: a scalar's edges are the same, with `Transformation.origin` JUDGED, so
+lineage and readouts find it unchanged; a shape stores `Annotation.origin`, and its `AnnotationSource`
+rows name source shapes or the lenses it was judged on (`judgedOn`). People's keys are `org/<name>`;
+`scalarKeys` (entity/vocabulary.py) is the vocabulary, nothing curated.
 
 The **`entity/` app** (core never imports it) holds things and what happened to them:
 `EntityKind` (flat), `Entity` (`part_of` tree), `InstanceMention` (MEASURES: anchor or scalar;

@@ -201,6 +201,7 @@ def _lineage_answer(root: str, result: lineage_logic.Lineage) -> Lineage:
                 annotation_relation=enums.AnnotationRelation(edge.annotation_relation)
                 if edge.annotation_relation
                 else None,
+                origin=enums.Origin(edge.origin) if edge.origin else None,
                 primary=edge.primary,
                 source_lens=str(edge.source_lens) if edge.source_lens else None,
                 action=LineageAction(

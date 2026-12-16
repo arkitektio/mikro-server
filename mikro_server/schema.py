@@ -64,6 +64,7 @@ from entity import subjects as entity_subjects
 from entity import tags as entity_tags
 from entity import trash_api as entity_trash
 from entity import types as entity_types
+from entity import vocabulary as entity_vocabulary
 from entity.identity_types import IdentitySupport
 from grid import filters as grid_filters
 from grid import mutations as grid_mutations
@@ -488,6 +489,10 @@ class Query:
     readout_values = field(
         resolver=entity_types.readout_values,
         description="What a readout column can read for the slot's members (up to 200 looked at): down `path`, the scalar keys and table columns found where it ends, and what its next step can ask; `inside` the data, the scalar keys of the shapes that are a kind's feature, and their count (MARKS). With how many members have each",
+    )
+    scalar_keys = field(
+        resolver=entity_vocabulary.scalar_keys,
+        description="The scalar keys in use in the organization, one option per key, unit and quantity-or-code, with how often, how often judged, which apps and which codes. Near `annotation` first (on it, on shapes that are the same kind's feature, in its collection), then most used. What a person picks a key from",
     )
     blinding_leaks = field(
         resolver=entity_types.blinding_leaks,

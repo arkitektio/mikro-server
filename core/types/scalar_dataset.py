@@ -8,7 +8,7 @@ from kante.types import Info
 from strawberry import auto
 from strawberry.scalars import JSON
 
-from core import filters, models
+from core import enums, filters, models
 from core.logic import graph as graph_logic
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Client, Task, User
@@ -25,7 +25,7 @@ class ScalarDataset(OrgScoped):
     id: auto
     name: str
     key: str = kante.django_field(
-        description="What was measured, namespaced by who measured it: `ais_suite/ais_length`"
+        description="What was measured, namespaced by who measured it: `ais_suite/ais_length`, or `org/cluster_count` for what people enter"
     )
     magnitude: float | None = kante.django_field(
         description="(quantity) The number, in `unit`"
@@ -70,3 +70,12 @@ class ScalarDataset(OrgScoped):
         system = getattr(self, "coordinate_system", None)
         edges = graph_logic.collection_derivation_edges(system) if system else []
         return cast(list[Transformation], edges)
+
+    @kante.django_field(
+        description="JUDGED when a person said it (`judgedFrom`), COMPUTED otherwise"
+    )
+    def origin(self, info: Info) -> enums.Origin:
+        system = getattr(self, "coordinate_system", None)
+        edges = graph_logic.collection_derivation_edges(system) if system else []
+        judged = any(edge.origin == enums.OriginChoices.JUDGED.value for edge in edges)
+        return enums.Origin.JUDGED if judged else enums.Origin.COMPUTED

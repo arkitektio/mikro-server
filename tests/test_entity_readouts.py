@@ -589,7 +589,7 @@ async def test_a_sample_reads_what_is_marked_inside_its_images(
                         "scene": scene,
                         "kind": "PATH",
                         "vectors": [[0.0, y, 0.0], [5.0, y, 0.0]],
-                        "tracedOn": str(lens.pk),
+                        "judgedFrom": [{"lens": str(lens.pk)}],
                     }
                 },
             )

@@ -1002,10 +1002,10 @@ async def test_bulk_create(db: None, authenticated_context: HttpContext) -> None
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_traced_on_is_metadata_and_org_scoped(
+async def test_judged_on_is_metadata_and_org_scoped(
     db: None, authenticated_context: HttpContext, other_org_context: HttpContext
 ) -> None:
-    """`tracedOn` reads back as the lens' concrete kind, pins nothing, and a lens of another organization is refused."""
+    """`judgedFrom` lenses read back as `judgedOn` in their concrete kind, pin nothing, make the shape JUDGED, and a lens of another organization is refused."""
     ctx = authenticated_context
     scene = await seed.create_scene(ctx)
     dataset = await seed.create_array_dataset(ctx)
@@ -1018,7 +1018,7 @@ async def test_traced_on_is_metadata_and_org_scoped(
 
     bulk = """
     mutation Bulk($input: CreateAnnotationsInput!) {
-      createAnnotations(input: $input) { name coordinates { name } tracedOn { __typename id } }
+      createAnnotations(input: $input) { name origin coordinates { name } judgedOn { __typename id } }
     }
     """
     specs = [
@@ -1026,7 +1026,7 @@ async def test_traced_on_is_metadata_and_org_scoped(
             "kind": "PATH",
             "name": "traced",
             "vectors": [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]],
-            "tracedOn": str(channel.id),
+            "judgedFrom": [{"lens": str(channel.id)}],
         },
         {"kind": "POINT", "name": "untraced", "vectors": [[0.0, 0.0, 0.0]]},
     ]
@@ -1037,11 +1037,13 @@ async def test_traced_on_is_metadata_and_org_scoped(
     )
     assert not result.errors, result.errors
     traced, untraced = result.data["createAnnotations"]
-    assert traced["tracedOn"] == {"__typename": "ArrayLens", "id": str(channel.id)}
+    assert traced["judgedOn"] == [{"__typename": "ArrayLens", "id": str(channel.id)}]
+    assert traced["origin"] == "JUDGED"
     assert traced["coordinates"] == [], (
         "traced on a channel lens is not pinned to that channel"
     )
-    assert untraced["tracedOn"] is None
+    assert untraced["judgedOn"] == []
+    assert untraced["origin"] == "COMPUTED"
 
     refused = await schema.execute(
         bulk,
@@ -1049,7 +1051,9 @@ async def test_traced_on_is_metadata_and_org_scoped(
         variable_values={
             "input": {
                 "scene": str(scene.id),
-                "annotations": [{**specs[0], "tracedOn": str(foreign.id)}],
+                "annotations": [
+                    {**specs[0], "judgedFrom": [{"lens": str(foreign.id)}]}
+                ],
             }
         },
     )
@@ -1058,7 +1062,7 @@ async def test_traced_on_is_metadata_and_org_scoped(
         and "does not exist in this organization" in refused.errors[0].message
     )
     assert await models.Annotation.objects.acount() == 2, (
-        "a refused tracedOn draws nothing"
+        "a refused judgedFrom draws nothing"
     )
 
 

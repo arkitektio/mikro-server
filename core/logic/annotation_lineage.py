@@ -1,7 +1,8 @@
-"""Shape -> shape lineage: which shapes a new shape was made from, and how.
+"""What a new shape was made from: shapes (refined, converted, split, merged) and, when a person
+judged it, the lenses they looked at.
 
-The one reader of a shape's ``derivedFrom`` and the one writer of
-:class:`~core.models.AnnotationDerivation`. Container lineage is the coordinate graph
+The one reader of a shape's ``derivedFrom`` / ``judgedFrom`` and the one writer of
+:class:`~core.models.AnnotationSource`. Container lineage is the coordinate graph
 (``core.logic.coordinate_system.write_derivation_edges``); a shape made from a shape is
 not, for the reasons the model gives -- so this module writes no edge, ever.
 
@@ -18,26 +19,56 @@ from pydantic import BaseModel, ConfigDict
 
 from core import enums, models
 from core.creation import CreationContext
-from core.scoping import get_for_org
+from core.scoping import for_org, get_for_org
 
 
 class AnnotationSourceInputModel(BaseModel):
-    """One shape a new shape was made from, and how."""
+    """One shape a new shape was made from, and how; or (judged only) a lens it was judged on."""
 
     model_config = ConfigDict(extra="forbid")
 
-    annotation: str
-    relation: enums.AnnotationRelation
+    annotation: str | None = None
+    relation: enums.AnnotationRelation | None = None
+    lens: str | None = None
     reason: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
 class ResolvedSource:
-    """A source shape, fetched and checked, with what the link will say about it."""
+    """A source shape or lens, fetched and checked, with what the link will say about it."""
 
-    source: "models.Annotation"
-    relation: str
+    source: "models.Annotation | None"
+    relation: str | None
     reason: str | None
+    lens: "models.Lens | None" = None
+
+
+@dataclasses.dataclass(frozen=True)
+class Origin:
+    """A new shape's origin and its sources' entries, from its `derivedFrom` / `judgedFrom`."""
+
+    origin: str
+    entries: Sequence[AnnotationSourceInputModel]
+    position: str
+
+
+def origin_of(
+    derived_from: Sequence[AnnotationSourceInputModel] | None,
+    judged_from: Sequence[AnnotationSourceInputModel] | None,
+    position: str = "",
+) -> Origin:
+    """JUDGED when `judgedFrom` is given (even empty: drawn looking at nothing named), else COMPUTED."""
+    if derived_from and judged_from is not None:
+        raise ValueError(
+            f"`{position}derivedFrom` and `{position}judgedFrom` exclude each other: a shape is computed or judged, not both"
+        )
+    if judged_from is not None:
+        return Origin(
+            enums.OriginChoices.JUDGED.value, judged_from, f"{position}judgedFrom"
+        )
+    return Origin(
+        enums.OriginChoices.COMPUTED.value, derived_from or [], f"{position}derivedFrom"
+    )
 
 
 def resolve_sources(
@@ -46,6 +77,7 @@ def resolve_sources(
     child_kind: str,
     entries: Sequence[AnnotationSourceInputModel],
     position: str = "derivedFrom",
+    judged: bool = False,
 ) -> list[ResolvedSource]:
     """Fetch and check the sources one new shape names, in its declared order.
 
@@ -56,7 +88,26 @@ def resolve_sources(
     if not entries:
         return []
 
-    relations = [entry.relation.value for entry in entries]
+    lenses = [entry for entry in entries if entry.lens is not None]
+    entries = [entry for entry in entries if entry.lens is None]
+    for entry in lenses:
+        if entry.annotation is not None or entry.relation is not None:
+            raise ValueError(
+                f"`{position}` entry names lens {entry.lens}: a lens entry names nothing else (no annotation, no relation)"
+            )
+    if lenses and not judged:
+        raise ValueError(
+            f"`{position}` names a lens: only a judged shape (`judgedFrom`) names what it was looked at. "
+            "A shape a function made from data is its collection's `derivedFrom`"
+        )
+    for entry in entries:
+        if entry.annotation is None or entry.relation is None:
+            raise ValueError(
+                f"`{position}` entry names a shape with its relation, or a lens: give `annotation` and `relation`, or `lens`"
+            )
+    resolved_lenses = _resolve_lenses(info, [entry.lens for entry in lenses], position)
+
+    relations = [entry.relation.value for entry in entries if entry.relation]
     merged = enums.AnnotationRelation.MERGED.value
     if merged in relations and (
         len(entries) < 2 or any(relation != merged for relation in relations)
@@ -82,6 +133,7 @@ def resolve_sources(
             )
         seen.add(str(source.pk))
 
+        assert entry.relation is not None  # checked above
         relation = entry.relation.value
         if (
             relation == enums.AnnotationRelation.REFINED.value
@@ -101,17 +153,37 @@ def resolve_sources(
         resolved.append(
             ResolvedSource(source=source, relation=relation, reason=entry.reason)
         )
-    return resolved
+    return resolved + [
+        ResolvedSource(source=None, relation=None, reason=entry.reason, lens=lens)
+        for entry, lens in zip(lenses, resolved_lenses, strict=True)
+    ]
+
+
+def _resolve_lenses(
+    info: Info, ids: Sequence[str | None], position: str
+) -> list["models.Lens"]:
+    found = []
+    for lens_id in ids:
+        lens = for_org(models.Lens, info).filter(pk=lens_id).first()
+        if lens is None:
+            raise ValueError(
+                f"`{position}` names lens {lens_id}, which does not exist in this organization"
+            )
+        if any(other.pk == lens.pk for other in found):
+            raise ValueError(f"`{position}` names lens {lens_id} more than once")
+        found.append(lens)
+    return found
 
 
 def build_links(
     child: "models.Annotation", sources: Sequence[ResolvedSource], ctx: CreationContext
-) -> list["models.AnnotationDerivation"]:
+) -> list["models.AnnotationSource"]:
     """The unsaved link rows for one child, in its declared order."""
     return [
-        models.AnnotationDerivation(
+        models.AnnotationSource(
             child=child,
             source=resolved.source,
+            source_lens=resolved.lens,
             relation=resolved.relation,
             reason=resolved.reason,
             organization=ctx.organization,
@@ -123,9 +195,9 @@ def build_links(
 
 
 def write_links(
-    rows: Sequence["models.AnnotationDerivation"],
-) -> list["models.AnnotationDerivation"]:
+    rows: Sequence["models.AnnotationSource"],
+) -> list["models.AnnotationSource"]:
     """Insert the links of one create, in order: pk order is the declared order."""
     if not rows:
         return []
-    return models.AnnotationDerivation.objects.bulk_create(list(rows))
+    return models.AnnotationSource.objects.bulk_create(list(rows))

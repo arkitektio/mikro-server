@@ -34,7 +34,7 @@ from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import deletion as deletion_logic
 from core.logic import graph as graph_logic
 from core.mutations._generic import make_delete, self_owner
-from core.scoping import for_org, get_for_org, get_in_org_unshared
+from core.scoping import get_for_org, get_in_org_unshared
 from mikro_server.contract import ANNOTATOR, EDITOR
 
 
@@ -82,22 +82,10 @@ _DERIVED_FROM_DESCRIPTION = (
 )
 
 
-_TRACED_ON_DESCRIPTION = (
-    "The lens the shape was traced on: the channel or layer the person was looking at, e.g. the marker a neurite was traced in. Metadata only -- it neither pins the shape "
-    "(that is `coordinates`) nor places it (the collection's own edges do), and a lens of any kind, of any container, is accepted"
+_JUDGED_FROM_DESCRIPTION = (
+    "Instead of `derivedFrom`, for a shape a person drew: the lenses they judged it on (the channel a neurite was traced in) and any shapes they made it from. "
+    "Given, even empty, the shape is JUDGED; omitted, COMPUTED. Metadata only: it neither pins the shape (`coordinates`) nor places it (the collection's edges)"
 )
-
-
-def _traced_on(info: Info, lens: str | None) -> "models.Lens | None":
-    """The lens named as `tracedOn`, refused by name when the caller cannot see it."""
-    if lens is None:
-        return None
-    found = for_org(models.Lens, info).filter(pk=lens).first()
-    if found is None:
-        raise ValueError(
-            f"tracedOn names lens {lens}, which does not exist in this organization."
-        )
-    return found
 
 
 _INDEX_DESCRIPTION = (
@@ -109,16 +97,22 @@ _INDEX_DESCRIPTION = (
 @prose_errors
 @kante.pydantic_input(
     annotation_lineage.AnnotationSourceInputModel,
-    description="One shape a new shape was made from, and how",
+    description="One thing a new shape was made from: a shape and how, or (`judgedFrom`) a lens it was judged on",
 )
 class AnnotationSourceInput:
-    """One source of a new shape's `derivedFrom`."""
+    """One source of a new shape's `derivedFrom` or `judgedFrom`: a shape, or (judged) a lens."""
 
-    annotation: strawberry.ID = strawberry.field(
-        description="The shape it was made from. Any annotation you can see in this organization, in this collection or another"
+    annotation: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The shape it was made from. Any annotation you can see in this organization, in this collection or another. Exclusive with `lens`",
     )
-    relation: enums.AnnotationRelation = strawberry.field(
-        description="How it was made from it. REFINED holds the kind, CONVERTED changes it, MERGED names every source"
+    relation: enums.AnnotationRelation | None = strawberry.field(
+        default=None,
+        description="(with `annotation`) How it was made from it. REFINED holds the kind, CONVERTED changes it, MERGED names every source",
+    )
+    lens: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="(`judgedFrom` only) A lens the person judged the shape on: the channel or layer they looked at. Any kind of lens",
     )
     reason: str | None = strawberry.field(
         default=None,
@@ -136,7 +130,7 @@ class CreateAnnotationInputModel(_ShapeInputModel):
     stroke_width: float | None = None
     filled: bool | None = None
     derived_from: list[annotation_lineage.AnnotationSourceInputModel] | None = None
-    traced_on: str | None = None
+    judged_from: list[annotation_lineage.AnnotationSourceInputModel] | None = None
     index: int | None = None
 
 
@@ -193,8 +187,8 @@ class CreateAnnotationInput:
     derived_from: list[AnnotationSourceInput] | None = strawberry.field(
         default=None, description=_DERIVED_FROM_DESCRIPTION
     )
-    traced_on: strawberry.ID | None = strawberry.field(
-        default=None, description=_TRACED_ON_DESCRIPTION
+    judged_from: list[AnnotationSourceInput] | None = strawberry.field(
+        default=None, description=_JUDGED_FROM_DESCRIPTION
     )
     index: int | None = strawberry.field(default=None, description=_INDEX_DESCRIPTION)
 
@@ -384,10 +378,14 @@ def create_annotation(
             f"Annotation collection {collection.pk} has no coordinate system to draw in."
         )
 
+    origin = annotation_lineage.origin_of(model.derived_from, model.judged_from)
     sources = annotation_lineage.resolve_sources(
-        info, child_kind=model.kind.value, entries=model.derived_from or []
+        info,
+        child_kind=model.kind.value,
+        entries=origin.entries,
+        position=origin.position,
+        judged=origin.origin == enums.OriginChoices.JUDGED.value,
     )
-    traced_on = _traced_on(info, model.traced_on)
     vectors = model.vectors or []
 
     # Pushed through every corner of the box, not just the two extremes: an
@@ -421,7 +419,7 @@ def create_annotation(
             fill_color=model.fill_color,
             stroke_width=model.stroke_width if model.stroke_width is not None else 1.0,
             filled=model.filled if model.filled is not None else False,
-            traced_on=traced_on,
+            origin=origin.origin,
             creator=ctx.user,
             **ctx.provenance_kwargs(),
         )
@@ -438,7 +436,7 @@ class UpdateAnnotationInputModel(_ShapeInputModel):
     coordinates: list[CoordinateInputModel] | None = None
     stroke_width: float | None = None
     filled: bool | None = None
-    traced_on: str | None = None
+    judged_on: list[str] | None = None
 
 
 @prose_errors
@@ -481,9 +479,9 @@ class UpdateAnnotationInput:
     filled: bool | None = strawberry.field(
         default=None, description="Whether the geometry is filled with fill_color"
     )
-    traced_on: strawberry.ID | None = strawberry.field(
+    judged_on: list[strawberry.ID] | None = strawberry.field(
         default=None,
-        description="A new lens the shape was traced on. Metadata only, see `CreateAnnotationInput.tracedOn`",
+        description="(a JUDGED shape) Replaces the lenses it was judged on; its source shapes stay. See `CreateAnnotationInput.judgedFrom`",
     )
 
 
@@ -511,8 +509,8 @@ def update_annotation(info: Info, input: UpdateAnnotationInput) -> types.Annotat
         annotation.stroke_width = model.stroke_width
     if model.filled is not None:
         annotation.filled = model.filled
-    if model.traced_on is not None:
-        annotation.traced_on = _traced_on(info, model.traced_on)
+    if model.judged_on is not None:
+        _replace_judged_on(info, annotation, model.judged_on)
     if model.vectors is not None:
         annotation.vectors = model.vectors
         system = annotation.collection.coordinate_system_or_none
@@ -530,6 +528,30 @@ def update_annotation(info: Info, input: UpdateAnnotationInput) -> types.Annotat
     return annotation
 
 
+def _replace_judged_on(
+    info: Info, annotation: "models.Annotation", lenses: list[str]
+) -> None:
+    if annotation.origin != enums.OriginChoices.JUDGED.value:
+        raise ValueError(
+            f"Annotation {annotation.pk} was computed, so it was judged on nothing: `judgedOn` is for a shape a person drew"
+        )
+    resolved = annotation_lineage.resolve_sources(
+        info,
+        child_kind=annotation.kind,
+        entries=[
+            annotation_lineage.AnnotationSourceInputModel(lens=lens) for lens in lenses
+        ],
+        position="judgedOn",
+        judged=True,
+    )
+    ctx = CreationContext.from_info(info)
+    with transaction.atomic():
+        annotation.source_links.filter(source_lens__isnull=False).delete()
+        annotation_lineage.write_links(
+            annotation_lineage.build_links(annotation, resolved, ctx)
+        )
+
+
 class AnnotationSpecInputModel(_ShapeInputModel):
     kind: enums.AnnotationKind
     name: str | None = None
@@ -538,7 +560,7 @@ class AnnotationSpecInputModel(_ShapeInputModel):
     stroke_width: float | None = None
     filled: bool | None = None
     derived_from: list[annotation_lineage.AnnotationSourceInputModel] | None = None
-    traced_on: str | None = None
+    judged_from: list[annotation_lineage.AnnotationSourceInputModel] | None = None
     index: int | None = None
 
 
@@ -587,8 +609,8 @@ class AnnotationSpecInput:
     derived_from: list[AnnotationSourceInput] | None = strawberry.field(
         default=None, description=_DERIVED_FROM_DESCRIPTION
     )
-    traced_on: strawberry.ID | None = strawberry.field(
-        default=None, description=_TRACED_ON_DESCRIPTION
+    judged_from: list[AnnotationSourceInput] | None = strawberry.field(
+        default=None, description=_JUDGED_FROM_DESCRIPTION
     )
     index: int | None = strawberry.field(default=None, description=_INDEX_DESCRIPTION)
 
@@ -661,24 +683,25 @@ def create_annotations(
     version = graph_logic.transform_version(system)
 
     # Every shape's sources first, so a refused one leaves nothing drawn.
+    origins = [
+        annotation_lineage.origin_of(
+            spec.derived_from, spec.judged_from, f"annotations[{index}]."
+        )
+        for index, spec in enumerate(model.annotations)
+    ]
     sources = [
         annotation_lineage.resolve_sources(
             info,
             child_kind=spec.kind.value,
-            entries=spec.derived_from or [],
-            position=f"annotations[{index}].derivedFrom",
+            entries=origin.entries,
+            position=origin.position,
+            judged=origin.origin == enums.OriginChoices.JUDGED.value,
         )
-        for index, spec in enumerate(model.annotations)
+        for spec, origin in zip(model.annotations, origins, strict=True)
     ]
-    # One lookup per distinct lens, and all of them before the insert.
-    traced_on = {
-        lens: _traced_on(info, lens)
-        for lens in {spec.traced_on for spec in model.annotations}
-        if lens is not None
-    }
 
     rows = []
-    for spec in model.annotations:
+    for spec, origin in zip(model.annotations, origins, strict=True):
         vectors = spec.vectors or []
         bbox = graph_logic.bbox_along_chain(chain, vectors)
         rows.append(
@@ -703,9 +726,7 @@ def create_annotations(
                 if spec.stroke_width is not None
                 else 1.0,
                 filled=spec.filled if spec.filled is not None else False,
-                traced_on=traced_on.get(spec.traced_on)
-                if spec.traced_on is not None
-                else None,
+                origin=origin.origin,
                 creator=ctx.user,
                 **ctx.provenance_kwargs(),
             )

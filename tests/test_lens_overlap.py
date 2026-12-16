@@ -658,8 +658,8 @@ async def test_both_directions_agree_and_a_shape_is_placed_on_a_crop(
 
 TRACED = """
 query Traced($lens: ID!, $annotation: ID!) {
-  annotations(filters: { tracedOn: $lens }) { id }
-  lenses(filters: { traced: $annotation }) { id }
+  annotations(filters: { judgedOn: $lens }) { id }
+  lenses(filters: { judged: $annotation }) { id }
 }
 """
 
@@ -669,7 +669,7 @@ query Traced($lens: ID!, $annotation: ID!) {
 async def test_a_shape_is_inside_one_crop_and_crosses_the_edge_of_another(
     authenticated_context: HttpContext,
 ) -> None:
-    """INSIDE and CROSSES_EDGE split OVERLAPS; `tracedOn` is the stored fact, not geometry."""
+    """INSIDE and CROSSES_EDGE split OVERLAPS; `judgedFrom` is the stored fact, not geometry."""
     ctx = authenticated_context
     dataset = await seed.create_array_dataset(ctx, "Image")
     holds = await seed.create_lens(
@@ -711,7 +711,7 @@ async def test_a_shape_is_inside_one_crop_and_crosses_the_edge_of_another(
                 "collection": collection,
                 "kind": "RECTANGLE",
                 "vectors": SQUARE,
-                "tracedOn": str(far.pk),
+                "judgedFrom": [{"lens": str(far.pk)}],
             }
         },
     )

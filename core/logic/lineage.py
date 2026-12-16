@@ -56,7 +56,7 @@ FILE = "file"
 
 #: A shape's node key. A shape is no container either: it lives in its collection's space,
 #: so no edge keys to it. It is reached through its own lineage -- the shapes it was made
-#: from and made into (``AnnotationDerivation``), and the data computed along or within it
+#: from and made into (``AnnotationSource``), and the data computed along or within it
 #: (``DerivationShape``) -- and only ever walked from, never fanned out to from
 #: its collection, which may hold thousands.
 ANNOTATION = "annotation"
@@ -71,7 +71,7 @@ NON_CONTAINER_MODELS: dict[str, type] = {
 #: row of the recursion.
 VIA_TRANSFORMATION = "T"
 VIA_FILE_LINK = "F"
-#: A shape made from a shape: an ``AnnotationDerivation`` row.
+#: A shape made from a shape: an ``AnnotationSource`` row.
 VIA_ANNOTATION_DERIVATION = "A"
 #: Data computed along or within a shape: the same ``Transformation`` a ``T`` hop crosses
 #: into the shape's collection, crossed from the shape instead, through its
@@ -234,7 +234,7 @@ def _not_drawing_surface(kind: str, pk: str) -> str:
 
 _T = _q(models.Transformation._meta.db_table)
 _FL = _q(models.FileLink._meta.db_table)
-_AD = _q(models.AnnotationDerivation._meta.db_table)
+_AD = _q(models.AnnotationSource._meta.db_table)
 _DS = _q(models.DerivationShape._meta.db_table)
 
 
@@ -274,7 +274,7 @@ def _shape_arms(n: str, *, down: bool) -> list[str]:
     """
     shape = _as(f"{n}.kind", ANNOTATION, f"{n}.pk")
     child, source, org = (
-        _q(_column(models.AnnotationDerivation, name))
+        _q(_column(models.AnnotationSource, name))
         for name in ("child", "source", "organization")
     )
     if not down:
@@ -475,6 +475,8 @@ class LineageEdge:
     label: int | None = None
     #: (SHAPE_DERIVATION) How the child shape came from the parent shape.
     annotation_relation: str | None = None
+    #: (DERIVATION, SHAPE_DERIVATION) COMPUTED or JUDGED.
+    origin: str | None = None
     primary: bool = False
     #: The parent's lens this step was computed from: the one whose space a derivation lands
     #: in, the whole lens for an export. None when the parent is a file.
@@ -504,7 +506,7 @@ def _assert_direct_scoping() -> None:
         models.Transformation,
         models.FileLink,
         models.File,
-        models.AnnotationDerivation,
+        models.AnnotationSource,
         *MODEL_BY_KEY.values(),
     ):
         if organization_path(model) != "organization":
@@ -994,7 +996,7 @@ def _assemble(
             row["id"]: row
             for row in models.Transformation.objects.filter(
                 pk__in=transformation_ids, organization=organization
-            ).values("id", "kind", "value_relation", "output_id")
+            ).values("id", "kind", "value_relation", "origin", "output_id")
         }
         if transformation_ids
         else {}
@@ -1022,9 +1024,9 @@ def _assemble(
     derivations = (
         {
             row["id"]: row
-            for row in models.AnnotationDerivation.objects.filter(
+            for row in models.AnnotationSource.objects.filter(
                 pk__in=derivation_ids, organization=organization
-            ).values("id", "relation", "created_through__task_id")
+            ).values("id", "relation", "child__origin", "created_through__task_id")
         }
         if derivation_ids
         else {}
@@ -1039,6 +1041,7 @@ def _assemble(
             edge.kind = "DERIVATION"
             edge.transformation_kind = row.get("kind")
             edge.value_relation = row.get("value_relation")
+            edge.origin = row.get("origin")
             # A shape hop names its shape; a T hop the one shape its edge names, if one.
             only = edge_shapes.get(edge.via_id, [])
             shape = (
@@ -1059,6 +1062,7 @@ def _assemble(
             row = derivations.get(edge.via_id, {})
             edge.kind = "SHAPE_DERIVATION"
             edge.annotation_relation = row.get("relation")
+            edge.origin = row.get("child__origin")
             edge.task_id = (
                 row.get("created_through__task_id") or nodes[edge.child].task_id
             )

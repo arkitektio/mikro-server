@@ -344,12 +344,19 @@ class AnnotationKindChoices(TextChoices):
 
 
 class AnnotationRelationChoices(TextChoices):
-    """How a shape came from the shape it names as its source. A DB column on `AnnotationDerivation`, so it needs this twin as well as the strawberry enum."""
+    """How a shape came from the shape it names as its source. A DB column on `AnnotationSource`, so it needs this twin as well as the strawberry enum."""
 
     REFINED = "REFINED", "Refined (same kind, geometry improved)"
     CONVERTED = "CONVERTED", "Converted (drawn as another kind)"
     SPLIT = "SPLIT", "Split (one of several shapes cut out of the source)"
     MERGED = "MERGED", "Merged (one shape joined from several sources)"
+
+
+class OriginChoices(TextChoices):
+    """Who made data from its sources: a function (rerunnable) or a person (a judgement)."""
+
+    COMPUTED = "COMPUTED", "Computed (a function made it)"
+    JUDGED = "JUDGED", "Judged (a person said it, looking at its sources)"
 
 
 @strawberry.enum(
@@ -1523,7 +1530,6 @@ _describe(
 class AnnotationLensRelation(str, Enum):
     """How an annotation relates to a lens; cheapest first."""
 
-    TRACED_ON = "TRACED_ON"
     DRAWN_ON = "DRAWN_ON"
     REACHABLE = "REACHABLE"
     OVERLAPS = "OVERLAPS"
@@ -1533,7 +1539,6 @@ class AnnotationLensRelation(str, Enum):
 
 _describe(
     AnnotationLensRelation,
-    TRACED_ON="The annotation's `tracedOn` is the lens.",
     DRAWN_ON="The annotation's collection has an edge into a space of the data the lens looks at: drawn on that dataset, whichever of its lenses.",
     REACHABLE="Co-registered: the lens lives in a space the collection's drawing space composes into. Geometry is not compared.",
     OVERLAPS="Co-registered, and the shape's box meets the lens' extent in the nearest space both reach.",
@@ -1542,7 +1547,6 @@ _describe(
 )
 _deprecate(
     AnnotationLensRelation,
-    TRACED_ON="Not a relation of spaces but what the shape was drawn over: filter annotations by `tracedOn`, lenses by `traced`.",
     DRAWN_ON="A scene's shapes are registered into its world, never into one dataset, so this missed every calibrated image. Use OVERLAPS (or INSIDE); lineage answers what a collection was computed from.",
 )
 
@@ -1612,6 +1616,16 @@ class AnnotationRelation(str, Enum):
     CONVERTED = "CONVERTED"
     SPLIT = "SPLIT"
     MERGED = "MERGED"
+
+
+@strawberry.enum(
+    description="Who made data from its sources: COMPUTED by a function (rerun it to check), or JUDGED by a person looking at them (a statement, not reproducible). One per object: its edges or sources all say the same"
+)
+class Origin(str, Enum):
+    """Computed or judged."""
+
+    COMPUTED = "COMPUTED"
+    JUDGED = "JUDGED"
 
 
 _describe(

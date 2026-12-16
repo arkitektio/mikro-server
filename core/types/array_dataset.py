@@ -3161,18 +3161,18 @@ class AnnotationCollection:
 
 
 @kante.django_type(
-    models.AnnotationDerivation,
+    models.AnnotationSource,
     description=(
-        "That a shape was made from another shape, and how: a path refined, a rectangle converted to a polygon, a shape split or merged. A record of the act, never an edge in "
+        "One thing a shape was made from: a shape (refined, converted, split, merged) or, for a JUDGED shape, a lens the person looked at. A record of the act, never an edge in "
         "space -- both shapes are placed by their collections, and editing either afterwards changes nothing here"
     ),
 )
-class AnnotationDerivation:
-    """One source of a shape's `derivedFrom`."""
+class AnnotationSource:
+    """One source of a shape: a shape or a lens."""
 
     id: auto
-    relation: enums.AnnotationRelation = kante.django_field(
-        description="How the child came from the source"
+    relation: enums.AnnotationRelation | None = kante.django_field(
+        description="How the child came from the source shape. Null on a lens source"
     )
     reason: str | None = kante.django_field(
         description="A free-form note on why or how, if one was given"
@@ -3185,9 +3185,19 @@ class AnnotationDerivation:
     )
 
     child: "Annotation" = kante.django_field(description="The shape that was made")
-    source: "Annotation" = kante.django_field(
-        description="The shape it was made from. It cannot be deleted while this shape stands, unless the delete cascades to it"
+    source: "Annotation | None" = kante.django_field(
+        description="The shape it was made from. It cannot be deleted while this shape stands, unless the delete cascades to it. Null on a lens source"
     )
+
+    @kante.django_field(
+        only=["source_lens"],
+        description="(JUDGED shapes) The lens the person judged the shape on: the channel or layer they looked at",
+    )
+    def lens(self, info: Info) -> Optional["Lens"]:
+        lens = cast(models.AnnotationSource, self).source_lens_id
+        if lens is None:
+            return None
+        return cast("Lens | None", for_org(models.Lens, info).filter(pk=lens).first())
 
 
 @kante.django_type(
@@ -3251,18 +3261,28 @@ class Annotation:
         description="Provenance entries for this annotation"
     )
 
+    origin: enums.Origin = kante.django_field(
+        description="JUDGED: a person drew it, looking at `judgedOn` (and any `derivedFrom` shapes). COMPUTED: a function made it"
+    )
+
     @kante.django_field(
-        only=["traced_on"],
         description=(
-            "The lens the shape was traced on -- the channel or layer the person was looking at, e.g. the marker a neurite was traced in. Metadata only: it neither pins the shape "
-            "(`coordinates`) nor places it (the collection's own edges). Null when the drawer did not say, or the lens is gone"
+            "(JUDGED shapes) The lenses the person judged the shape on, in declared order: the channels or layers they looked at, e.g. the marker a neurite was traced in. "
+            "Metadata only: it neither pins the shape (`coordinates`) nor places it (the collection's own edges)"
         ),
     )
-    def traced_on(self, info: Info) -> Optional["Lens"]:
-        """The traced-on lens as its kind, scoped to the request's organization."""
-        if self.traced_on_id is None:
-            return None
-        return for_org(models.Lens, info).filter(pk=self.traced_on_id).first()
+    def judged_on(self, info: Info) -> list["Lens"]:
+        """The judged-on lenses as their kinds, scoped to the request's organization."""
+        ids = list(
+            cast(models.Annotation, self)
+            .source_links.filter(source_lens__isnull=False)
+            .order_by("pk")
+            .values_list("source_lens_id", flat=True)
+        )
+        found = {
+            lens.pk: lens for lens in for_org(models.Lens, info).filter(pk__in=ids)
+        }
+        return cast("list[Lens]", [found[pk] for pk in ids if pk in found])
 
     @kante.django_field(
         description="The coordinate system this annotation's vectors are expressed in: its collection's own system"
@@ -3372,14 +3392,18 @@ class Annotation:
             "Shape to shape only -- what *data* a shape was computed from is its collection's `derivedFrom`, and what was computed from it is `derivedResidents`"
         )
     )
-    def derived_from(self, info: Info) -> list[AnnotationDerivation]:
-        """The links out of this shape, in declared order."""
-        return list(
-            self.derived_from_links.select_related("source", "creator").order_by("pk")
+    def derived_from(self, info: Info) -> list[AnnotationSource]:
+        """The shape links out of this shape, in declared order."""
+        links = (
+            cast(models.Annotation, self)
+            .source_links.filter(source__isnull=False)
+            .select_related("source", "creator")
+            .order_by("pk")
         )
+        return cast("list[AnnotationSource]", list(links))
 
     @kante.django_field(
-        prefetch_related=["derived_from_links"],
+        prefetch_related=["source_links"],
         description=(
             "The ids of the shapes this one was made from, in declared order: `derivedFrom` without the links, cheap enough for every shape of a scene's list. "
             "Empty for a shape drawn from nothing. What a viewer reads to tell a refinement from the shape it refines"
@@ -3389,7 +3413,11 @@ class Annotation:
         """The sources' ids, off the prefetched links."""
         return [
             strawberry.ID(str(link.source_id))
-            for link in sorted(self.derived_from_links.all(), key=lambda link: link.pk)
+            for link in sorted(
+                cast(models.Annotation, self).source_links.all(),
+                key=lambda link: link.pk,
+            )
+            if link.source_id is not None
         ]
 
     @kante.django_field(
@@ -3402,11 +3430,11 @@ class Annotation:
         """The children whose links name this shape."""
         return list(
             models.Annotation.objects.filter(
-                derived_from_links__source=self,
+                source_links__source=self,
                 collection__organization=info.context.request.organization,
             )
             .select_related("collection__coordinate_system")
-            .order_by("derived_from_links__pk")
+            .order_by("source_links__pk")
         )
 
     @classmethod

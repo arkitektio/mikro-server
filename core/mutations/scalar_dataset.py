@@ -23,6 +23,7 @@ class ScalarInputModel(BaseModel):
     name: str | None = None
     supersedes: str | None = None
     derived_from: list[DerivedFromSpec] | None = None
+    judged_from: list[DerivedFromSpec] | None = None
     provenance_metadata: dict | None = None
 
     def spec(self) -> scalar_logic.ScalarSpec:
@@ -34,6 +35,7 @@ class ScalarInputModel(BaseModel):
             name=self.name,
             supersedes=self.supersedes,
             derived_from=self.derived_from or [],
+            judged_from=self.judged_from or [],
             provenance_metadata=self.provenance_metadata,
         )
 
@@ -45,7 +47,7 @@ class ScalarInputModel(BaseModel):
 )
 class ScalarInput:
     key: str = strawberry.field(
-        description="What was measured, namespaced by who measured it: `ais_suite/ais_length`, `user:<sub>/weight`"
+        description="What was measured, namespaced by who measured it: an app's (`ais_suite/ais_length`), or `org/` for what people enter (`org/cluster_count`)"
     )
     magnitude: float | None = strawberry.field(
         default=None, description="(quantity) The number, in `unit`"
@@ -67,6 +69,10 @@ class ScalarInput:
     derived_from: list[DerivedFromInput] | None = strawberry.field(
         default=None,
         description="What it was computed from: a dataset, a lens, a collection or one shape. No `transform`: a scalar's space has no axes, so each edge is UNMAPPABLE",
+    )
+    judged_from: list[DerivedFromInput] | None = strawberry.field(
+        default=None,
+        description="Instead of `derivedFrom`: what a person looked at to say it -- the shape, and the lens (channel) they judged it on. Same edges, origin JUDGED",
     )
 
 

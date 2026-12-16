@@ -105,6 +105,25 @@ def path_of(path: ReadoutPathInput | None) -> dict | None:
 
 
 @strawberry.input(
+    description="One scalar variant a SCALAR column accepts: its key, and optionally only one origin, person or app"
+)
+class ReadoutScalarVariantInput:
+    key: str = strawberry.field(
+        description="The scalars' key: `ais_suite/n_clusters`, `org/cluster_count`"
+    )
+    origin: core_enums.Origin | None = strawberry.field(
+        default=None, description="Only COMPUTED or only JUDGED scalars"
+    )
+    creator: strawberry.ID | None = strawberry.field(
+        default=None, description="Only scalars this user recorded"
+    )
+    app: str | None = strawberry.field(
+        default=None,
+        description="Only scalars recorded through this app (its identifier)",
+    )
+
+
+@strawberry.input(
     description="One measure of a readout: what it reads, on which feature, and how it makes one value"
 )
 class ReadoutMeasureInput:
@@ -120,6 +139,10 @@ class ReadoutMeasureInput:
     source_key: str | None = strawberry.field(
         default=None,
         description="The scalars' key (`ais_suite/ais_length`), the attribute's, or (TABLE) the column's name as the table spells it",
+    )
+    accepts: list[ReadoutScalarVariantInput] | None = strawberry.field(
+        default=None,
+        description="(SCALAR) Instead of `sourceKey`: every variant the column reads, converted to its `unit`. The first names it",
     )
     protocol: strawberry.ID | None = strawberry.field(
         default=None,
@@ -154,7 +177,21 @@ def measures_of(items: list[ReadoutMeasureInput]) -> list[dict]:
             "label": m.label,
             "description": m.description,
             "feature": m.feature,
-            "source": {"type": m.source.value, "key": m.source_key},
+            "source": {
+                "type": m.source.value,
+                "key": m.source_key,
+                "accepts": [
+                    {
+                        "key": v.key,
+                        "origin": v.origin.value if v.origin else None,
+                        "creator": str(v.creator) if v.creator else None,
+                        "app": v.app,
+                    }
+                    for v in m.accepts
+                ]
+                if m.accepts
+                else None,
+            },
             "protocol": str(m.protocol) if m.protocol else None,
             "unit": m.unit,
             "aggregate": m.aggregate.value,

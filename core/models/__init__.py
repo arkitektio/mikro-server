@@ -28,7 +28,7 @@ from arkitekt_datalayer.models import (
 from .annotation import (
     Annotation,
     AnnotationCollection,
-    AnnotationDerivation,
+    AnnotationSource,
 )
 from .array_dataset import (
     AcquisitionMetadata,
@@ -143,7 +143,7 @@ __all__ = [
     # annotations
     "AnnotationCollection",
     "Annotation",
-    "AnnotationDerivation",
+    "AnnotationSource",
     # array_dataset
     "ArrayDataset",
     "DataArray",

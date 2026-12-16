@@ -278,6 +278,9 @@ class LineageEdge:
     annotation_relation: enums.AnnotationRelation | None = strawberry.field(
         description="(SHAPE_DERIVATION) How the child shape was made from the parent shape"
     )
+    origin: enums.Origin | None = strawberry.field(
+        description="(DERIVATION, SHAPE_DERIVATION) COMPUTED by a function or JUDGED by a person"
+    )
     primary: bool = strawberry.field(
         description="(DERIVATION) Whether this is the child's primary parent: the first edge its creator declared, the one that places it"
     )

@@ -15,7 +15,7 @@ from core.logic import lineage as lineage_logic
 from core.scoping import for_org
 from kanne_server.scalars import parse_unit
 
-#: ``<namespace>/<name>``: the producer's namespace (an app's, or ``user:<sub>``), then the name.
+#: ``<namespace>/<name>``: an app's namespace, or ``org`` for what people enter, then the name.
 KEY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:\-]*/[A-Za-z0-9][A-Za-z0-9_.\-]*$")
 
 #: The most scalars one call may record: each is four rows (dataset, space, edge per source).
@@ -34,14 +34,32 @@ class ScalarSpec:
     supersedes: str | None = None
     #: `DerivedFromSpec`s; each must be UNMAPPABLE (a space with no axes maps nothing).
     derived_from: Sequence[object] = ()
+    #: The same, when a person judged it looking at these: exclusive with ``derived_from``.
+    judged_from: Sequence[object] = ()
     provenance_metadata: dict | None = None
+
+    @property
+    def sources(self) -> Sequence[object]:
+        return self.judged_from or self.derived_from
+
+    @property
+    def origin(self) -> str:
+        return (
+            enums.OriginChoices.JUDGED.value
+            if self.judged_from
+            else enums.OriginChoices.COMPUTED.value
+        )
 
 
 def check(spec: ScalarSpec) -> ScalarSpec:
     """The spec with its unit as pint reads it; ``ValueError`` in prose otherwise."""
     if not KEY.match(spec.key):
         raise ValueError(
-            f"A scalar key is '<namespace>/<name>' (`ais_suite/ais_length`, `user:<sub>/weight`), not {spec.key!r}"
+            f"A scalar key is '<namespace>/<name>' (`ais_suite/ais_length`, `org/cluster_count`), not {spec.key!r}"
+        )
+    if spec.derived_from and spec.judged_from:
+        raise ValueError(
+            f"{spec.key!r} is computed (`derivedFrom`) or judged (`judgedFrom`), not both"
         )
     is_quantity = spec.magnitude is not None or spec.unit is not None
     if is_quantity == (spec.code is not None):
@@ -61,10 +79,10 @@ def check(spec: ScalarSpec) -> ScalarSpec:
 
 def _assert_unmappable(spec: ScalarSpec) -> None:
     unmappable = enums.TransformKind.UNMAPPABLE.value
-    for entry in spec.derived_from:
+    for entry in spec.sources:
         if entry.lower().transform.kind != unmappable:  # type: ignore[attr-defined]
             raise ValueError(
-                f"A scalar's space has no axes, so `derivedFrom` names its sources without a `transform`: {spec.key!r} states one"
+                f"A scalar's space has no axes, so its sources come without a `transform`: {spec.key!r} states one"
             )
 
 
@@ -114,8 +132,9 @@ def create_scalars(
                 info,
                 name=scalar.name,
                 own_system=system,
-                derived_from=spec.derived_from,
+                derived_from=spec.sources,
                 ctx=ctx,
+                origin=spec.origin,
             )
             created.append(scalar)
     return created

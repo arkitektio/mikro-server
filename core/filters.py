@@ -1196,10 +1196,16 @@ class AnnotationFilter(
         return Q(**{f"{prefix}collection__coordinate_system__id": value})
 
     @kante.filter_field(
-        description="Filter to the shapes traced on this lens: the channel or layer they were drawn over, as the drawing client recorded it. A stored fact, not geometry; `relatedTo` asks where shapes lie"
+        description="Filter to the shapes judged on this lens: the channel or layer a person drew them over. A stored fact, not geometry; `relatedTo` asks where shapes lie"
     )
-    def traced_on(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return Q(**{f"{prefix}traced_on_id": value})
+    def judged_on(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}source_links__source_lens_id": value})
+
+    @kante.filter_field(
+        description="Only shapes a person drew (JUDGED) or a function made (COMPUTED)"
+    )
+    def origin(self, info: Info, value: enums.Origin, prefix: str) -> Q:
+        return Q(**{f"{prefix}origin": value.value})
 
     @kante.filter_field(
         description="Filter to the annotations related to a lens, or to a dataset's whole lens, by `relation`. The mirror of `LensFilter.relatedTo`"
@@ -1588,10 +1594,10 @@ class LensFilter(
         )
 
     @kante.filter_field(
-        description="Filter to the lens this annotation was traced on, as the drawing client recorded it. A stored fact, not geometry; `relatedTo` asks where the shape lies"
+        description="Filter to the lenses this annotation was judged on: what a person drew it over. A stored fact, not geometry; `relatedTo` asks where the shape lies"
     )
-    def traced(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return Q(**{f"{prefix}traced_annotations__id": value})
+    def judged(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
+        return Q(**{f"{prefix}judged_links__child_id": value})
 
     @kante.filter_field(
         description="Filter to the lenses related to an annotation by `relation`. The mirror of `AnnotationFilter.relatedTo`"
@@ -1953,6 +1959,12 @@ class TransformationFilter(
         return Q(**{f"{prefix}frame_relation": value.value})
 
     @kante.filter_field(
+        description="Only derivation edges a function (COMPUTED) or a person (JUDGED) made"
+    )
+    def origin(self, info: Info, value: enums.Origin, prefix: str) -> Q:
+        return Q(**{f"{prefix}origin": value.value})
+
+    @kante.filter_field(
         description="Filter by the coordinate system this transformation maps from"
     )
     def input(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
@@ -2298,6 +2310,16 @@ class ScalarDatasetFilter(
     )
     def current(self, info: Info, value: bool, prefix: str) -> Q:
         return Q(**{f"{prefix}superseded_by__isnull": value})
+
+    @kante.filter_field(
+        description="Only scalars a person judged (JUDGED: `judgedFrom`) or not (COMPUTED)"
+    )
+    def origin(self, info: Info, value: enums.Origin, prefix: str) -> Q:
+        judged = models.Transformation.objects.filter(
+            origin=enums.OriginChoices.JUDGED.value
+        ).values("input_id")
+        q = Q(**{f"{prefix}coordinate_system_id__in": judged})
+        return q if value == enums.Origin.JUDGED else ~q
 
     @kante.filter_field(
         description="The scalars computed from this node, one hop: their edge lands in one of its spaces, or names the shape"

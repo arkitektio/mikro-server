@@ -98,7 +98,7 @@ def _shapes_with_children_elsewhere(collection_pks: Iterable[int]) -> list[NodeK
     if not pks:
         return []
     sources = (
-        models.AnnotationDerivation.objects.filter(source__collection_id__in=pks)
+        models.AnnotationSource.objects.filter(source__collection_id__in=pks)
         .exclude(child__collection_id__in=pks)
         .values_list("source_id", flat=True)
         .distinct()
@@ -315,7 +315,7 @@ def _counts(collector: Collector, explicit: list[Model]) -> list[tuple[str, int]
     return sorted(counts.items())
 
 
-def _internal_links(rows: list[Model]) -> "QuerySet[models.AnnotationDerivation]":
+def _internal_links(rows: list[Model]) -> "QuerySet[models.AnnotationSource]":
     """The shape links whose child goes in this delete.
 
     A shape is RESTRICT on the shape it was made from, so Django refuses to delete a source
@@ -328,8 +328,8 @@ def _internal_links(rows: list[Model]) -> "QuerySet[models.AnnotationDerivation]
         row.pk for row in rows if isinstance(row, models.AnnotationCollection)
     ]
     if not shapes and not collections:
-        return models.AnnotationDerivation.objects.none()
-    return models.AnnotationDerivation.objects.filter(
+        return models.AnnotationSource.objects.none()
+    return models.AnnotationSource.objects.filter(
         Q(child_id__in=shapes) | Q(child__collection_id__in=collections)
     )
 

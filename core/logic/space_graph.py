@@ -959,11 +959,6 @@ def lenses_related_to(
     relation: enums.AnnotationLensRelation,
 ) -> Q:
     """A `Q` over lenses: those related to this annotation by `relation`."""
-    if relation == enums.AnnotationLensRelation.TRACED_ON:
-        return (
-            Q(pk=annotation.traced_on_id) if annotation.traced_on_id else Q(pk__in=[])
-        )
-
     system = annotation.collection.coordinate_system_or_none
     if system is None:
         return Q(pk__in=[])
@@ -1015,9 +1010,6 @@ def annotations_related_to(
     directions cannot disagree. Candidates are the collections joined to the lens by edges;
     each is then asked the forward question.
     """
-    if relation == enums.AnnotationLensRelation.TRACED_ON:
-        return Q(traced_on_id=lens.pk)
-
     lens_system = lens.coordinate_system
     if lens_system is None:
         return Q(pk__in=[])

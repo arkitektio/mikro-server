@@ -551,8 +551,11 @@ def write_derivation_edges(
     own_system: "models.CoordinateSystem",
     derived_from: Sequence,
     ctx: CreationContext,
+    origin: str = enums.OriginChoices.COMPUTED.value,
 ) -> list["models.Transformation"]:
     """Write one edge per source this data was computed from, child space -> source space.
+
+    ``origin`` JUDGED: a person made it looking at these sources (``judgedFrom``); same edges.
 
     The one writer for every container. An array dataset, a table, a mesh collection and an
     annotation collection are all saying the same sentence -- *my space, and how it relates
@@ -641,6 +644,7 @@ def write_derivation_edges(
                     parts=parts,
                     reason=transform.reason,
                     value_relation=low.value_relation,
+                    origin=origin,
                     shapes=narrowing.shapes,
                     mesh_collection=narrowing.mesh_collection,
                     mesh_object=narrowing.mesh_object,
