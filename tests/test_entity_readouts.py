@@ -730,7 +730,7 @@ async def test_a_row_path_ends_at_the_table_a_derived_mask_keys(
     image, _ = await measured_data(ctx, slice_)
     derived = await _derive(
         ctx,
-        "lesion labels",
+        "lesion_labels",
         axes=seed.YX_AXES,
         shape=[4, 4],
         lens=await seed.create_lens(ctx, image, slices=[]),

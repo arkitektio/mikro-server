@@ -56,13 +56,13 @@ from django.db import models
 from koherent.fields import ProvenanceField
 
 from core.logic import coords as coords_logic
-from core.made import MadeWith
+from core.made import Keyed, MadeWith
 
 if TYPE_CHECKING:
     from core.models.coords import CoordinateSystem
 
 
-class SparseDataset(Described, MadeWith):
+class SparseDataset(Described, MadeWith, Keyed):
     """A sparse matrix over two enumerated axes, stored in one or both layouts."""
 
     name = models.CharField(
@@ -132,7 +132,7 @@ class SparseDataset(Described, MadeWith):
     )
     provenance = ProvenanceField()
 
-    class Meta(Described.Meta, MadeWith.Meta):
+    class Meta(Described.Meta, MadeWith.Meta, Keyed.Meta):
         """Meta options for the sparse dataset."""
 
         ordering = ["-created_at"]

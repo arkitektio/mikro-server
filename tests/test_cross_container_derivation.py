@@ -20,6 +20,8 @@ dataset: keyed by dataset, a table had no key to be a parent under, so the edge 
 refused -- it was silently dropped from `derivedFrom` and never walked.
 """
 
+import uuid
+
 import pytest
 from asgiref.sync import sync_to_async
 from kante.context import HttpContext
@@ -30,14 +32,22 @@ from core.logic import coordinate_system as coordinate_system_logic
 from mikro_server.schema import schema
 from tests import seed
 
-CREATE_TABLE = """
-mutation Create($input: CreateTableDatasetInput!) {
-  createTableDataset(input: $input) {
+_TABLE_FIELDS = """
     id
     coordinateSystem { id axes { name type unit } }
     derivedFrom { id kind valueRelation output { id residents { __typename } } }
-  }
-}
+"""
+
+CREATE_TABLE = f"""
+mutation Create($input: CreateTableDatasetInput!) {{
+  createTableDataset(input: $input) {{ {_TABLE_FIELDS} }}
+}}
+"""
+
+CREATE_DERIVED_TABLE = f"""
+mutation Create($input: CreateDerivedTableDatasetInput!) {{
+  createDerivedTableDataset(input: $input) {{ {_TABLE_FIELDS} }}
+}}
 """
 
 DATASET_LINEAGE = """
@@ -84,19 +94,25 @@ async def _parquet(
 async def _table(
     ctx: HttpContext, name: str, *, columns: list, derived_from: list | None = None
 ) -> dict:
-    """A table dataset through the real mutation."""
+    """A table dataset through the real mutation; with ``derived_from``, ``name`` is its key."""
     await _parquet(ctx, f"table-{name}", seed.split_declaration(columns)[0])
+    payload = await seed.table_input(ctx, name, columns)
+    if not derived_from:
+        result = await schema.execute(
+            CREATE_TABLE, context_value=ctx, variable_values={"input": payload}
+        )
+        assert not result.errors, result.errors
+        return result.data["createTableDataset"]
+    payload.pop("name")
     result = await schema.execute(
-        CREATE_TABLE,
+        CREATE_DERIVED_TABLE,
         context_value=ctx,
         variable_values={
-            "input": await seed.table_input(
-                ctx, name, columns, derivedFrom=derived_from or []
-            )
+            "input": {**payload, "key": name, "derivedFrom": derived_from}
         },
     )
     assert not result.errors, result.errors
-    return result.data["createTableDataset"]
+    return result.data["createDerivedTableDataset"]
 
 
 _MEASUREMENT_COLUMNS = [
@@ -139,7 +155,7 @@ async def test_a_measurement_table_says_which_image_it_was_measured_from(
 
     table = await _table(
         authenticated_context,
-        "Objects",
+        "objects",
         columns=_MEASUREMENT_COLUMNS,
         derived_from=[
             {"kind": "DATASET", "dataset": str(mask.pk), "valueRelation": "TRANSFORMED"}
@@ -216,11 +232,11 @@ async def _reconstruction(ctx: HttpContext, table: dict, *, transform: dict) -> 
     )
     with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
         result = await schema.execute(
-            "mutation D($input: CreateArrayDatasetInput!) { createArrayDataset(input: $input) { id } }",
+            "mutation D($input: CreateDerivedArrayDatasetInput!) { createDerivedArrayDataset(input: $input) { id } }",
             context_value=ctx,
             variable_values={
                 "input": {
-                    "name": "Reconstruction",
+                    "key": "reconstruction",
                     "data": str(store.id),
                     "scales": [],
                     "axes": [
@@ -239,7 +255,7 @@ async def _reconstruction(ctx: HttpContext, table: dict, *, transform: dict) -> 
             },
         )
     assert not result.errors, result.errors
-    return result.data["createArrayDataset"]["id"]
+    return result.data["createDerivedArrayDataset"]["id"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -323,11 +339,11 @@ async def test_a_measurement_tables_index_space_refuses_a_metric_edge(
     )
 
     result = await schema.execute(
-        CREATE_TABLE,
+        CREATE_DERIVED_TABLE,
         context_value=authenticated_context,
         variable_values={
             "input": {
-                "name": "Objects",
+                "key": "objects",
                 "data": str(store.pk),
                 **seed.split_payload(_MEASUREMENT_COLUMNS),
                 "derivedFrom": [
@@ -344,7 +360,7 @@ async def test_a_measurement_tables_index_space_refuses_a_metric_edge(
         result.errors and result.errors[0]
     )
     assert not await sync_to_async(
-        models.TableDataset.objects.filter(name="Objects").exists
+        models.TableDataset.objects.filter(name="InstanceMask › objects").exists
     )(), "a refused edge rolls the table back with it"
 
 
@@ -366,7 +382,7 @@ async def test_a_source_reports_its_non_dataset_children_under_its_own_name(
     )
     await _table(
         authenticated_context,
-        "Objects",
+        "objects",
         columns=_MEASUREMENT_COLUMNS,
         derived_from=[{"kind": "DATASET", "dataset": str(mask.pk)}],
     )
@@ -388,7 +404,7 @@ async def test_a_source_reports_its_non_dataset_children_under_its_own_name(
     dataset = result.data["arrayDataset"]
     assert dataset["derivedDatasets"] == [], "no *dataset* was derived from the mask"
     assert [(r["__typename"], r.get("name")) for r in dataset["derivedResidents"]] == [
-        ("TableDataset", "Objects")
+        ("TableDataset", "InstanceMask › objects")
     ]
 
 
@@ -409,10 +425,10 @@ async def test_the_wider_field_reports_dataset_children_too(
         authenticated_context, "Acquired", axes=seed.YX_AXES, shapes=[[64, 64]]
     )
     lens = await seed.create_lens(authenticated_context, acquired)
-    await _derived(authenticated_context, "Mask", lens=lens)
+    await _derived(authenticated_context, "mask", lens=lens)
     await _table(
         authenticated_context,
-        "Objects",
+        "objects",
         columns=_MEASUREMENT_COLUMNS,
         derived_from=[{"kind": "DATASET", "dataset": str(acquired.pk)}],
     )
@@ -433,8 +449,8 @@ async def test_the_wider_field_reports_dataset_children_too(
         (r["__typename"], r["name"])
         for r in result.data["arrayDataset"]["derivedResidents"]
     } == {
-        ("ArrayDataset", "Mask"),
-        ("TableDataset", "Objects"),
+        ("ArrayDataset", "Acquired › mask"),
+        ("TableDataset", "Acquired › objects"),
     }, "both kinds of child, not just the one whose key happens to match its model name"
 
 
@@ -469,10 +485,10 @@ async def test_the_lineage_graph_steps_through_a_mixed_chain(
         authenticated_context, "Acquired", axes=seed.YX_AXES, shapes=[[64, 64]]
     )
     lens = await seed.create_lens(authenticated_context, acquired)
-    mask = await _derived(authenticated_context, "Mask", lens=lens)
+    mask = await _derived(authenticated_context, "mask", lens=lens)
     await _table(
         authenticated_context,
-        "Objects",
+        "objects",
         columns=_MEASUREMENT_COLUMNS,
         derived_from=[{"kind": "DATASET", "dataset": str(mask)}],
     )
@@ -493,8 +509,8 @@ async def test_the_lineage_graph_steps_through_a_mixed_chain(
     graph = result.data["lineageGraph"]
     assert {(n["__typename"], n.get("name")) for n in graph["nodes"]} == {
         ("ArrayDataset", "Acquired"),
-        ("ArrayDataset", "Mask"),
-        ("TableDataset", "Objects"),
+        ("ArrayDataset", "Acquired › mask"),
+        ("TableDataset", "Acquired › mask › objects"),
     }, "the whole chain, from the middle of it, in both directions"
 
     kinds = sorted(edge["kind"] for edge in graph["edges"])
@@ -532,10 +548,10 @@ async def test_the_lineage_graph_is_bounded_and_excludes_registrations(
         authenticated_context, "Acquired", axes=seed.YX_AXES, shapes=[[64, 64]]
     )
     lens = await seed.create_lens(authenticated_context, acquired)
-    mask = await _derived(authenticated_context, "Mask", lens=lens)
+    mask = await _derived(authenticated_context, "mask", lens=lens)
     await _table(
         authenticated_context,
-        "Objects",
+        "objects",
         columns=_MEASUREMENT_COLUMNS,
         derived_from=[{"kind": "DATASET", "dataset": str(mask)}],
     )
@@ -554,7 +570,7 @@ async def test_the_lineage_graph_is_bounded_and_excludes_registrations(
     )
     assert not result.errors, result.errors
     names = {n.get("name") for n in result.data["lineageGraph"]["nodes"]}
-    assert names == {"Acquired", "Mask"}, (
+    assert names == {"Acquired", "Acquired › mask"}, (
         "one hop reaches the mask and stops short of its table"
     )
 
@@ -573,14 +589,16 @@ async def test_the_lineage_graph_is_bounded_and_excludes_registrations(
     assert str(scene.world.pk) not in outputs, "a registration is not a lineage edge"
 
 
-async def _derived(ctx: HttpContext, name: str, *, lens: models.Lens) -> str:
-    """An array dataset derived from a lens, through the real ingest mutation."""
+async def _derived(ctx: HttpContext, key: str, *, lens: models.Lens) -> str:
+    """An array dataset derived from a lens under ``key``, through the real ingest mutation."""
     from unittest.mock import patch
 
+    # A key may repeat; a store path may not.
+    unique = f"{key}-{uuid.uuid4().hex[:8]}"
     store = await sync_to_async(models.ZarrStore.objects.create)(
-        path=f"s3://zarr/{name}",
+        path=f"s3://zarr/{unique}",
         bucket="zarr",
-        key=name,
+        key=unique,
         shape=[64, 64],
         chunks=[64, 64],
         version="3",
@@ -590,11 +608,11 @@ async def _derived(ctx: HttpContext, name: str, *, lens: models.Lens) -> str:
     )
     with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
         result = await schema.execute(
-            "mutation D($input: CreateArrayDatasetInput!) { createArrayDataset(input: $input) { id } }",
+            "mutation D($input: CreateDerivedArrayDatasetInput!) { createDerivedArrayDataset(input: $input) { id } }",
             context_value=ctx,
             variable_values={
                 "input": {
-                    "name": name,
+                    "key": key,
                     "data": str(store.id),
                     "scales": [],
                     "axes": [
@@ -613,7 +631,7 @@ async def _derived(ctx: HttpContext, name: str, *, lens: models.Lens) -> str:
             },
         )
     assert not result.errors, result.errors
-    return result.data["createArrayDataset"]["id"]
+    return result.data["createDerivedArrayDataset"]["id"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -690,8 +708,8 @@ async def test_the_documented_sequences_run_end_to_end(
         await _run(
             """
             mutation ($data: ArrayLike!, $locs: ID!) {
-              createArrayDataset(input: {
-                name: "reconstruction"
+              createDerivedArrayDataset(input: {
+                key: "reconstruction"
                 data: $data
                 scales: []
                 axes: [{name: "y", type: SPACE}, {name: "x", type: SPACE}]
@@ -707,7 +725,7 @@ async def test_the_documented_sequences_run_end_to_end(
             data=str(render_store.id),
             locs=locs["id"],
         )
-    )["createArrayDataset"]
+    )["createDerivedArrayDataset"]
 
     await _run(
         """
@@ -761,8 +779,8 @@ async def test_the_documented_sequences_run_end_to_end(
         await _run(
             """
             mutation ($data: ArrayLike!, $lens: ID!) {
-              createArrayDataset(input: {
-                name: "nuclei labels"
+              createDerivedArrayDataset(input: {
+                key: "labels"
                 data: $data
                 scales: []
                 axes: [{name: "y", type: SPACE}, {name: "x", type: SPACE}]
@@ -778,7 +796,7 @@ async def test_the_documented_sequences_run_end_to_end(
             data=str(mask_store.id),
             lens=lens["id"],
         )
-    )["createArrayDataset"]
+    )["createDerivedArrayDataset"]
 
     morphology_store = await _parquet(
         authenticated_context,
@@ -789,8 +807,8 @@ async def test_the_documented_sequences_run_end_to_end(
         await _run(
             """
             mutation ($data: ParquetLike!, $mask: ID!) {
-              createTableDataset(input: {
-                name: "nuclei morphology"
+              createDerivedTableDataset(input: {
+                key: "morphology"
                 data: $data
                 columns: [
                   {name: "i", dtype: "BIGINT", axisType: INDEX},
@@ -804,7 +822,7 @@ async def test_the_documented_sequences_run_end_to_end(
             data=str(morphology_store.pk),
             mask=mask["id"],
         )
-    )["createTableDataset"]
+    )["createDerivedTableDataset"]
     assert [axis["type"] for axis in morphology["coordinateSystem"]["axes"]] == [
         "INDEX"
     ], "rows enumerate objects"
@@ -832,8 +850,8 @@ async def test_the_documented_sequences_run_end_to_end(
     ]
     assert {n.get("name") for n in graph["nodes"]} == {
         "raw",
-        "nuclei labels",
-        "nuclei morphology",
+        "raw › labels",
+        "raw › labels › morphology",
     }
     assert sorted(e["kind"] for e in graph["edges"]) == [
         "BY_DIMENSION",

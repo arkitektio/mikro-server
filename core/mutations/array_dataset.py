@@ -22,6 +22,7 @@ from core.inputs.file_link import SourceFileInput, SourceFileInputModel
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import deletion as deletion_logic
+from core.logic import derivation_key
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
@@ -511,13 +512,21 @@ class CreateDatasetInputModel(BaseModel):
     axes: list[AxisInputModel]
     folder: str | None = None
     anchors: list[CoordinateAnchorInputModel] | None = None
-    derived_from: list[DerivedFromSpec] | None = None
     source_files: list[SourceFileInputModel] | None = None
+
+
+class CreateDerivedDatasetInputModel(BaseModel):
+    data: str
+    scales: list[ScaleInputModel] = Field(default_factory=list)
+    key: str
+    axes: list[AxisInputModel]
+    derived_from: list[DerivedFromSpec]
+    anchors: list[CoordinateAnchorInputModel] | None = None
 
 
 @kante.pydantic_input(
     CreateDatasetInputModel,
-    description="Input type for creating an array dataset. Its axes are structural (name and kind); physical units, if known, arrive afterwards through createCoordinateSystem with a registrations entry naming the dataset",
+    description="Input type for creating a root array dataset: an acquisition or an import. Data computed from other data is created with `createDerivedArrayDataset`. Its axes are structural (name and kind); physical units, if known, arrive afterwards through createCoordinateSystem with a registrations entry naming the dataset",
 )
 class CreateArrayDatasetInput:
     """Input for creating an array dataset."""
@@ -541,10 +550,6 @@ class CreateArrayDatasetInput:
         default=None,
         description="Optional list of coordinate anchors to associate with the dataset, each pinning metadata spokes (OME metadata, histograms, labels) to specific positions along certain axes",
     )
-    derived_from: list[DerivedFromInput] | None = strawberry.field(
-        default=None,
-        description="Optional statement of where this dataset's pixels came from: one entry per source lens -- a deconvolution or resample has one, a fusion of two channels or tiles has several -- each carrying the map back into that lens' space. Stored as edges of the coordinate graph, not as labels: the derived dataset then inherits its sources' placements, so refining a source's registration moves it too, and a layer over it resolves `pathToWorld` through a source. The order is the priority: the first entry is the primary parent (it drives `derivedFrom` order and the lineage root); later entries are additional sources whose edges are just as walkable. An UNMAPPABLE entry records history only and may not precede a mappable one",
-    )
     source_files: list[SourceFileInput] | None = strawberry.field(
         default=None,
         description=(
@@ -552,6 +557,35 @@ class CreateArrayDatasetInput:
             "`derivedFrom` entry, deliberately**: a derivation is an edge of the coordinate graph and every one of them relates two spaces, while a file has no space at all. "
             "This records lineage between bytes and data, claims no geometry, and leaves the graph untouched"
         ),
+    )
+
+
+@kante.pydantic_input(
+    CreateDerivedDatasetInputModel,
+    description="Input type for creating an array dataset computed from other data. It has no name of its own -- it is named `<primary source> › <key>` and filed with its primary source -- and says what its app calls it through `key`",
+)
+class CreateDerivedArrayDatasetInput:
+    """Input for creating a derived array dataset."""
+
+    data: scalars.ArrayLike = strawberry.field(
+        description="The array-like object to create the image from"
+    )
+    scales: list[ScaleInput] = strawberry.field(
+        default_factory=list,
+        description="The lower-resolution pyramid levels, as on `createArrayDataset`",
+    )
+    key: scalars.DerivationKey = strawberry.field(
+        description="What your app calls this output (`mask`, `deconvolved`): a literal, never built from data"
+    )
+    axes: list[AxisInput] = strawberry.field(
+        description="The dataset's structural axes, in array order, as on `createArrayDataset`"
+    )
+    derived_from: list[DerivedFromInput] = strawberry.field(
+        description="Where this dataset's pixels came from, at least one entry: one entry per source lens -- a deconvolution or resample has one, a fusion of two channels or tiles has several -- each carrying the map back into that lens' space. Stored as edges of the coordinate graph, not as labels: the derived dataset then inherits its sources' placements, so refining a source's registration moves it too, and a layer over it resolves `pathToWorld` through a source. The order is the priority: the first entry is the primary parent (it drives `derivedFrom` order and the lineage root); later entries are additional sources whose edges are just as walkable. An UNMAPPABLE entry records history only and may not precede a mappable one"
+    )
+    anchors: list[CoordinateAnchorInput] | None = strawberry.field(
+        default=None,
+        description="Optional coordinate anchors, as on `createArrayDataset`",
     )
 
 
@@ -720,13 +754,47 @@ def create_array_dataset(
     info: Info,
     input: CreateArrayDatasetInput,
 ) -> types.ArrayDataset:
-    """Create an array dataset, its coordinate systems and the edges placing every level in its intrinsic space."""
+    """Create a root array dataset: an acquisition or an import."""
     model = input.to_pydantic()
-
-    # Before anything is written: a pyramid the values forbid must not leave a dataset behind.
-    assert_pyramid_is_label_compliant(
-        model.name, model.scales, model.axes, model.derived_from
+    return _create_array_dataset(
+        info,
+        model,
+        name=model.name,
+        folder=model.folder,
+        source_files=model.source_files or [],
     )
+
+
+@transaction.atomic
+def create_derived_array_dataset(
+    info: Info,
+    input: CreateDerivedArrayDatasetInput,
+) -> types.ArrayDataset:
+    """Create an array dataset computed from other data, named by its source and key."""
+    model = input.to_pydantic()
+    derivation_key.assert_derived(model.key, model.derived_from)
+    return _create_array_dataset(
+        info,
+        model,
+        name=derivation_key.derived_name(info, model.key, model.derived_from),
+        derived_from=model.derived_from,
+        key=model.key,
+    )
+
+
+def _create_array_dataset(
+    info: Info,
+    model: CreateDatasetInputModel | CreateDerivedDatasetInputModel,
+    *,
+    name: str,
+    folder: str | None = None,
+    derived_from: list | None = None,
+    key: str | None = None,
+    source_files: list | None = None,
+) -> types.ArrayDataset:
+    """Create an array dataset, its coordinate systems and the edges placing every level in its intrinsic space."""
+    # Before anything is written: a pyramid the values forbid must not leave a dataset behind.
+    assert_pyramid_is_label_compliant(name, model.scales, model.axes, derived_from)
 
     datalayer = get_current_datalayer()
 
@@ -754,16 +822,15 @@ def create_array_dataset(
     # space back at its data, so there is no cycle to break and no second write: one INSERT
     # each, in the order the dependency actually runs.
     intrinsic = models.CoordinateSystem.objects.create(
-        name=f"{model.name}/intrinsic",
+        name=f"{name}/intrinsic",
         creator=ctx.user,
         organization=ctx.organization,
     )
     dataset = models.ArrayDataset.objects.create(
-        name=model.name,
+        name=name,
         coordinate_system=intrinsic,
-        folder=folder_logic.folder_for_new_container(
-            info, ctx, model.folder, model.derived_from
-        ),
+        folder=folder_logic.folder_for_new_container(info, ctx, folder, derived_from),
+        key=key,
         creator=ctx.user,
         organization=ctx.organization,
         **ctx.provenance_kwargs(),
@@ -807,7 +874,7 @@ def create_array_dataset(
         array_system = intrinsic
         if level != 0:
             array_system = models.CoordinateSystem.objects.create(
-                name=f"{model.name}/{level}",
+                name=f"{name}/{level}",
                 creator=ctx.user,
                 organization=ctx.organization,
             )
@@ -842,17 +909,17 @@ def create_array_dataset(
     # the dataset, and every scene and chart over the dataset draws through this one row.
     coordinate_system_logic.whole_lens(dataset)
 
-    if model.derived_from:
+    if derived_from:
         coordinate_system_logic.write_derivation_edges(
             info,
             name=dataset.name,
             own_system=intrinsic,
-            derived_from=model.derived_from,
+            derived_from=derived_from,
             ctx=ctx,
         )
 
     file_link_logic.write_file_links(
-        info, container=dataset, source_files=model.source_files or [], ctx=ctx
+        info, container=dataset, source_files=source_files or [], ctx=ctx
     )
 
     # One derivation for every anchor stated, not one per spoke (core.derived).
@@ -866,7 +933,7 @@ def create_array_dataset(
     # be named from the first moment -- not a row that appears as a side effect of staging the
     # first scene. It costs one row and no system: an unsliced lens lives in the grid above.
 
-    if model.derived_from:
+    if derived_from:
         # Its lenses were minted before the edges they inherit a default colour through.
         scene_logic.refresh_display_colors([dataset.pk])
 

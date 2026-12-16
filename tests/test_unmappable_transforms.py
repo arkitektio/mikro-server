@@ -148,7 +148,7 @@ async def test_an_unmappable_edge_is_not_a_way_to_world(
 
     derived = await _derive(
         authenticated_context,
-        "Phasor",
+        "phasor",
         lens=source_lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -293,7 +293,7 @@ async def test_an_unmappable_derivation_is_refused_with_the_impossibility_messag
 
     derived = await _derive(
         authenticated_context,
-        "Features",
+        "features",
         lens=source_lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -362,7 +362,7 @@ async def test_the_lineage_stops_but_the_provenance_does_not(
 
     derived = await _derive(
         authenticated_context,
-        "Phasor",
+        "phasor",
         lens=source_lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -412,7 +412,7 @@ async def test_an_unmappable_edge_is_still_discoverable(
 
     derived = await _derive(
         authenticated_context,
-        "Phasor",
+        "phasor",
         lens=source_lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -644,7 +644,7 @@ async def test_an_unmappable_edge_does_not_poison_an_roi_box(
 
     derived = await _derive(
         authenticated_context,
-        "Phasor",
+        "phasor",
         lens=source_lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -709,7 +709,7 @@ async def test_placement_distinguishes_a_gap_from_an_impossibility(
     # mutation refuses it now, so it enters through the ORM -- the query must still badge it.
     derived = await _derive(
         authenticated_context,
-        "Phasor",
+        "phasor",
         lens=source_lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -767,7 +767,7 @@ async def test_a_fusion_with_one_unmappable_parent_is_a_gap_not_an_impossibility
 
     fused = await _derive(
         ctx,
-        "Fusion",
+        "fusion",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[

@@ -30,14 +30,14 @@ from koherent.fields import ProvenanceField
 
 from core import enums
 from core.logic import coords as coords_logic
-from core.made import MadeWith
+from core.made import Keyed, MadeWith
 from embeddings.models import EmbeddedDescriptionMixin
 
 if TYPE_CHECKING:
     from core.models.coords import CoordinateSystem
 
 
-class TableDataset(EmbeddedDescriptionMixin, Described, MadeWith):
+class TableDataset(EmbeddedDescriptionMixin, Described, MadeWith, Keyed):
     """A parquet-backed table whose rows are scientific records, placed by its coordinate columns.
 
     **Not editable.** The store, the declared columns and the coordinate system they derive
@@ -151,7 +151,9 @@ class TableDataset(EmbeddedDescriptionMixin, Described, MadeWith):
 
     comments = Comments()
 
-    class Meta(EmbeddedDescriptionMixin.Meta, Described.Meta, MadeWith.Meta):
+    class Meta(
+        EmbeddedDescriptionMixin.Meta, Described.Meta, MadeWith.Meta, Keyed.Meta
+    ):
         """Meta options for the table dataset."""
 
         ordering = ["-created_at"]

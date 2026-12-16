@@ -42,8 +42,10 @@ query R($table: ID!, $depth: Int!) {
 async def _table(
     ctx: HttpContext, name: str, columns: list[dict], **extra: object
 ) -> dict:
+    """A table; given a `derivedFrom`, a derived one keyed ``name``."""
     result = await _create(ctx, name, columns, **extra)
     assert not result.errors, result.errors
+    # `_create` aliases the derived mutation to `createTableDataset`.
     return result.data["createTableDataset"]
 
 

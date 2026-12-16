@@ -30,6 +30,7 @@ from core.inputs.coords import (
 from core.inputs.file_link import SourceFileInput, SourceFileInputModel
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import deletion as deletion_logic
+from core.logic import derivation_key
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
@@ -44,6 +45,14 @@ class CreateNetworkCollectionInputModel(BaseModel):
     folder: str | None = None
     derived_from: list[DerivedFromSpec] | None = None
     source_files: list[SourceFileInputModel] | None = None
+    provenance_metadata: dict | None = None
+
+
+class CreateDerivedNetworkCollectionInputModel(BaseModel):
+    key: str
+    derived_from: list[DerivedFromSpec]
+    store: str
+    axes: list[AxisInputModel]
     provenance_metadata: dict | None = None
 
 
@@ -80,13 +89,46 @@ class CreateNetworkCollectionInput:
         default=None,
         description="The folder to file this network collection in. Organisational only -- it says nothing about where the networks sit in space. Defaults to the user's default folder",
     )
-    derived_from: list[DerivedFromInput] | None = strawberry.field(
-        default=None,
-        description="What this network collection was computed from. One entry per source; the first is the primary parent. Each names its source and how this collection's own space relates to that source's: **omit the transform and the edge is UNMAPPABLE**, recording the lineage and claiming no geometry. State IDENTITY when the geometry is expressed directly in the source's grid, SCALE when it was extracted from a downsampled one",
-    )
     source_files: list[SourceFileInput] | None = strawberry.field(
         default=None,
         description="Optional statement of which files these networks were loaded from -- the SWC a tracer wrote, the .ims a converter read. **Not a `derivedFrom` entry, deliberately**: a derivation is an edge of the coordinate graph and relates two spaces, while a file has no space. This records lineage between bytes and data and leaves the graph untouched",
+    )
+    provenance_metadata: scalars.Any | None = strawberry.field(
+        default=None,
+        description="How this collection was produced: the tracing run, its parameters and its inputs",
+    )
+
+
+@prose_errors
+@kante.pydantic_input(
+    CreateDerivedNetworkCollectionInputModel,
+    description="Input for creating a network collection computed from other data: named `<primary source> › <key>` and filed with its primary source. Otherwise as `CreateNetworkCollectionInput`",
+)
+class CreateDerivedNetworkCollectionInput:
+    """Input for creating a derived network collection."""
+
+    key: scalars.DerivationKey = strawberry.field(
+        description="What your app calls this output: a literal, never built from data"
+    )
+    derived_from: list[DerivedFromInput] = strawberry.field(
+        description="What this network collection was computed from. One entry per source; the first is the primary parent. Each names its source and how this collection's own space relates to that source's: **omit the transform and the edge is UNMAPPABLE**, recording the lineage and claiming no geometry. State IDENTITY when the geometry is expressed directly in the source's grid, SCALE when it was extracted from a downsampled one"
+    )
+    store: scalars.KonnektionLike = strawberry.field(
+        description=(
+            "The uploaded **konnektion store** holding this collection: one prefix with `konnektion.json`, both catalogs and every octree level. Request it with `requestKonnektionUpload`, write the "
+            "tree, land the manifest last, then `finishKonnektionUpload` -- which reads the manifest and refuses a prefix without one. **Nothing about the geometry is declared here**: the "
+            "grid, the encoding, the level count and the format version are all stated by the manifest and were read from it, because a second statement of the same fact is free to "
+            "disagree with the bytes"
+        )
+    )
+    axes: list[AxisInput] = strawberry.field(
+        description=(
+            "The axes of the collection's own coordinate system, in order. Required, and deliberately never defaulted: a default here would turn 'declared the wrong order' into 'never "
+            "thought about the order', and it is checked against the store's manifest. **State the order your vertices are "
+            "actually in.** The rest of this server writes spatial axes in array order (z, y, x) and that is the recommended convention, but konnektion node positions are stored "
+            "(x, y, z) -- so if you declare (x, y, z), the edge back to a (z, y, x) parent is a MAP_AXIS reversal, not an IDENTITY. Getting this wrong is silent: the rank still "
+            "matches, the edge is accepted, the layer places, and everything draws transposed"
+        )
     )
     provenance_metadata: scalars.Any | None = strawberry.field(
         default=None,
@@ -145,6 +187,7 @@ def _write_collection(
     grid: dict,
     encoding: dict,
     store: "models.KonnektionStore",
+    key: str | None,
 ) -> types.NetworkCollection:
     """Write the row, its space and its edges.
 
@@ -155,6 +198,7 @@ def _write_collection(
     """
     with transaction.atomic():
         collection = models.NetworkCollection.objects.create(
+            key=key,
             name=model.name,
             store=store,
             grid=grid,
@@ -194,6 +238,30 @@ def _write_collection(
 def create_network_collection(
     info: Info, input: CreateNetworkCollectionInput
 ) -> types.NetworkCollection:
+    """Create a root network collection: one no other data was computed into."""
+    return _create_network_collection(info, input.to_pydantic())
+
+
+def create_derived_network_collection(
+    info: Info, input: CreateDerivedNetworkCollectionInput
+) -> types.NetworkCollection:
+    """Create a network collection computed from other data, named by its source and key."""
+    derived = input.to_pydantic()
+    derivation_key.assert_derived(derived.key, derived.derived_from)
+    model = CreateNetworkCollectionInputModel(
+        name=derivation_key.derived_name(info, derived.key, derived.derived_from),
+        **{
+            field: getattr(derived, field)
+            for field in type(derived).model_fields
+            if field != "key"
+        },
+    )
+    return _create_network_collection(info, model, key=derived.key)
+
+
+def _create_network_collection(
+    info: Info, model: CreateNetworkCollectionInputModel, key: str | None = None
+) -> types.NetworkCollection:
     """Register an immutable network collection, in a coordinate system of its own.
 
     The bytes arrive the way every other store's do: the client requests an upload grant,
@@ -216,7 +284,6 @@ def create_network_collection(
     statement of the same fact is free to disagree with the bytes, and nothing downstream could
     say which of the two was right.
     """
-    model = input.to_pydantic()
 
     ctx = CreationContext.from_info(info)
     store = _resolve_konnektion_store(info, model)
@@ -233,6 +300,7 @@ def create_network_collection(
         grid=store.grid or {},
         encoding=store.encoding or {},
         store=store,
+        key=key,
     )
 
 

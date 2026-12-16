@@ -35,9 +35,21 @@ mutation Create($input: CreateTableDatasetInput!) {
 }
 """
 
+CREATE_DERIVED_TABLE = """
+mutation Create($input: CreateDerivedTableDatasetInput!) {
+  createDerivedTableDataset(input: $input) { id folder { id name } }
+}
+"""
+
 CREATE_MESH = """
 mutation Create($input: CreateMeshCollectionInput!) {
   createMeshCollection(input: $input) { id folder { id name } }
+}
+"""
+
+CREATE_DERIVED_MESH = """
+mutation Create($input: CreateDerivedMeshCollectionInput!) {
+  createDerivedMeshCollection(input: $input) { id folder { id name } }
 }
 """
 
@@ -90,14 +102,11 @@ async def _create_array_dataset(
     ctx: HttpContext,
     name: str,
     folder: models.Folder | None = None,
-    derived_from: list[dict] | None = None,
 ) -> dict[str, Any]:
     store = await _zarr(ctx, f"zarr-{name}")
     payload = {"name": name, "data": str(store.pk), "scales": [], "axes": _YX}
     if folder is not None:
         payload["folder"] = str(folder.pk)
-    if derived_from is not None:
-        payload["derivedFrom"] = derived_from
     with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
         result = await schema.execute(
             CREATE_ADATASET, context_value=ctx, variable_values={"input": payload}
@@ -113,22 +122,27 @@ async def _create_table(
     folder: models.Folder | None = None,
     derived_from: list[dict] | None = None,
 ) -> dict[str, Any]:
+    """A root table; with ``derived_from``, a derived one keyed ``name``."""
     store = await _parquet(ctx, f"table-{name}", [("object", "BIGINT")])
     payload = {
-        "name": name,
         "data": str(store.pk),
         "columns": [{"name": "object", "dtype": "BIGINT", "axisType": "INDEX"}],
     }
-    if folder is not None:
-        payload["folder"] = str(folder.pk)
-    if derived_from is not None:
-        payload["derivedFrom"] = derived_from
+    if derived_from:
+        assert folder is None, "derived data is filed with its parent"
+        payload |= {"key": name, "derivedFrom": derived_from}
+        mutation, field = CREATE_DERIVED_TABLE, "createDerivedTableDataset"
+    else:
+        payload["name"] = name
+        if folder is not None:
+            payload["folder"] = str(folder.pk)
+        mutation, field = CREATE_TABLE, "createTableDataset"
     result = await schema.execute(
-        CREATE_TABLE, context_value=ctx, variable_values={"input": payload}
+        mutation, context_value=ctx, variable_values={"input": payload}
     )
     assert not result.errors, result.errors
     assert result.data
-    return result.data["createTableDataset"]
+    return result.data[field]
 
 
 async def _create_mesh(
@@ -137,36 +151,38 @@ async def _create_mesh(
     folder: models.Folder | None = None,
     derived_from: list[dict] | None = None,
 ) -> dict[str, Any]:
+    """A root mesh collection; with ``derived_from``, a derived one keyed ``name``."""
     # A mesh names all three vertex slots; a plane would leave one unnamed.
     store = await seed.create_fabriks_store(ctx, axes=["z", "y", "x"])
     payload = {
         "axes": [{"name": "z", "type": "SPACE"}, *_YX],
-        "name": name,
         "store": str(store.pk),
     }
-    if folder is not None:
-        payload["folder"] = str(folder.pk)
-    if derived_from is not None:
-        payload["derivedFrom"] = derived_from
+    if derived_from:
+        assert folder is None, "derived data is filed with its parent"
+        payload |= {"key": name, "derivedFrom": derived_from}
+        mutation, field = CREATE_DERIVED_MESH, "createDerivedMeshCollection"
+    else:
+        payload["name"] = name
+        if folder is not None:
+            payload["folder"] = str(folder.pk)
+        mutation, field = CREATE_MESH, "createMeshCollection"
     result = await schema.execute(
-        CREATE_MESH, context_value=ctx, variable_values={"input": payload}
+        mutation, context_value=ctx, variable_values={"input": payload}
     )
     assert not result.errors, result.errors
     assert result.data
-    return result.data["createMeshCollection"]
+    return result.data[field]
 
 
 async def _create_annotation_collection(
     ctx: HttpContext,
     name: str,
     folder: models.Folder | None = None,
-    derived_from: list[dict] | None = None,
 ) -> dict[str, Any]:
     payload = {"name": name, "axes": _YX}
     if folder is not None:
         payload["folder"] = str(folder.pk)
-    if derived_from is not None:
-        payload["derivedFrom"] = derived_from
     result = await schema.execute(
         CREATE_ANNOTATION_COLLECTION,
         context_value=ctx,
@@ -623,7 +639,7 @@ async def test_releasing_a_file_from_a_folder_no_longer_violates_not_null(
 async def test_derived_data_is_filed_with_its_parent_and_cannot_be_filed_alone(
     authenticated_context: HttpContext,
 ) -> None:
-    """Only root data is filed explicitly; a derivation inherits and refuses a folder of its own.
+    """Only root data is filed explicitly; a derivation inherits and cannot be re-filed alone.
 
     Kind-blind: the table below derives UNMAPPABLY from the dataset -- its rows are
     per-object measurements and are not anywhere -- and it is still filed with it. Filing
@@ -636,31 +652,11 @@ async def test_derived_data_is_filed_with_its_parent_and_cannot_be_filed_alone(
     parent = await _create_array_dataset(ctx, "Acquired", folder=home)
 
     derived = await _create_table(
-        ctx, "Measurements", derived_from=[{"kind": "DATASET", "dataset": parent["id"]}]
+        ctx, "measurements", derived_from=[{"kind": "DATASET", "dataset": parent["id"]}]
     )
     assert derived["folder"]["name"] == "Home", (
         "a derivation is filed where its parent is"
     )
-
-    refused = await schema.execute(
-        CREATE_TABLE,
-        context_value=ctx,
-        variable_values={
-            "input": {
-                "name": "Rejected",
-                "data": str(
-                    (await _parquet(ctx, "rejected", [("object", "BIGINT")])).pk
-                ),
-                "columns": [{"name": "object", "dtype": "BIGINT", "axisType": "INDEX"}],
-                "derivedFrom": [{"kind": "DATASET", "dataset": parent["id"]}],
-                "folder": str(elsewhere.pk),
-            }
-        },
-    )
-    assert refused.errors, (
-        "naming a folder for derived data must be refused, not silently ignored"
-    )
-    assert "filed with it" in str(refused.errors[0])
 
     moved = await schema.execute(
         "mutation M($input: AssociateInput!) { putTableDatasetsInFolder(input: $input) { id } }",
@@ -684,10 +680,12 @@ async def test_moving_a_parent_moves_everything_derived_from_it(
 
     root = await _create_array_dataset(ctx, "Acquired", folder=home)
     child = await _create_table(
-        ctx, "Measurements", derived_from=[{"kind": "DATASET", "dataset": root["id"]}]
+        ctx, "measurements", derived_from=[{"kind": "DATASET", "dataset": root["id"]}]
     )
     grandchild = await _create_mesh(
-        ctx, "v1", derived_from=[{"kind": "TABLE_DATASET", "tableDataset": child["id"]}]
+        ctx,
+        "surface",
+        derived_from=[{"kind": "TABLE_DATASET", "tableDataset": child["id"]}],
     )
 
     assert await models.MeshCollection.objects.filter(
@@ -730,7 +728,7 @@ async def test_a_secondary_parent_does_not_carry_the_filing(
 
     fusion = await _create_table(
         ctx,
-        "Fused",
+        "fused",
         derived_from=[
             {"kind": "DATASET", "dataset": primary["id"]},
             {"kind": "DATASET", "dataset": secondary["id"]},

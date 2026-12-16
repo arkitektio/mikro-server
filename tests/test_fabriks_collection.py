@@ -217,14 +217,12 @@ async def test_a_collection_without_a_name_is_labelled_by_its_store(
 ) -> None:
     """A collection is identified by its store, so its store's key is the label it falls back to.
 
-    `name` is optional and `specVersion` is read off the store rather than stored again; both
-    collections follow the same rule. The label is what the server writes wherever it used to
-    write a typed version: the collection's own system, the derivation edge, the refusal prose.
+    `name` is optional on a root and `specVersion` is read off the store rather than stored
+    again; both collections follow the same rule. The label is what the server writes wherever
+    it used to write a typed version: the collection's own system, the refusal prose. A derived
+    collection is never unnamed: it is named by its source and key.
     """
     ctx = authenticated_context
-    dataset = await seed.create_array_dataset(
-        ctx, "Source", axes=seed.ZYX_AXES, shapes=[[8, 64, 64]]
-    )
     store = await seed.create_fabriks_store(ctx, axes=[axis["name"] for axis in AXES])
 
     result = await schema.execute(
@@ -241,13 +239,6 @@ async def test_a_collection_without_a_name_is_labelled_by_its_store(
             "input": {
                 "axes": AXES,
                 "store": str(store.pk),
-                "derivedFrom": [
-                    {
-                        "kind": "DATASET",
-                        "dataset": str(dataset.pk),
-                        "transform": {"kind": "IDENTITY"},
-                    }
-                ],
             }
         },
     )
@@ -259,13 +250,6 @@ async def test_a_collection_without_a_name_is_labelled_by_its_store(
         "read off the store, not stored again"
     )
     assert collection["coordinateSystem"]["name"] == f"{store.key}/mesh"
-    derivation = await models.Transformation.objects.aget(
-        input_id=collection["coordinateSystem"]["id"],
-        output_id=await sync_to_async(lambda: dataset.coordinate_system_id)(),
-    )
-    assert derivation.name == f"{store.key} <- Source", (
-        "the derivation edge is named by the label too"
-    )
 
     konnektion = await seed.create_konnektion_store(ctx, axes=["x", "y", "z"])
     network = await schema.execute(

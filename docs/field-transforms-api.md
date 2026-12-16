@@ -81,8 +81,8 @@ live in.
 
 ```graphql
 mutation {
-  createADataset(input: {
-    name: "nuclei labels"
+  createDerivedArrayDataset(input: {
+    key: "labels"
     data: "<zarr store id>"
     scales: []
     axes: [{name: "y", type: SPACE}, {name: "x", type: SPACE}]

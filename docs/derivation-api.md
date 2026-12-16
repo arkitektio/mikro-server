@@ -30,8 +30,14 @@ placement walk — so the server never invents one.
 
 ## The shape of `derivedFrom`
 
-Every creator takes the same list. It is a discriminated union: `kind` says which *sort of
-source* you are naming, and only that member's id field is read.
+Derived data is made only through `createDerived*` (`createDerivedArrayDataset`,
+`createDerivedTableDataset`, ...); the plain `create*` mutations make roots and take no
+`derivedFrom`. Each takes the same list plus a required `key`: what your app calls the output
+(`mask`), a literal never built from data. The result has no name of its own: it is named
+`<primary source> › <key>` and filed with its primary source.
+
+The list is a discriminated union: `kind` says which *sort of source* you are naming, and only
+that member's id field is read.
 
 ```graphql
 derivedFrom: [{
@@ -104,8 +110,8 @@ The table is in nanometres and the render is in pixels, so the edge is a real `S
 
 ```graphql
 mutation {
-  createADataset(input: {
-    name: "reconstruction"
+  createDerivedArrayDataset(input: {
+    key: "reconstruction"
     data: "<zarr store id>"
     scales: []
     axes: [
@@ -206,8 +212,8 @@ the moment the axis names differ: a rank change wearing an identity's clothes.
 
 ```graphql
 mutation {
-  createADataset(input: {
-    name: "nuclei labels"
+  createDerivedArrayDataset(input: {
+    key: "labels"
     data: "<zarr store id>"
     scales: []
     axes: [{name: "y", type: SPACE}, {name: "x", type: SPACE}]
@@ -234,8 +240,8 @@ sitting anywhere. The table's space is then a single `INDEX` axis.
 
 ```graphql
 mutation {
-  createTableDataset(input: {
-    name: "nuclei morphology"
+  createDerivedTableDataset(input: {
+    key: "morphology"
     data: "<parquet store id>"
     columns: [
       {name: "i",              dtype: "BIGINT", axisType: INDEX},

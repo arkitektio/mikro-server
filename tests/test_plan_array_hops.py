@@ -113,17 +113,17 @@ async def _derived_array(
     table: dict,
     *,
     transform: dict | None,
-    name: str = "traces",
+    key: str = "traces",
     axes: list[dict] | None = None,
     shape: list[int] | None = None,
 ) -> ExecutionResult:
     """An array dataset derived from the table, through the real ingest mutation."""
     shape = shape or [12, 600]
-    key = f"{name}-{uuid.uuid4().hex[:8]}"
+    store_key = f"{key}-{uuid.uuid4().hex[:8]}"
     store = await sync_to_async(models.ZarrStore.objects.create)(
-        path=f"s3://zarr/{key}",
+        path=f"s3://zarr/{store_key}",
         bucket="zarr",
-        key=key,
+        key=store_key,
         shape=shape,
         chunks=shape,
         version="3",
@@ -140,11 +140,11 @@ async def _derived_array(
         entry["transform"] = transform
     with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
         return await schema.execute(
-            "mutation D($input: CreateArrayDatasetInput!) { createArrayDataset(input: $input) { id } }",
+            "mutation D($input: CreateDerivedArrayDatasetInput!) { createDerivedArrayDataset(input: $input) { id } }",
             context_value=ctx,
             variable_values={
                 "input": {
-                    "name": name,
+                    "key": key,
                     "data": str(store.id),
                     "scales": [],
                     "axes": axes or CELL_T,
@@ -157,7 +157,7 @@ async def _derived_array(
 async def _traces(ctx: HttpContext, table: dict, **kwargs: object) -> str:
     result = await _derived_array(ctx, table, **kwargs)
     assert not result.errors, result.errors
-    return result.data["createArrayDataset"]["id"]
+    return result.data["createDerivedArrayDataset"]["id"]
 
 
 async def _plan(
@@ -202,7 +202,8 @@ async def test_a_plan_hops_from_the_cell_table_into_the_traces_derived_from_it(
         "exactly one landing is set"
     )
     assert (
-        hop["arrayDataset"]["id"] == traces and hop["arrayDataset"]["name"] == "traces"
+        hop["arrayDataset"]["id"] == traces
+        and hop["arrayDataset"]["name"] == "cells › traces"
     )
     assert [
         (level["level"], level["store"] is not None)
@@ -407,10 +408,10 @@ async def test_two_arrays_derived_from_one_table_are_two_hops_in_a_stable_order(
     mask = await _mask(authenticated_context)
     cells = await _cells(authenticated_context, mask)
     first = await _traces(
-        authenticated_context, cells, transform=ONE_BASED, name="traces"
+        authenticated_context, cells, transform=ONE_BASED, key="traces"
     )
     second = await _traces(
-        authenticated_context, cells, transform=ONE_BASED, name="spikes"
+        authenticated_context, cells, transform=ONE_BASED, key="spikes"
     )
 
     once = _array_hops(await _plan(authenticated_context, mask))

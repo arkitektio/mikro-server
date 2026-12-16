@@ -34,6 +34,8 @@ Any = NewType("Any", object)
 #: A count of rows or values. Its own scalar because GraphQL's ``Int`` is 32-bit and a parquet can
 #: hold more than 2^31 rows; serialized as a plain JSON number (exact up to 2^53).
 RowCount = NewType("RowCount", int)
+#: What the app that made a derived container calls this output (`mask`, `stitched`).
+DerivationKey = NewType("DerivationKey", str)
 
 
 def _identity(v: object) -> object:
@@ -96,6 +98,12 @@ SCALAR_MAP: dict[object, ScalarDefinition] = {
         "The Color scalar type represents a color as a list of 4 values RGBA",
     ),
     Any: _definition("Any", "The `Any` scalar any type"),
+    DerivationKey: _definition(
+        "DerivationKey",
+        "What the app that made a derived container calls this output: `mask`, `stitched`, `tracks`. Required on every `createDerived*` mutation and only there -- a root has none. "
+        '**A literal the app chooses once, never built from data**: not `f"mask_{filename}"`, not a channel name or a count. Together with the app, its release and the action (the made-by columns), '
+        "the keys an app uses are its vocabulary, and a filter or a lineage step names an output by it. Two outputs of one action differ by key",
+    ),
     RowCount: strawberry.scalar(
         name="RowCount",
         description="A count of rows or values: an integer that may pass 2^31 (GraphQL's `Int` is 32-bit), exact up to 2^53",

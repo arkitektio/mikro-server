@@ -102,7 +102,7 @@ _REGISTRATION = {
 
 async def _derive(
     ctx: HttpContext,
-    name: str,
+    key: str,
     *,
     axes: Sequence[AxisInputModel],
     shape: list[int],
@@ -111,14 +111,15 @@ async def _derive(
     transform: dict | None = None,
     valueRelation: str | None = None,
 ) -> ExecutionResult:
-    """Create a dataset through the real mutation, stating the lens(es) it was computed from.
+    """Create a derived dataset through the real mutation, stating the lens(es) it was computed from.
 
     Either one `lens` plus its nested `transform` dict (and optional `valueRelation`),
-    or explicit `entries` for a fusion.
+    or explicit `entries` for a fusion. Aliased to `createArrayDataset`, so callers read
+    `data["createArrayDataset"]`.
     """
     store = await ZarrStore.objects.acreate(
         organization=ctx.request.organization,
-        key=f"derived-{name}",
+        key=f"derived-{key}",
         bucket="zarr",
         shape=shape,
         chunks=shape,
@@ -145,14 +146,14 @@ async def _derive(
     with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
         return await schema.execute(
             """
-            mutation Derive($input: CreateArrayDatasetInput!) {
-              createArrayDataset(input: $input) { id name derivedFrom { id kind inputAxes outputAxes valueRelation } }
+            mutation Derive($input: CreateDerivedArrayDatasetInput!) {
+              createArrayDataset: createDerivedArrayDataset(input: $input) { id name derivedFrom { id kind inputAxes outputAxes valueRelation } }
             }
             """,
             context_value=ctx,
             variable_values={
                 "input": {
-                    "name": name,
+                    "key": key,
                     "data": str(store.id),
                     "scales": [],
                     "axes": [
@@ -218,7 +219,7 @@ async def test_a_derived_dataset_walks_to_world_through_its_source(
     # A deconvolution: same grid, so the derivation is an identity.
     derived = await _derive(
         authenticated_context,
-        "Deconvolved",
+        "deconvolved",
         lens=source_lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -303,7 +304,7 @@ async def test_an_unregistered_derived_dataset_is_rejected_and_placed_through_it
 
     derived = await _derive(
         authenticated_context,
-        "Deconvolved",
+        "deconvolved",
         lens=source_lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -394,7 +395,7 @@ async def test_the_derivation_edge_is_readable_on_the_dataset(
 
     derived = await _derive(
         authenticated_context,
-        "Segmented",
+        "segmented",
         lens=source_lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -446,7 +447,7 @@ async def test_the_derivation_is_readable_from_the_source_as_well(
 
     derived = await _derive(
         authenticated_context,
-        "Segmented",
+        "segmented",
         lens=lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -473,7 +474,7 @@ async def test_the_derivation_is_readable_from_the_source_as_well(
     )
     assert not from_lens.errors, from_lens.errors
     assert [child["name"] for child in from_lens.data["lens"]["derivedDatasets"]] == [
-        "Segmented"
+        "Source › segmented"
     ]
 
     # A leaf produced nothing, and says so rather than echoing its own parent back.
@@ -506,7 +507,7 @@ async def test_a_fusion_is_a_child_of_every_source_it_named_exactly_once(
 
     fusion = await _derive(
         authenticated_context,
-        "Fused",
+        "fused",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[
@@ -542,7 +543,7 @@ async def test_a_fusion_is_a_child_of_every_source_it_named_exactly_once(
     )
     two_lens_fusion = await _derive(
         authenticated_context,
-        "SelfFused",
+        "self_fused",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[
@@ -570,7 +571,7 @@ async def test_a_fusion_is_a_child_of_every_source_it_named_exactly_once(
     )
     assert not result.errors, result.errors
     names = [child["name"] for child in result.data["arrayDataset"]["derivedDatasets"]]
-    assert names.count("SelfFused") == 1, (
+    assert names.count("Primary › self_fused") == 1, (
         f"one child, however many of its edges land here: {names}"
     )
 
@@ -592,7 +593,7 @@ async def test_an_unmappable_child_is_still_a_child(
 
     measured = await _derive(
         authenticated_context,
-        "Measurements",
+        "measurements",
         lens=lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -608,7 +609,7 @@ async def test_an_unmappable_child_is_still_a_child(
     assert not result.errors, result.errors
     assert [
         child["name"] for child in result.data["arrayDataset"]["derivedDatasets"]
-    ] == ["Measurements"]
+    ] == ["Raw › measurements"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -670,7 +671,7 @@ async def test_a_projection_drops_an_axis_as_by_dimension(
     ]
     derived = await _derive(
         authenticated_context,
-        "MaxZ",
+        "max_z",
         lens=source_lens,
         axes=flat_axes,
         shape=[2, 32, 32],
@@ -718,7 +719,7 @@ async def test_a_mask_projected_from_a_movie_is_placed_by_the_movies_registratio
 
     derived = await _derive(
         authenticated_context,
-        "Cells",
+        "cells",
         lens=movie_lens,
         axes=[
             seed.axis("y", enums.AxisType.SPACE),
@@ -830,7 +831,7 @@ async def test_identity_is_not_a_rank_claim_in_disguise(
     ]
     derived = await _derive(
         authenticated_context,
-        "MaxZ",
+        "max_z",
         lens=source_lens,
         axes=flat_axes,
         shape=[2, 32, 32],
@@ -861,7 +862,7 @@ async def test_a_categorized_derivation_bootstraps_a_label_layer(
 
     derived = await _derive(
         authenticated_context,
-        "Mask",
+        "mask",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         lens=lens,
@@ -906,7 +907,7 @@ async def test_a_categorized_derivation_bootstraps_a_label_layer(
     # The orthogonality, from the other side: transformed values are still an intensity.
     deconvolved = await _derive(
         authenticated_context,
-        "Deconvolved",
+        "deconvolved",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         lens=lens,
@@ -992,7 +993,7 @@ async def test_derived_from_and_not_derived_filters(
 
     child = await _derive(
         ctx,
-        "Deconvolved",
+        "deconvolved",
         lens=lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -1013,10 +1014,12 @@ async def test_derived_from_and_not_derived_filters(
         scale=[1.0, 0.5, 0.5],
     )
 
-    assert await _names(ctx, {"derivedFrom": str(source.pk)}) == {"Deconvolved"}
+    assert await _names(ctx, {"derivedFrom": str(source.pk)}) == {
+        "Acquired › deconvolved"
+    }
     # The source is not its own child, however many edges leave its intrinsic system.
     assert await _names(ctx, {"notDerived": True}) == {"Acquired"}
-    assert await _names(ctx, {"notDerived": False}) == {"Deconvolved"}
+    assert await _names(ctx, {"notDerived": False}) == {"Acquired › deconvolved"}
 
     # These are plain-Q subqueries and `spec` is an aggregate: the id__in lands in WHERE
     # beside the counts' GROUP BY / HAVING, and the two must still compose.
@@ -1024,7 +1027,7 @@ async def test_derived_from_and_not_derived_filters(
     assert await _names(ctx, {"notDerived": True, "spec": ["VOLUME"]}) == set()
     assert await _names(
         ctx, {"derivedFrom": str(source.pk), "spec": ["IMAGE", "MULTICHANNEL"]}
-    ) == {"Deconvolved"}
+    ) == {"Acquired › deconvolved"}
     assert (
         await _names(ctx, {"derivedFrom": str(source.pk), "hasPhysicalSpace": True})
         == set()
@@ -1043,7 +1046,7 @@ async def test_derivation_filters_are_kind_blind(
 
     unmappable = await _derive(
         ctx,
-        "Segmented",
+        "segmented",
         lens=lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -1052,7 +1055,9 @@ async def test_derivation_filters_are_kind_blind(
     )
     assert not unmappable.errors, unmappable.errors
 
-    assert await _names(ctx, {"derivedFrom": str(source.pk)}) == {"Segmented"}
+    assert await _names(ctx, {"derivedFrom": str(source.pk)}) == {
+        "Acquired › segmented"
+    }
     assert await _names(ctx, {"notDerived": True}) == {"Acquired"}
 
 
@@ -1070,7 +1075,7 @@ async def test_derived_from_reports_every_parent_of_a_fusion(
 
     fused = await _derive(
         ctx,
-        "Fused",
+        "fused",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[
@@ -1080,8 +1085,8 @@ async def test_derived_from_reports_every_parent_of_a_fusion(
     )
     assert not fused.errors, fused.errors
 
-    assert await _names(ctx, {"derivedFrom": str(first.pk)}) == {"Fused"}
-    assert await _names(ctx, {"derivedFrom": str(second.pk)}) == {"Fused"}
+    assert await _names(ctx, {"derivedFrom": str(first.pk)}) == {"ChannelA › fused"}
+    assert await _names(ctx, {"derivedFrom": str(second.pk)}) == {"ChannelA › fused"}
     assert await _names(ctx, {"notDerived": True}) == {"ChannelA", "ChannelB"}
 
 
@@ -1102,7 +1107,7 @@ async def test_a_derivation_may_be_a_map_axis(
 
     result = await _derive(
         ctx,
-        "Transposed",
+        "transposed",
         axes=[
             seed.axis("c", enums.AxisType.CHANNEL),
             seed.axis("x", enums.AxisType.SPACE),
@@ -1226,6 +1231,7 @@ async def _create_with_pyramid(
 
     Every level but the first becomes a `scales` entry, so a single-entry `shapes` is an
     unpyramided dataset -- the case where there is nothing a scale method could be wrong about.
+    With `derived_from`, `name` is the key and the call is `createDerivedArrayDataset`.
     """
     stores = []
     for level, shape in enumerate(shapes):
@@ -1250,19 +1256,20 @@ async def _create_with_pyramid(
         scales.append(scale)
 
     payload: dict = {
-        "name": name,
         "data": str(stores[0].id),
         "scales": scales,
         "axes": [{"name": axis.name, "type": axis.type.value} for axis in axes],
     }
     if derived_from is not None:
-        payload["derivedFrom"] = derived_from
+        payload |= {"key": name, "derivedFrom": derived_from}
+        mutation = "mutation Derive($input: CreateDerivedArrayDatasetInput!) { createDerivedArrayDataset(input: $input) { id } }"
+    else:
+        payload["name"] = name
+        mutation = "mutation Create($input: CreateArrayDatasetInput!) { createArrayDataset(input: $input) { id } }"
 
     with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
         return await schema.execute(
-            "mutation Derive($input: CreateArrayDatasetInput!) { createArrayDataset(input: $input) { id } }",
-            context_value=ctx,
-            variable_values={"input": payload},
+            mutation, context_value=ctx, variable_values={"input": payload}
         )
 
 
@@ -1307,7 +1314,7 @@ async def test_a_categorized_pyramid_refuses_an_averaged_level(
 
     result = await _derive_with_pyramid(
         authenticated_context,
-        "Mask",
+        "mask",
         lens=lens,
         value_relation="CATEGORIZED",
         scale_method="AREA",
@@ -1316,7 +1323,7 @@ async def test_a_categorized_pyramid_refuses_an_averaged_level(
         "expected an averaged pyramid over a CATEGORIZED dataset to be refused"
     )
     assert "may not have been downsampled with AREA" in str(result.errors[0])
-    assert not await models.ArrayDataset.objects.filter(name="Mask").aexists(), (
+    assert not await models.ArrayDataset.objects.filter(key="mask").aexists(), (
         "the refusal ran before anything was written"
     )
 
@@ -1338,7 +1345,7 @@ async def test_a_categorized_pyramid_must_say_how_it_was_built(
 
     result = await _derive_with_pyramid(
         authenticated_context,
-        "Mask",
+        "mask",
         lens=lens,
         value_relation="CATEGORIZED",
         scale_method=None,
@@ -1367,7 +1374,7 @@ async def test_a_label_compliant_pyramid_is_stored_and_reported(
 
     result = await _derive_with_pyramid(
         authenticated_context,
-        "Mask",
+        "mask",
         lens=lens,
         value_relation="CATEGORIZED",
         scale_method="MODE",
@@ -1377,7 +1384,7 @@ async def test_a_label_compliant_pyramid_is_stored_and_reported(
     read = await schema.execute(
         "query D($id: ID!) { arrayDataset(id: $id) { pyramidIsLabelCompliant dataArrays { level scaleMethod } } }",
         context_value=authenticated_context,
-        variable_values={"id": result.data["createArrayDataset"]["id"]},
+        variable_values={"id": result.data["createDerivedArrayDataset"]["id"]},
     )
     assert not read.errors, read.errors
     data = read.data["arrayDataset"]
@@ -1405,7 +1412,7 @@ async def test_an_intensity_pyramid_may_be_averaged(
 
     result = await _derive_with_pyramid(
         authenticated_context,
-        "Deconvolved",
+        "deconvolved",
         lens=lens,
         value_relation="TRANSFORMED",
         scale_method="AREA",
@@ -1415,7 +1422,7 @@ async def test_an_intensity_pyramid_may_be_averaged(
     read = await schema.execute(
         "query D($id: ID!) { arrayDataset(id: $id) { pyramidIsLabelCompliant } }",
         context_value=authenticated_context,
-        variable_values={"id": result.data["createArrayDataset"]["id"]},
+        variable_values={"id": result.data["createDerivedArrayDataset"]["id"]},
     )
     assert not read.errors, read.errors
     assert read.data["arrayDataset"]["pyramidIsLabelCompliant"] is False, (
@@ -1440,7 +1447,7 @@ async def test_an_unstated_pyramid_reports_null_not_compliant(
 
     result = await _derive_with_pyramid(
         authenticated_context,
-        "Unstated",
+        "unstated",
         lens=lens,
         value_relation="TRANSFORMED",
         scale_method=None,
@@ -1450,7 +1457,7 @@ async def test_an_unstated_pyramid_reports_null_not_compliant(
     read = await schema.execute(
         "query D($id: ID!) { arrayDataset(id: $id) { pyramidIsLabelCompliant } }",
         context_value=authenticated_context,
-        variable_values={"id": result.data["createArrayDataset"]["id"]},
+        variable_values={"id": result.data["createDerivedArrayDataset"]["id"]},
     )
     assert not read.errors, read.errors
     assert read.data["arrayDataset"]["pyramidIsLabelCompliant"] is None
@@ -1533,7 +1540,7 @@ async def test_an_index_axis_refuses_an_averaged_pyramid_whatever_the_derivation
 
     result = await _derive_with_pyramid(
         authenticated_context,
-        "Crops",
+        "crops",
         lens=lens,
         value_relation="TRANSFORMED",
         scale_method="AREA",
@@ -1652,7 +1659,7 @@ async def test_a_network_lens_is_never_a_named_derivation_source(
     network = await _network_collection(ctx)
     whole = await seed.create_windowed_lens(ctx, network)
     refused = await _derive(
-        ctx, "from-a-network", axes=seed.YX_AXES, shape=[64, 64], lens=whole
+        ctx, "from_a_network", axes=seed.YX_AXES, shape=[64, 64], lens=whole
     )
     assert (
         refused.errors
@@ -1721,19 +1728,21 @@ async def test_a_long_dataset_name_does_not_refuse_the_dataset(
     """
     ctx = authenticated_context
     source = await seed.create_array_dataset(
-        ctx, "r" * 600, axes=seed.YX_AXES, shapes=[[64, 64]]
+        ctx, "r" * 400, axes=seed.YX_AXES, shapes=[[64, 64]]
     )
     lens = await seed.create_lens(ctx, source, slices=[])
-    name = "d" * 600
+    # Composed `<source> › <key>`: 903 characters, inside the dataset name's 1000.
+    key = "d" * 500
+    name = f"{source.name} › {key}"
 
     result = await _derive_with_pyramid(
-        ctx, name, lens=lens, value_relation="TRANSFORMED", scale_method="AREA"
+        ctx, key, lens=lens, value_relation="TRANSFORMED", scale_method="AREA"
     )
     assert not result.errors, result.errors
 
     dataset = await sync_to_async(
         models.ArrayDataset.objects.select_related("coordinate_system").get
-    )(pk=result.data["createArrayDataset"]["id"])
+    )(pk=result.data["createDerivedArrayDataset"]["id"])
     assert dataset.coordinate_system.name == f"{name}/intrinsic", (
         "whole, not cut to fit"
     )
@@ -1760,8 +1769,8 @@ query Lenses($filters: LensFilter) {
 """
 
 _CREATE_COLLECTION = """
-mutation M($input: CreateAnnotationCollectionInput!) {
-  createAnnotationCollection(input: $input) { id }
+mutation M($input: CreateDerivedAnnotationCollectionInput!) {
+  createDerivedAnnotationCollection(input: $input) { id }
 }
 """
 
@@ -1791,7 +1800,7 @@ async def test_lens_not_derived_judges_array_lenses_only(
 
     child = await _derive(
         ctx,
-        "Deconvolved",
+        "deconvolved",
         lens=lens,
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
@@ -1804,7 +1813,7 @@ async def test_lens_not_derived_judges_array_lenses_only(
         context_value=ctx,
         variable_values={
             "input": {
-                "name": "Drawn",
+                "key": "drawn",
                 "axes": [
                     {"name": "y", "type": "SPACE"},
                     {"name": "x", "type": "SPACE"},
@@ -1835,7 +1844,8 @@ async def test_lens_not_derived_judges_array_lenses_only(
         models.ArrayDataset, child.data["createArrayDataset"]["id"]
     )
     collection = await seed.whole_lens_id(
-        models.AnnotationCollection, drawn.data["createAnnotationCollection"]["id"]
+        models.AnnotationCollection,
+        drawn.data["createDerivedAnnotationCollection"]["id"],
     )
 
     whole = await _lens_ids(ctx, {"sliced": False})
@@ -1891,7 +1901,7 @@ async def test_instance_maps_under_a_dataset_are_found_and_placed_back_onto_it(
         ],
     }
     smoothed = await _derive(
-        ctx, "Smoothed", axes=seed.SIMPLE_AXES, shape=[3, 20, 64], lens=crop
+        ctx, "smoothed", axes=seed.SIMPLE_AXES, shape=[3, 20, 64], lens=crop
     )
     assert not smoothed.errors, smoothed.errors
     assert smoothed.data is not None
@@ -1900,7 +1910,7 @@ async def test_instance_maps_under_a_dataset_are_found_and_placed_back_onto_it(
     )
     labels = await _derive(
         ctx,
-        "Labels",
+        "labels",
         axes=spatial,
         shape=[20, 64],
         lens=await models.Lens.objects.aget(pk=smoothed_lens),
@@ -1927,7 +1937,7 @@ async def test_instance_maps_under_a_dataset_are_found_and_placed_back_onto_it(
     assert not result.errors, result.errors
     assert result.data is not None
     (found,) = result.data["arrayDatasets"]
-    assert found["name"] == "Labels", (
+    assert found["name"] == "Parent › smoothed › labels", (
         "the smoothed crop is a descendant but no segmentation"
     )
     placement = found["placementOn"]

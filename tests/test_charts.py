@@ -111,6 +111,12 @@ mutation Create($input: CreateTableDatasetInput!) {
 }
 """
 
+CREATE_DERIVED_TABLE = """
+mutation Create($input: CreateDerivedTableDatasetInput!) {
+  createDerivedTableDataset(input: $input) { id coordinateSystem { id } }
+}
+"""
+
 CREATE_COLLECTION = """
 mutation M($input: CreateAnnotationCollectionInput!) {
   createAnnotationCollection(input: $input) { id coordinateSystem { id axes { name type } } }
@@ -118,8 +124,8 @@ mutation M($input: CreateAnnotationCollectionInput!) {
 """
 
 DERIVE = """
-mutation Derive($input: CreateArrayDatasetInput!) {
-  createArrayDataset(input: $input) { id derivedFrom { id kind } }
+mutation Derive($input: CreateDerivedArrayDatasetInput!) {
+  createDerivedArrayDataset(input: $input) { id derivedFrom { id kind } }
 }
 """
 
@@ -1295,7 +1301,7 @@ async def test_a_profile_derived_from_an_image_is_charted_in_micrometres_with_a_
             ctx,
             DERIVE,
             {
-                "name": "Cells/profile",
+                "key": "profile",
                 "data": str(store.id),
                 "scales": [],
                 "axes": [{"name": "d", "type": "SPACE"}],
@@ -1304,12 +1310,12 @@ async def test_a_profile_derived_from_an_image_is_charted_in_micrometres_with_a_
         )
     # Where the profile came from is recorded, and says nothing about where it sits: a
     # derivation with no stated map is UNMAPPABLE, so it places the profile along no chart.
-    assert [edge["kind"] for edge in derived["createArrayDataset"]["derivedFrom"]] == [
-        "UNMAPPABLE"
-    ]
+    assert [
+        edge["kind"] for edge in derived["createDerivedArrayDataset"]["derivedFrom"]
+    ] == ["UNMAPPABLE"]
     profile = await models.ArrayDataset.objects.select_related(
         "coordinate_system"
-    ).aget(pk=derived["createArrayDataset"]["id"])
+    ).aget(pk=derived["createDerivedArrayDataset"]["id"])
 
     # Calibrated: a sample is 0.2 um, and the profile starts 3 um in.
     distance = await seed.create_physical_space(
@@ -1428,7 +1434,7 @@ _SECOND_AXIS = {"name": "t", "type": "TIME", "unit": "second"}
 
 async def _derive_array(
     ctx: HttpContext,
-    name: str,
+    key: str,
     *,
     axes: list[dict],
     shape: list[int],
@@ -1436,7 +1442,7 @@ async def _derive_array(
 ) -> dict:
     store = await ZarrStore.objects.acreate(
         organization=ctx.request.organization,
-        key=f"derived-{name}",
+        key=f"derived-{key}",
         bucket="zarr",
         shape=shape,
         chunks=shape,
@@ -1450,14 +1456,14 @@ async def _derive_array(
                 ctx,
                 DERIVE,
                 {
-                    "name": name,
+                    "key": key,
                     "data": str(store.id),
                     "scales": [],
                     "axes": axes,
                     "derivedFrom": derived_from,
                 },
             )
-        )["createArrayDataset"]
+        )["createDerivedArrayDataset"]
 
 
 async def _edges_into(world_id: str, inputs: set[str]) -> list[int]:
@@ -1515,7 +1521,7 @@ async def test_traces_computed_from_a_movie_are_laid_along_the_chart_by_the_movi
 
     traces = await _derive_array(
         ctx,
-        "Traces",
+        "traces",
         axes=[{"name": "cell", "type": "INDEX"}, {"name": "t", "type": "TIME"}],
         shape=[3, 10],
         derived_from=[
@@ -1629,13 +1635,9 @@ async def test_a_table_in_seconds_computed_from_a_movie_is_placed_through_it(
             ],
         },
     }
-    table = (
-        await _ok(
-            ctx,
-            CREATE_TABLE,
-            await seed.table_input(ctx, "mean", columns, derivedFrom=[derivation]),
-        )
-    )["createTableDataset"]
+    payload = await seed.table_input(ctx, "mean", columns, derivedFrom=[derivation])
+    payload["key"] = payload.pop("name")
+    table = (await _ok(ctx, CREATE_DERIVED_TABLE, payload))["createDerivedTableDataset"]
 
     made = (
         await _ok(

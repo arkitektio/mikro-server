@@ -1101,11 +1101,11 @@ async def _mesh_collection(
         entry["transform"] = transform
 
     result = await schema.execute(
-        "mutation Create($input: CreateMeshCollectionInput!) { createMeshCollection(input: $input) { coordinateSystem { id } } }",
+        "mutation Create($input: CreateDerivedMeshCollectionInput!) { createDerivedMeshCollection(input: $input) { coordinateSystem { id } } }",
         context_value=ctx,
         variable_values={
             "input": {
-                "name": "v1",
+                "key": "surface",
                 "store": str(store.pk),
                 "axes": axes,
                 "derivedFrom": [entry],
@@ -1113,7 +1113,7 @@ async def _mesh_collection(
         },
     )
     assert not result.errors, result.errors
-    return result.data["createMeshCollection"]["coordinateSystem"]["id"]
+    return result.data["createDerivedMeshCollection"]["coordinateSystem"]["id"]
 
 
 @pytest.mark.django_db(transaction=True)

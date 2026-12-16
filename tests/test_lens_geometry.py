@@ -47,7 +47,7 @@ mutation CreateLens($input: CreateLensInput!) {
 
 CREATE_SCENE = "mutation CreateScene($input: CreateSceneInput!) { createScene(input: $input) { id worldCoordinateSystem { id axes { name } } } }"
 CREATE_INTENSITY = "mutation Make($input: CreateIntensityLayerInput!) { createIntensityLayer(input: $input) { id } }"
-CREATE_COLLECTION = "mutation CreateCollection($input: CreateAnnotationCollectionInput!) { createAnnotationCollection(input: $input) { id coordinateSystem { id } } }"
+CREATE_COLLECTION = "mutation CreateCollection($input: CreateDerivedAnnotationCollectionInput!) { createDerivedAnnotationCollection(input: $input) { id coordinateSystem { id } } }"
 CREATE_ANNOTATION = "mutation Create($input: CreateAnnotationInput!) { createAnnotation(input: $input) { id intrinsicBbox { min max } } }"
 OVERLAPPING = "query Overlapping($annotation: ID!) { lenses(filters: { relatedTo: { annotation: $annotation, relation: OVERLAPS } }) { id } }"
 LEVEL_PATHS = """
@@ -193,21 +193,21 @@ async def _only_layer(ctx: HttpContext, scene_id: str, query: str = AS_AFFINE) -
 
 
 async def _collection_on(
-    ctx: HttpContext, *, axes: list[str], derived_from: dict, name: str = "Drawn"
+    ctx: HttpContext, *, axes: list[str], derived_from: dict, key: str = "drawn"
 ) -> dict:
     result = await schema.execute(
         CREATE_COLLECTION,
         context_value=_fresh_request(ctx),
         variable_values={
             "input": {
-                "name": name,
+                "key": key,
                 "axes": [{"name": axis, "type": "SPACE"} for axis in axes],
                 "derivedFrom": [derived_from],
             }
         },
     )
     assert not result.errors, result.errors
-    return result.data["createAnnotationCollection"]
+    return result.data["createDerivedAnnotationCollection"]
 
 
 async def _draw(

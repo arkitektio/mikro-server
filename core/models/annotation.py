@@ -25,13 +25,13 @@ from koherent.fields import ProvenanceField
 
 from core import enums
 from core.fields import CubeField
-from core.made import MadeWith
+from core.made import Keyed, MadeWith
 
 if TYPE_CHECKING:
     from core.models.coords import CoordinateSystem
 
 
-class AnnotationCollection(Described, MadeWith):
+class AnnotationCollection(Described, MadeWith, Keyed):
     """A named set of human-drawn annotations, owning the space they are drawn in.
 
     The collection is the coordinate-system owner (the FK lives on
@@ -169,7 +169,7 @@ class AnnotationCollection(Described, MadeWith):
 
     comments = Comments()
 
-    class Meta(Described.Meta, MadeWith.Meta):
+    class Meta(Described.Meta, MadeWith.Meta, Keyed.Meta):
         """Meta options for the annotation collection."""
 
         ordering = ["-created_at"]

@@ -77,6 +77,21 @@ class Made(MadeWith, Assigned):
         abstract = True
 
 
+class Keyed(models.Model):
+    """A container a derivation made, named by what its app called the output."""
+
+    key = models.CharField(
+        max_length=1000,
+        null=True,
+        blank=True,
+        db_index=True,
+        help_text="What the app that made it calls this output (`mask`); null on a root",
+    )
+
+    class Meta:
+        abstract = True
+
+
 @runtime_checkable
 class _Authored(Protocol):
     """A row with its own ``creator``, declared by ``Made`` or by the model itself."""
@@ -121,4 +136,4 @@ def _stamp_on_create(
         stamp(instance)
 
 
-__all__ = ["Assigned", "Made", "MadeWith", "stamp"]
+__all__ = ["Assigned", "Keyed", "Made", "MadeWith", "stamp"]

@@ -8,6 +8,7 @@ __all__ = [
     "created_with_apps",
     "lineage_step_options",
     "derived_pairs",
+    "derivation_keys",
 ]
 
 from typing import TYPE_CHECKING, cast
@@ -17,8 +18,9 @@ import strawberry_django
 from kante.types import Info
 from strawberry_django.pagination import OffsetPaginationInput
 
-from core import enums, models
+from core import enums, models, scalars
 from core.filters import ArrayDatasetFilter, axes_filtered
+from core.logic import derivation_key
 from core.logic import lineage as lineage_logic
 from core.logic import measured as measured_logic
 from core.logic.organization import organization_row
@@ -32,6 +34,7 @@ if TYPE_CHECKING:
 from core.types.lineage import (
     CreatingAction,
     CreatingApp,
+    DerivationKeyUse,
     DerivedPair,
     DescendantNode,
     Descendants,
@@ -115,6 +118,7 @@ def _path(
             if step.kinds
             else None,
             direct=step.direct,
+            key=step.key or None,
         )
         for step in steps or []
     )
@@ -460,3 +464,20 @@ def _source_lenses(
                 landed, key=lambda lens: (not lens.slices, lens.pk)
             )
     return found
+
+
+def derivation_keys(
+    info: Info, app: str | None = None, release: str | None = None
+) -> list[DerivationKeyUse]:
+    """The keys apps created derived data with; see :func:`core.logic.derivation_key.vocabulary`."""
+    return [
+        DerivationKeyUse(
+            app=use.app,
+            release=use.release,
+            key=scalars.DerivationKey(use.key),
+            kinds=list(use.kinds),
+            actions=list(use.actions),
+            count=use.count,
+        )
+        for use in derivation_key.vocabulary(info, app=app, release=release)
+    ]

@@ -3,7 +3,7 @@ import hashlib
 
 import strawberry
 
-from core import enums, models
+from core import enums, models, scalars
 from core.creation import app_identifier_of
 from core.inputs.axes import AxisConstraintInput, IntRangeInput
 from core.inputs.coords import (
@@ -398,6 +398,15 @@ class TagsFilterMixin:
 
 
 @strawberry.input
+class DerivationKeyFilterMixin:
+    @kante.filter_field(
+        description="Only what its app called this output (`mask`): the `key` it was created with. Roots have none"
+    )
+    def key(self, info: Info, value: scalars.DerivationKey, prefix: str) -> Q:
+        return Q(**{f"{prefix}key": value})
+
+
+@strawberry.input
 class CreatedThroughFilterMixin:
     @kante.filter_field(
         description="Filter by the rekuest task id the item was created through"
@@ -703,6 +712,7 @@ class FileLinkFilter(
 @kante.filter_type(models.ArrayDataset)
 class ArrayDatasetFilter(
     CreatedWithAppFilterMixin,
+    DerivationKeyFilterMixin,
     IdsFilterMixin,
     SemanticNameSearchFilterMixin,
     OwnedFilterMixin,
@@ -1085,7 +1095,11 @@ class DataArrayFilter(IdsFilterMixin):
 
 @kante.filter_type(models.AnnotationCollection)
 class AnnotationCollectionFilter(
-    CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin
+    CreatedWithAppFilterMixin,
+    DerivationKeyFilterMixin,
+    IdsFilterMixin,
+    OwnedFilterMixin,
+    SharingFilterMixin,
 ):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
@@ -1959,7 +1973,11 @@ class TransformationFilter(
 
 @kante.filter_type(models.MeshCollection)
 class MeshCollectionFilter(
-    CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin
+    CreatedWithAppFilterMixin,
+    DerivationKeyFilterMixin,
+    IdsFilterMixin,
+    OwnedFilterMixin,
+    SharingFilterMixin,
 ):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
@@ -2083,7 +2101,11 @@ class InstrumentFilter(IdsFilterMixin):
 
 @kante.filter_type(models.Fixture)
 class FixtureFilter(
-    CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin
+    CreatedWithAppFilterMixin,
+    DerivationKeyFilterMixin,
+    IdsFilterMixin,
+    OwnedFilterMixin,
+    SharingFilterMixin,
 ):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
@@ -2121,7 +2143,11 @@ class FixtureFilter(
 
 @kante.filter_type(models.NetworkCollection)
 class NetworkCollectionFilter(
-    CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin, SharingFilterMixin
+    CreatedWithAppFilterMixin,
+    DerivationKeyFilterMixin,
+    IdsFilterMixin,
+    OwnedFilterMixin,
+    SharingFilterMixin,
 ):
     @kante.filter_field(description=REQUIRES_DESCRIPTION)
     def requires(
@@ -2177,6 +2203,7 @@ class NetworkCollectionFilter(
 @kante.filter_type(models.SparseDataset)
 class SparseDatasetFilter(
     CreatedWithAppFilterMixin,
+    DerivationKeyFilterMixin,
     IdsFilterMixin,
     NameSearchFilterMixin,
     OwnedFilterMixin,
@@ -2293,6 +2320,7 @@ class ScalarDatasetFilter(
 @kante.filter_type(models.TableDataset)
 class TableDatasetFilter(
     CreatedWithAppFilterMixin,
+    DerivationKeyFilterMixin,
     IdsFilterMixin,
     SemanticNameSearchFilterMixin,
     OwnedFilterMixin,

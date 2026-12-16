@@ -92,10 +92,10 @@ async def test_a_fusion_records_every_parent_in_declared_order(
     """`derivedFrom` is the declared list, not a pk lottery: swap the input and the order swaps."""
     _, left_lens, _, right_lens = await _two_sources(authenticated_context)
 
-    async def fuse(name: str, first: models.Lens, second: models.Lens) -> str:
+    async def fuse(key: str, first: models.Lens, second: models.Lens) -> str:
         result = await _derive(
             authenticated_context,
-            name,
+            key,
             axes=seed.SIMPLE_AXES,
             shape=[3, 64, 64],
             entries=[
@@ -114,8 +114,8 @@ async def test_a_fusion_records_every_parent_in_declared_order(
         assert not result.errors, result.errors
         return result.data["createArrayDataset"]["id"]
 
-    fused_id = await fuse("Fused", left_lens, right_lens)
-    swapped_id = await fuse("Swapped", right_lens, left_lens)
+    fused_id = await fuse("fused", left_lens, right_lens)
+    swapped_id = await fuse("swapped", right_lens, left_lens)
 
     left_space = str((await sync_to_async(lambda: left_lens.coordinate_system)()).pk)
     right_space = str((await sync_to_async(lambda: right_lens.coordinate_system)()).pk)
@@ -146,7 +146,7 @@ async def test_a_duplicate_source_is_refused(
 
     result = await _derive(
         authenticated_context,
-        "DoubleCounted",
+        "double_counted",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[
@@ -186,7 +186,7 @@ async def test_an_unmappable_entry_may_not_hide_a_mappable_parent(
 
     refused = await _derive(
         authenticated_context,
-        "HiddenParent",
+        "hidden_parent",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[
@@ -209,7 +209,7 @@ async def test_an_unmappable_entry_may_not_hide_a_mappable_parent(
 
     accepted = await _derive(
         authenticated_context,
-        "DeclaredParent",
+        "declared_parent",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[
@@ -240,7 +240,7 @@ async def test_an_all_unmappable_fusion_is_a_root_and_its_layer_is_refused_as_un
 
     derived = await _derive(
         authenticated_context,
-        "Measurements",
+        "measurements",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[
@@ -319,7 +319,7 @@ async def test_the_lineage_is_the_primary_chain_and_history_keeps_every_parent(
 
     derived = await _derive(
         authenticated_context,
-        "Fused",
+        "fused",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[
@@ -372,7 +372,7 @@ async def test_an_unregistered_fusion_is_rejected_and_nothing_is_written(
 
     derived = await _derive(
         authenticated_context,
-        "Fused",
+        "fused",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[
@@ -437,7 +437,7 @@ async def test_a_fusion_places_through_either_parent(
 
     derived = await _derive(
         authenticated_context,
-        "Fused",
+        "fused",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[

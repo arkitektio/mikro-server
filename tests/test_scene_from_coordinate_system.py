@@ -335,13 +335,14 @@ async def test_include_meshes_gates_mesh_layers(
     )
     created = await schema.execute(
         """
-        mutation Create($input: CreateMeshCollectionInput!) {
-          createMeshCollection(input: $input) { id }
+        mutation Create($input: CreateDerivedMeshCollectionInput!) {
+          createDerivedMeshCollection(input: $input) { id }
         }
         """,
         context_value=authenticated_context,
         variable_values={
             "input": {
+                "key": "meshes",
                 "axes": axes,
                 "derivedFrom": [
                     {
@@ -350,13 +351,12 @@ async def test_include_meshes_gates_mesh_layers(
                         "transform": {"kind": "IDENTITY"},
                     }
                 ],
-                "name": "v1",
                 "store": str(store.pk),
             }
         },
     )
     assert not created.errors, created.errors
-    collection_id = created.data["createMeshCollection"]["id"]
+    collection_id = created.data["createDerivedMeshCollection"]["id"]
 
     space = await _create_space(
         authenticated_context, "Meshes", [_register("meshCollection", collection_id)]

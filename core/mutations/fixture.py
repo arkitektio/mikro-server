@@ -25,6 +25,7 @@ from core.inputs.coords import (
 )
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import deletion as deletion_logic
+from core.logic import derivation_key
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
 from core.mutations._generic import make_delete, self_owner
@@ -37,6 +38,14 @@ class CreateFixtureInputModel(BaseModel):
     axes: list[PhysicalAxisInputModel]
     folder: str | None = None
     derived_from: list[DerivedFromSpec] | None = None
+    provenance_metadata: dict | None = None
+
+
+class CreateDerivedFixtureInputModel(BaseModel):
+    key: str
+    derived_from: list[DerivedFromSpec]
+    store: str
+    axes: list[PhysicalAxisInputModel]
     provenance_metadata: dict | None = None
 
 
@@ -66,9 +75,35 @@ class CreateFixtureInput:
         default=None,
         description="The folder to file this model in. Organisational only. Defaults to the user's default folder",
     )
-    derived_from: list[DerivedFromInput] | None = strawberry.field(
+    provenance_metadata: scalars.Any | None = strawberry.field(
         default=None,
-        description="What this model was made from, when anything: a segmentation it was printed from, say. Usually empty -- a coverslip derives from nothing, and it is placed by a registration into a world rather than by lineage",
+        description="How this model was produced: the CAD source, the exporter and its settings",
+    )
+
+
+@prose_errors
+@kante.pydantic_input(
+    CreateDerivedFixtureInputModel,
+    description="Input for creating a fixture computed from other data: named `<primary source> › <key>` and filed with its primary source. Otherwise as `CreateFixtureInput`",
+)
+class CreateDerivedFixtureInput:
+    """Input for creating a derived fixture."""
+
+    key: scalars.DerivationKey = strawberry.field(
+        description="What your app calls this output: a literal, never built from data"
+    )
+    derived_from: list[DerivedFromInput] = strawberry.field(
+        description="What this model was made from: a segmentation it was printed from, say. A coverslip derives from nothing: it is a root, made with `createFixture` and placed by a registration"
+    )
+    store: KulisseLike = strawberry.field(
+        description="The model: a kulisse store (one self-contained binary glTF). Request it with `requestKulisseUpload`, write the file, then `finishKulisseUpload`, which reads and checks it"
+    )
+    axes: list[PhysicalAxisInput] = strawberry.field(
+        description=(
+            "The three spatial axes of the model's own space, in the order its vertex components are stored, each with the unit the exporter wrote. Required and never defaulted, as a "
+            "collection's axes are. glTF stores (x, y, z) and is metres by specification, so `[x, y, z]` in `meter` is the common answer -- and `millimeter` when the exporter scaled, which "
+            "CAD exporters often do. The unit is what makes an IDENTITY registration into a micrometre world come out the right size: it converts by the units, with no factor stated twice"
+        )
     )
     provenance_metadata: scalars.Any | None = strawberry.field(
         default=None,
@@ -104,12 +139,35 @@ def _assert_spatial_axes(axes: list[PhysicalAxisInputModel]) -> None:
 
 
 def create_fixture(info: Info, input: CreateFixtureInput) -> types.Fixture:
+    """Create a root fixture: one no other data was computed into."""
+    return _create_fixture(info, input.to_pydantic())
+
+
+def create_derived_fixture(
+    info: Info, input: CreateDerivedFixtureInput
+) -> types.Fixture:
+    """Create a fixture computed from other data, named by its source and key."""
+    derived = input.to_pydantic()
+    derivation_key.assert_derived(derived.key, derived.derived_from)
+    model = CreateFixtureInputModel(
+        name=derivation_key.derived_name(info, derived.key, derived.derived_from),
+        **{
+            field: getattr(derived, field)
+            for field in type(derived).model_fields
+            if field != "key"
+        },
+    )
+    return _create_fixture(info, model, key=derived.key)
+
+
+def _create_fixture(
+    info: Info, model: CreateFixtureInputModel, key: str | None = None
+) -> types.Fixture:
     """Register a fixture, in a unit-carrying coordinate system of its own.
 
     Atomic, for `_write_collection`'s reason: the row is written before its axes are checked
     and before its edges are, and a refusal in between must not leave an orphan behind.
     """
-    model = input.to_pydantic()
     _assert_spatial_axes(model.axes)
 
     ctx = CreationContext.from_info(info)
@@ -117,6 +175,7 @@ def create_fixture(info: Info, input: CreateFixtureInput) -> types.Fixture:
 
     with transaction.atomic():
         fixture = models.Fixture.objects.create(
+            key=key,
             name=model.name,
             store=store,
             bounds=store.bounds,

@@ -350,8 +350,8 @@ async def test_fanout_is_capped_and_says_so(authenticated_context: HttpContext) 
         authenticated_context, "Acquired", axes=seed.YX_AXES, shapes=[[64, 64]]
     )
     lens = await seed.create_lens(authenticated_context, acquired)
-    for index in range(5):
-        await _derived(authenticated_context, f"Tile{index}", lens=lens)
+    for _ in range(5):
+        await _derived(authenticated_context, "tile", lens=lens)
 
     def check() -> None:
         org = Organization.objects.get(identifier="static_issuer#static_org")
@@ -410,9 +410,9 @@ async def test_cost_follows_the_lineage_not_the_depth_or_the_organization(
         authenticated_context, "Head", axes=seed.YX_AXES, shapes=[[64, 64]]
     )
     parent = head
-    for index in range(6):
+    for _ in range(6):
         lens = await seed.create_lens(authenticated_context, parent)
-        child = await _derived(authenticated_context, f"Step{index}", lens=lens)
+        child = await _derived(authenticated_context, "step", lens=lens)
         parent = await sync_to_async(models.ArrayDataset.objects.get)(pk=child)
 
     def check() -> None:
@@ -711,7 +711,7 @@ async def test_a_scenes_drawing_surface_is_drawn_not_computed(
     lens = await seed.create_lens(ctx, dataset)
     crop = await _derive(
         ctx,
-        "Crop",
+        "crop",
         axes=seed.YX_AXES,
         shape=[3, 3],
         entries=[
@@ -857,7 +857,7 @@ async def test_descendants_cost_does_not_grow_with_the_roots(
             shapes=[[64, 64]],
         )
         lens = await seed.create_lens(authenticated_context, acquired)
-        await _derived(authenticated_context, f"Mask{index}", lens=lens)
+        await _derived(authenticated_context, "mask", lens=lens)
         roots.append(("dataset", acquired.pk))
 
     def check() -> None:
@@ -1130,7 +1130,7 @@ async def test_roots_cost_does_not_grow_with_the_page(
             shapes=[[16, 16]],
         )
         lens = await seed.create_lens(authenticated_context, acquired)
-        await _derived(authenticated_context, f"Mask{index}", lens=lens)
+        await _derived(authenticated_context, "mask", lens=lens)
 
     def check() -> None:
         org = Organization.objects.get(identifier="static_issuer#static_org")
@@ -1139,7 +1139,7 @@ async def test_roots_cost_does_not_grow_with_the_page(
             with CaptureQueriesContext(connection) as queries:
                 got = lineage_logic.roots(organization=org, limit=limit)
             assert len(got) == limit and all(
-                node.name.startswith("Acquired") for node in got
+                node.name in {f"Acquired{i}" for i in range(8)} for node in got
             )
             counts.append(len(queries))
         assert counts[0] == counts[1], counts

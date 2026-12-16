@@ -7,11 +7,13 @@ from .annotation import (
 )
 from .annotation_collection import (
     create_annotation_collection,
+    create_derived_annotation_collection,
     delete_annotation_collection,
 )
 from .annotation_layer import create_annotation_layer, update_annotation_layer
 from .array_dataset import (
     create_array_dataset,
+    create_derived_array_dataset,
     create_phasor_calibration,
     create_phasor_histogram,
     delete_array_dataset,
@@ -33,7 +35,7 @@ from .file import (
     update_file,
 )
 from .file_link import link_file, unlink_file
-from .fixture import create_fixture, delete_fixture
+from .fixture import create_derived_fixture, create_fixture, delete_fixture
 from .fixture_layer import create_fixture_layer, update_fixture_layer
 from .folder import (
     create_folder,
@@ -102,9 +104,17 @@ from .lens import (
     set_lens_default_scene,
     set_position_label,
 )
-from .mesh_collection import create_mesh_collection, delete_mesh_collection
+from .mesh_collection import (
+    create_derived_mesh_collection,
+    create_mesh_collection,
+    delete_mesh_collection,
+)
 from .mesh_layer import create_mesh_layer, update_mesh_layer
-from .network_collection import create_network_collection, delete_network_collection
+from .network_collection import (
+    create_derived_network_collection,
+    create_network_collection,
+    delete_network_collection,
+)
 from .network_layer import create_network_layer, update_network_layer
 from .scalar_dataset import (
     create_scalar_dataset,
@@ -126,11 +136,13 @@ from .scene_snapshot import (
     pin_scene_snapshot,
 )
 from .sparse_dataset import (
+    create_derived_sparse_dataset,
     create_sparse_dataset,
     delete_sparse_dataset,
     update_sparse_dataset,
 )
 from .table_dataset import (
+    create_derived_table_dataset,
     create_table_dataset,
     delete_table_dataset,
     update_table_dataset,

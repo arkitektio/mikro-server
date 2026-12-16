@@ -39,6 +39,7 @@ from django.db.models import Count, Max
 
 from core import enums, models
 from core.logic.graph import _KEYING_ORDER, CONTAINERS, MODEL_BY_KEY, Container
+from core.made import Keyed
 from core.models.array_dataset import selection_label
 from core.scoping import organization_path
 from embeddings import engine
@@ -1138,6 +1139,8 @@ ROOT_PATH_DEPTH = 8
 
 #: A row of the path walk: a node, as ``(kind, pk)``, and how many steps were met on the way.
 _PathState = tuple[str, int, int]
+#: Which of a step's fields are set: app, action, kinds, direct, key.
+StepShape = tuple[bool, bool, bool, bool, bool]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1146,7 +1149,8 @@ class PathStep:
 
     ``app`` is an app's identifier and ``action`` an action's hash, both read off the node's
     creation record (:func:`_creation_sql`) -- the app the lineage names on a node, and the
-    action of the task that made it. ``kinds`` are node kinds. Every field set must hold; none
+    action of the task that made it. ``kinds`` are node kinds. ``key`` is what the app called
+    the output (a derived container's key). Every field set must hold; none
     set matches anything. The node may lie any number of hops below the one the previous step
     matched (the root, for the first), past nodes that match nothing -- a file's conversion, a
     pyramid level -- unless ``direct``: then it is the very next hop.
@@ -1156,21 +1160,24 @@ class PathStep:
     action: str | None = None
     kinds: tuple[str, ...] | None = None
     direct: bool = False
+    key: str | None = None
 
     @property
-    def shape(self) -> tuple[bool, bool, bool, bool]:
+    def shape(self) -> StepShape:
         """Which of its fields are set: the SQL's shape, so part of its cache key."""
         return (
             self.app is not None,
             self.action is not None,
             self.kinds is not None,
             self.direct,
+            self.key is not None,
         )
 
     def params(self, index: int) -> dict[str, str | list[str]]:
         return {
             **({f"step{index}_app": self.app} if self.app is not None else {}),
             **({f"step{index}_action": self.action} if self.action is not None else {}),
+            **({f"step{index}_key": self.key} if self.key is not None else {}),
             **(
                 {f"step{index}_kinds": list(self.kinds)}
                 if self.kinds is not None
@@ -1179,12 +1186,21 @@ class PathStep:
         }
 
 
-def _path_step_sql(index: int, shape: tuple[bool, bool, bool, bool]) -> str:
+def _path_step_sql(index: int, shape: StepShape) -> str:
     """Whether the hop ``s`` (a node as ``(kind, pk)``) is what step ``index`` asks."""
-    app, action, kinds, _direct = shape
+    app, action, kinds, _direct, keyed = shape
     clauses = []
     if kinds:
         clauses.append(f"s.kind = ANY(%(step{index}_kinds)s::text[])")
+    if keyed:
+        arms = [
+            f"(s.kind = '{kind}' AND EXISTS (SELECT 1 FROM {_q(model._meta.db_table)} k"
+            f" WHERE k.{_q(model._meta.pk.column)} = {_as('s.kind', kind, 's.pk')}"
+            f" AND k.key = %(step{index}_key)s))"
+            for kind in MODEL_BY_KEY
+            if issubclass(model := model_of(kind), Keyed)
+        ]
+        clauses.append(f"({' OR '.join(arms)})" if arms else "false")
     if app or action:
         arms = []
         for key in (*NON_CONTAINER_MODELS, *MODEL_BY_KEY):
@@ -1201,7 +1217,7 @@ def _path_step_sql(index: int, shape: tuple[bool, bool, bool, bool]) -> str:
 
 
 @cache
-def _path_sql(shape: tuple[tuple[bool, bool, bool, bool], ...], seed: str) -> str:
+def _path_sql(shape: tuple[StepShape, ...], seed: str) -> str:
     """The walk down from ``seed`` (a ``SELECT`` of one ``(kind, pk)``) along a path of steps, as a ``WITH`` clause.
 
     A row is a state: a node, how many steps of the path are met on the way to it, and the
@@ -1874,7 +1890,7 @@ def _root_arm_filters(
     model: type,
     shape: tuple[str, ...],
     semantic: bool = False,
-    path: tuple[tuple[bool, bool, bool, bool], ...] = (),
+    path: tuple[StepShape, ...] = (),
 ) -> list[str] | None:
     """The extra conditions on one kind's arm, or ``None`` when the filter rules the kind out."""
     pk = f"x.{_q(model._meta.pk.column)}"
@@ -1952,7 +1968,7 @@ def _roots_sql(
     kinds: tuple[str, ...],
     shape: tuple[str, ...] = (),
     semantic: bool = False,
-    path: tuple[tuple[bool, bool, bool, bool], ...] = (),
+    path: tuple[StepShape, ...] = (),
 ) -> str | None:
     """The newest nodes with no up-hop, across ``kinds``, as ``(kind, pk, created_at)``.
 

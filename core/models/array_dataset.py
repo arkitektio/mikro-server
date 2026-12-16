@@ -20,7 +20,7 @@ from core import base_models, enums
 from core.derived import DerivedDateTimeField
 from core.logic import acquisition
 from core.logic import coords as coords_logic
-from core.made import Made, MadeWith
+from core.made import Keyed, Made, MadeWith
 from core.models.coords import (  # noqa: F401  (re-exported via core.models)
     CoordinateSystem,
     Fixture,
@@ -38,7 +38,7 @@ if TYPE_CHECKING:
     from core.models.table_dataset import TableDataset
 
 
-class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith):
+class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith, Keyed):
     """A multi-dimensional array of data, with one or more pyramid levels attached as DataArrays.
 
     The dataset's dimensions and their types live on the axes of its INTRINSIC
@@ -173,7 +173,9 @@ class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith):
 
     comments = Comments()
 
-    class Meta(EmbeddedDescriptionMixin.Meta, Described.Meta, MadeWith.Meta):
+    class Meta(
+        EmbeddedDescriptionMixin.Meta, Described.Meta, MadeWith.Meta, Keyed.Meta
+    ):
         indexes = [
             GinIndex(fields=["stored_spec"], name="array_dataset_spec_gin"),
             GinIndex(

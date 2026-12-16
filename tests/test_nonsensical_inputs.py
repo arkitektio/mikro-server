@@ -167,11 +167,11 @@ async def test_a_stated_derivation_needs_a_space_to_derive_from(
     own source id.
     """
     result = await schema.execute(
-        "mutation M($input: CreateAnnotationCollectionInput!) { createAnnotationCollection(input: $input) { id } }",
+        "mutation M($input: CreateDerivedAnnotationCollectionInput!) { createDerivedAnnotationCollection(input: $input) { id } }",
         context_value=authenticated_context,
         variable_values={
             "input": {
-                "name": "Floating",
+                "key": "floating",
                 "axes": [
                     {"name": "y", "type": "SPACE"},
                     {"name": "x", "type": "SPACE"},
@@ -184,16 +184,16 @@ async def test_a_stated_derivation_needs_a_space_to_derive_from(
         result.errors and result.errors[0]
     )
     assert not await sync_to_async(
-        models.AnnotationCollection.objects.filter(name="Floating").exists
+        models.AnnotationCollection.objects.filter(key="floating").exists
     )()
 
     # And naming the kind without its id is refused by the member, in prose.
     result = await schema.execute(
-        "mutation M($input: CreateAnnotationCollectionInput!) { createAnnotationCollection(input: $input) { id } }",
+        "mutation M($input: CreateDerivedAnnotationCollectionInput!) { createDerivedAnnotationCollection(input: $input) { id } }",
         context_value=authenticated_context,
         variable_values={
             "input": {
-                "name": "Floating",
+                "key": "floating",
                 "axes": [
                     {"name": "y", "type": "SPACE"},
                     {"name": "x", "type": "SPACE"},
@@ -206,7 +206,7 @@ async def test_a_stated_derivation_needs_a_space_to_derive_from(
         result.errors and result.errors[0]
     )
     assert not await sync_to_async(
-        models.AnnotationCollection.objects.filter(name="Floating").exists
+        models.AnnotationCollection.objects.filter(key="floating").exists
     )()
 
 

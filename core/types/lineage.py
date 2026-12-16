@@ -9,7 +9,7 @@ import strawberry
 from asgiref.sync import sync_to_async
 from kante.types import Info
 
-from core import enums
+from core import enums, scalars
 from core.inputs.axes import AxisConstraintInput
 
 if TYPE_CHECKING:
@@ -70,6 +70,10 @@ class LineageStepInput:
     )
     kinds: list[LineageNodeKind] | None = strawberry.field(
         default=None, description="Of one of these kinds"
+    )
+    key: scalars.DerivationKey | None = strawberry.field(
+        default=None,
+        description="Created with this key: what its app called the output (`mask`). Roots have none, so never match",
     )
     direct: bool = strawberry.field(
         default=False,
@@ -313,6 +317,24 @@ class CreatingAction:
         description="Its name when a task last ran it, if the token said"
     )
     count: int = strawberry.field(description="How many tasks ran it here")
+
+
+@kante.type(
+    description="A key an app release has created derived data with: one word of its vocabulary"
+)
+class DerivationKeyUse:
+    app: str | None = strawberry.field(
+        description="The app's identifier; null for data made through no known client"
+    )
+    release: str | None = strawberry.field(description="The app's release")
+    key: scalars.DerivationKey = strawberry.field(description="The key")
+    kinds: list[str] = strawberry.field(
+        description="What it made under this key, by type name (`ArrayDataset`)"
+    )
+    actions: list[str] = strawberry.field(
+        description="The actions whose tasks made it, by name; empty when made without a task"
+    )
+    count: int = strawberry.field(description="How many it made")
 
 
 @kante.type(

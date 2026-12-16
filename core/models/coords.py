@@ -69,7 +69,7 @@ from django_choices_field import TextChoicesField
 from koherent.fields import ProvenanceField
 
 from core import enums
-from core.made import Assigned, MadeWith
+from core.made import Assigned, Keyed, MadeWith
 
 if TYPE_CHECKING:
     from django.db.models.fields.related_descriptors import RelatedManager
@@ -687,7 +687,7 @@ class TransformationField(models.Model):
         return f"{self.transformation_id}[{self.part}] -> {self.field_id}"
 
 
-class MeshCollection(Described, MadeWith, Assigned):
+class MeshCollection(Described, MadeWith, Assigned, Keyed):
     """An immutable collection of meshes, addressed by store rather than by row.
 
     The collection resolves to a **Parquet store** and a schema; the client asks the
@@ -793,7 +793,7 @@ class MeshCollection(Described, MadeWith, Assigned):
 
     comments = Comments()
 
-    class Meta:
+    class Meta(Keyed.Meta):
         """Meta options for the mesh collection."""
 
         # No `unique_together` on (coordinate_system, version) any more: the system is
@@ -829,7 +829,7 @@ class MeshCollection(Described, MadeWith, Assigned):
         return f"MeshCollection {self.label}"
 
 
-class NetworkCollection(Described, MadeWith, Assigned):
+class NetworkCollection(Described, MadeWith, Assigned, Keyed):
     """An immutable collection of node/edge networks, addressed by store.
 
     The graph sibling of :class:`MeshCollection`: traced neurons, vessel trees, skeletons,
@@ -919,7 +919,7 @@ class NetworkCollection(Described, MadeWith, Assigned):
 
     comments = Comments()
 
-    class Meta(Described.Meta, MadeWith.Meta, Assigned.Meta):
+    class Meta(Described.Meta, MadeWith.Meta, Assigned.Meta, Keyed.Meta):
         """Meta options for the network collection."""
 
         ordering = ["-created_at"]
@@ -953,7 +953,7 @@ class NetworkCollection(Described, MadeWith, Assigned):
         return f"NetworkCollection {self.label}"
 
 
-class Fixture(Described, MadeWith, Assigned):
+class Fixture(Described, MadeWith, Assigned, Keyed):
     """A fixture -- a glTF scene of hardware around the sample -- addressed by its file.
 
     A coverslip, a dish, a holder, an objective housing: geometry somebody drew rather than
@@ -1033,7 +1033,7 @@ class Fixture(Described, MadeWith, Assigned):
 
     provenance = ProvenanceField()
 
-    class Meta(Described.Meta, MadeWith.Meta, Assigned.Meta):
+    class Meta(Described.Meta, MadeWith.Meta, Assigned.Meta, Keyed.Meta):
         """Meta options for the fixture."""
 
         ordering = ["-created_at"]

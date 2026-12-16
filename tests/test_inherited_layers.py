@@ -44,7 +44,7 @@ async def test_a_stitch_of_photographs_is_staged_as_one_rgb_layer_with_the_prima
     tile_b = await _photograph(ctx, "Tile B", (10.0, 255.0))
     stitched = await _derive(
         ctx,
-        "Stitched",
+        "stitched",
         axes=seed.SIMPLE_AXES,
         shape=[3, 64, 64],
         entries=[

@@ -39,6 +39,11 @@ mutation Create($input: CreateTableDatasetInput!) {
 }
 """
 
+CREATE_DERIVED = CREATE.replace(
+    "Create($input: CreateTableDatasetInput!)",
+    "CreateDerived($input: CreateDerivedTableDatasetInput!)",
+).replace("createTableDataset(input", "createDerivedTableDataset(input")
+
 PLACEMENT = """
 query Placement($id: ID!) {
   scene(id: $id) {
@@ -71,8 +76,8 @@ async def _parquet(ctx: HttpContext, key: str) -> models.ParquetStore:
     )
 
 
-async def _create(ctx: HttpContext, key: str, **input_fields: object) -> dict:
-    store = await _parquet(ctx, key)
+async def _create(ctx: HttpContext, store_key: str, /, **input_fields: object) -> dict:
+    store = await _parquet(ctx, store_key)
     columns = input_fields.pop("columns", [])
     store_columns, declared = seed.split_declaration(columns)
     store.columns = [
@@ -80,8 +85,10 @@ async def _create(ctx: HttpContext, key: str, **input_fields: object) -> dict:
     ]
     await sync_to_async(store.save)(update_fields=["columns"])
     payload = {"data": str(store.pk), "columns": declared, **input_fields}
+    # A source makes it derived: the caller then states a `key`, not a `name`.
+    document = CREATE_DERIVED if payload.get("derivedFrom") else CREATE
     return await schema.execute(
-        CREATE, context_value=ctx, variable_values={"input": payload}
+        document, context_value=ctx, variable_values={"input": payload}
     )
 
 
@@ -146,7 +153,7 @@ async def test_a_measurement_table_is_the_feature_collection_case(
     result = await _create(
         authenticated_context,
         "morphology",
-        name="nuclei morphology",
+        key="morphology",
         columns=[
             {"name": "area", "dtype": "DOUBLE", "role": "ATTRIBUTE"},
             {"name": "mean_intensity", "dtype": "DOUBLE", "role": "ATTRIBUTE"},
@@ -154,7 +161,7 @@ async def test_a_measurement_table_is_the_feature_collection_case(
         derivedFrom=[{"kind": "COORDINATE_SYSTEM", "coordinateSystem": str(system.pk)}],
     )
     assert not result.errors, result.errors
-    table = result.data["createTableDataset"]
+    table = result.data["createDerivedTableDataset"]
 
     axes = table["coordinateSystem"]["axes"]
     assert [a["name"] for a in axes] == ["object"]
@@ -178,7 +185,7 @@ async def test_the_default_derivation_is_unmappable_even_with_coordinates(
     result = await _create(
         authenticated_context,
         "loc-default",
-        name="molecules",
+        key="localizations",
         columns=[
             {"name": "y", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
             {"name": "x", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
@@ -186,7 +193,10 @@ async def test_the_default_derivation_is_unmappable_even_with_coordinates(
         derivedFrom=[{"kind": "COORDINATE_SYSTEM", "coordinateSystem": str(system.pk)}],
     )
     assert not result.errors, result.errors
-    assert result.data["createTableDataset"]["derivedFrom"][0]["kind"] == "UNMAPPABLE"
+    assert (
+        result.data["createDerivedTableDataset"]["derivedFrom"][0]["kind"]
+        == "UNMAPPABLE"
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -203,7 +213,7 @@ async def test_an_identity_across_mismatched_rank_is_rejected(
     bad = await _create(
         authenticated_context,
         "loc-identity",
-        name="molecules",
+        key="localizations",
         columns=[
             {"name": "y", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
             {"name": "x", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
@@ -223,7 +233,7 @@ async def test_an_identity_across_mismatched_rank_is_rejected(
     good = await _create(
         authenticated_context,
         "loc-bydim",
-        name="molecules",
+        key="localizations",
         columns=[
             {"name": "y", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
             {"name": "x", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
@@ -246,7 +256,10 @@ async def test_an_identity_across_mismatched_rank_is_rejected(
         ],
     )
     assert not good.errors, good.errors
-    assert good.data["createTableDataset"]["derivedFrom"][0]["kind"] == "BY_DIMENSION"
+    assert (
+        good.data["createDerivedTableDataset"]["derivedFrom"][0]["kind"]
+        == "BY_DIMENSION"
+    )
 
 
 @pytest.mark.django_db(transaction=True)
@@ -523,7 +536,7 @@ async def test_a_point_layer_over_a_table_dataset_reaches_world(
     created = await _create(
         authenticated_context,
         "loc-placed",
-        name="molecules",
+        key="localizations",
         columns=[
             {"name": "y", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
             {"name": "x", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
@@ -546,7 +559,7 @@ async def test_a_point_layer_over_a_table_dataset_reaches_world(
         ],
     )
     assert not created.errors, created.errors
-    table_id = created.data["createTableDataset"]["id"]
+    table_id = created.data["createDerivedTableDataset"]["id"]
 
     scene = await seed.create_scene(authenticated_context, "Composition")
 
@@ -663,7 +676,7 @@ async def test_an_unregistered_derived_table_layer_is_rejected(
     created = await _create(
         authenticated_context,
         "loc-unreg",
-        name="molecules",
+        key="localizations",
         columns=[
             {"name": "y", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
             {"name": "x", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
@@ -699,7 +712,7 @@ async def test_an_unregistered_derived_table_layer_is_rejected(
         "input": {
             "scene": str(scene.pk),
             "lens": await seed.whole_lens_id(
-                models.TableDataset, created.data["createTableDataset"]["id"]
+                models.TableDataset, created.data["createDerivedTableDataset"]["id"]
             ),
         }
     }
@@ -850,7 +863,7 @@ async def test_a_point_layer_colours_by_its_own_table_without_an_edge(
     created = await _create(
         authenticated_context,
         "loc-own-table",
-        name="molecules",
+        key="localizations",
         columns=[
             {"name": "y", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
             {"name": "x", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
@@ -874,7 +887,7 @@ async def test_a_point_layer_colours_by_its_own_table_without_an_edge(
         ],
     )
     assert not created.errors, created.errors
-    table_id = created.data["createTableDataset"]["id"]
+    table_id = created.data["createDerivedTableDataset"]["id"]
     scene = await seed.create_scene(authenticated_context, "Composition")
 
     def register() -> None:
@@ -950,7 +963,7 @@ async def test_a_point_layer_refuses_a_table_it_cannot_reach(
     created = await _create(
         authenticated_context,
         "loc-unreachable",
-        name="molecules",
+        key="localizations",
         columns=[
             {"name": "y", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
             {"name": "x", "dtype": "DOUBLE", "role": "COORDINATE", "axisType": "SPACE"},
@@ -972,7 +985,7 @@ async def test_a_point_layer_refuses_a_table_it_cannot_reach(
             }
         ],
     )
-    table_id = created.data["createTableDataset"]["id"]
+    table_id = created.data["createDerivedTableDataset"]["id"]
     scene = await seed.create_scene(authenticated_context, "Composition")
 
     def register() -> None:

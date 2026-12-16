@@ -223,6 +223,10 @@ def _scene_snapshot(info: Info, scene_id: "int | None") -> "SceneSnapshot | None
 class ArrayDataset(OrgScoped):
     """A multi-dimensional array dataset with named dimensions, described by its intrinsic pixel-grid coordinate system."""
 
+    key: scalars.DerivationKey | None = kante.django_field(
+        description="What the app that made it calls this output (`mask`); null on a root. See `DerivationKey`"
+    )
+
     creator_client: Client | None = kante.django_field(
         description="The client (one login of an app) it was made through: its app, release and device"
     )
@@ -3015,6 +3019,10 @@ class BoundingBox:
 )
 class AnnotationCollection:
     """A named set of human-drawn annotations, owning the space they are drawn in."""
+
+    key: scalars.DerivationKey | None = kante.django_field(
+        description="What the app that made it calls this output (`mask`); null on a root. See `DerivationKey`"
+    )
 
     creator_client: Client | None = kante.django_field(
         description="The client (one login of an app) it was made through: its app, release and device"

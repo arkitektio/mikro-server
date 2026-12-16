@@ -36,6 +36,7 @@ from core.inputs.file_link import SourceFileInput, SourceFileInputModel
 from core.inputs.sparse import SparseAxisInput, SparseAxisInputModel
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import deletion as deletion_logic
+from core.logic import derivation_key
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
@@ -77,6 +78,15 @@ class CreateSparseDatasetInputModel(BaseModel):
     anchors: list[CoordinateAnchorInputModel] | None = None
 
 
+class CreateDerivedSparseDatasetInputModel(BaseModel):
+    key: str
+    derived_from: list[DerivedFromSpec]
+    store: str
+    axes: list[SparseAxisInputModel] = Field(default_factory=list)
+    description: str | None = None
+    anchors: list[CoordinateAnchorInputModel] | None = None
+
+
 @kante.pydantic_input(
     CreateSparseDatasetInputModel,
     description=(
@@ -110,11 +120,48 @@ class CreateSparseDatasetInput:
     folder: strawberry.ID | None = strawberry.field(
         default=None, description="The folder to file it in"
     )
-    derived_from: list[DerivedFromInput] | None = strawberry.field(
-        default=None, description="The data this matrix was computed from"
-    )
     source_files: list[SourceFileInput] | None = strawberry.field(
         default=None, description="The files it was converted from"
+    )
+    anchors: list[CoordinateAnchorInput] | None = strawberry.field(
+        default=None,
+        description=(
+            "Optional coordinate anchors pinning metadata spokes to positions along the matrix's enumerated axes: each `axisAnchors` entry names one of its axes and a position "
+            "along it, and an empty `axisAnchors` list is an anchor global over the whole matrix. The same hub an array dataset uses, so a per-object matrix carries the "
+            "acquisition facts of the recording it was computed from. Array-only spokes are refused"
+        ),
+    )
+
+
+@kante.pydantic_input(
+    CreateDerivedSparseDatasetInputModel,
+    description="Input for creating a sparse dataset computed from other data: named `<primary source> › <key>` and filed with its primary source. Otherwise as `CreateSparseDatasetInput`",
+)
+class CreateDerivedSparseDatasetInput:
+    """Input for creating a derived sparse dataset."""
+
+    key: scalars.DerivationKey = strawberry.field(
+        description="What your app calls this output: a literal, never built from data"
+    )
+    derived_from: list[DerivedFromInput] = strawberry.field(
+        description="The data this matrix was computed from"
+    )
+    store: scalars.SporadikLike = strawberry.field(
+        description=(
+            "The uploaded sparse store holding this matrix. **One matrix is one upload**: the store's prefix holds one or both layouts under `layouts/<encoding>`, and which axis a "
+            "layout's `indptr` indexes decides which question it answers in one contiguous read -- asking the other is a scan of everything rather than a slower read. A store "
+            "holding both layouts gives the dataset both capabilities"
+        )
+    )
+    axes: list[SparseAxisInput] = strawberry.field(
+        description=(
+            "The matrix's axes, **in the order its store's `shape` is written** -- checked against it, so a declaration that disagrees with the bytes is refused rather than "
+            "placing every lookup one position out. Each carries its own `identifiedBy`, which is the whole of what a sparse dataset needs beyond its bytes: a grid of numbers "
+            "with no row labels and no column labels, plus one statement per axis of what its positions are"
+        )
+    )
+    description: str | None = strawberry.field(
+        default=None, description="A description of the sparse dataset"
     )
     anchors: list[CoordinateAnchorInput] | None = strawberry.field(
         default=None,
@@ -238,8 +285,31 @@ def _resolve_identifications(
 def create_sparse_dataset(
     info: Info, input: CreateSparseDatasetInput
 ) -> types.SparseDataset:
+    """Create a root sparse dataset: one no other data was computed into."""
+    return _create_sparse_dataset(info, input.to_pydantic())
+
+
+def create_derived_sparse_dataset(
+    info: Info, input: CreateDerivedSparseDatasetInput
+) -> types.SparseDataset:
+    """Create a sparse dataset computed from other data, named by its source and key."""
+    derived = input.to_pydantic()
+    derivation_key.assert_derived(derived.key, derived.derived_from)
+    model = CreateSparseDatasetInputModel(
+        name=derivation_key.derived_name(info, derived.key, derived.derived_from),
+        **{
+            field: getattr(derived, field)
+            for field in type(derived).model_fields
+            if field != "key"
+        },
+    )
+    return _create_sparse_dataset(info, model, key=derived.key)
+
+
+def _create_sparse_dataset(
+    info: Info, model: CreateSparseDatasetInputModel, key: str | None = None
+) -> types.SparseDataset:
     """Create a sparse dataset, its owned coordinate system, and the edges identifying its axes."""
-    model = input.to_pydantic()
     ctx = CreationContext.from_info(info)
 
     if len(model.axes) < _MIN_RANK:
@@ -279,6 +349,7 @@ def create_sparse_dataset(
             name=f"{model.name}/sparse", creator=ctx.user, organization=ctx.organization
         )
         dataset = models.SparseDataset.objects.create(
+            key=key,
             name=model.name,
             description=model.description,
             coordinate_system=system,

@@ -24,11 +24,11 @@ from core.inputs.identification import IdentificationInput, IdentificationSpec
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import deletion as deletion_logic
+from core.logic import derivation_key, table_stats
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
 from core.logic import identification as identification_logic
-from core.logic import table_stats
 from core.logic import tables as tables_logic
 from core.mutations._generic import make_delete, self_owner
 from core.mutations.array_dataset import (
@@ -205,6 +205,15 @@ class CreateTableDatasetInputModel(BaseModel):
     anchors: list[CoordinateAnchorInputModel] | None = None
 
 
+class CreateDerivedTableDatasetInputModel(BaseModel):
+    key: str
+    derived_from: list[DerivedFromSpec]
+    data: str
+    columns: list[ColumnInputModel] = Field(default_factory=list)
+    description: str | None = None
+    anchors: list[CoordinateAnchorInputModel] | None = None
+
+
 @kante.pydantic_input(
     CreateTableDatasetInputModel,
     description=(
@@ -236,13 +245,46 @@ class CreateTableDatasetInput:
         default=None,
         description="The folder to file this table dataset in. Organisational only -- it says nothing about where the rows sit in space. Defaults to the user's default folder",
     )
-    derived_from: list[DerivedFromInput] | None = strawberry.field(
-        default=None,
-        description="What this table was computed from -- the instance mask its rows were segmented out of, say. One entry per source; the first is the primary parent. Each names its source and how the table's own space relates to that source's: **omit the transform and the edge is UNMAPPABLE**, which records the lineage and claims no geometry, the truth for a measurement table whose rows are not anywhere. To place a localization table, state a mappable kind. Registering the table's space into a scene is a separate step: createTransformation, then the layer",
-    )
     source_files: list[SourceFileInput] | None = strawberry.field(
         default=None,
         description="Optional statement of which files this table was loaded from -- the CSV or parquet a converter read. **Not a `derivedFrom` entry, deliberately**: a derivation is an edge of the coordinate graph and relates two spaces, while a file has no space. This records lineage between bytes and data and leaves the graph untouched",
+    )
+    anchors: list[CoordinateAnchorInput] | None = strawberry.field(
+        default=None,
+        description=(
+            "Optional coordinate anchors pinning metadata spokes -- a microscope state, OME metadata, a value histogram, a channel label, a light path -- to values of the table's "
+            "coordinate columns: each `axisAnchors` entry names an axis-typed column and the (integer) value along it, and an empty `axisAnchors` list is an anchor global over the "
+            "whole table. The same hub an array dataset uses, so a measurement table carries the acquisition facts of the image it was segmented out of. Phasor spokes are array-only"
+        ),
+    )
+
+
+@kante.pydantic_input(
+    CreateDerivedTableDatasetInputModel,
+    description="Input for creating a table dataset computed from other data: named `<primary source> › <key>` and filed with its primary source. Otherwise as `CreateTableDatasetInput`",
+)
+class CreateDerivedTableDatasetInput:
+    """Input for creating a derived table dataset."""
+
+    key: scalars.DerivationKey = strawberry.field(
+        description="What your app calls this output: a literal, never built from data"
+    )
+    derived_from: list[DerivedFromInput] = strawberry.field(
+        description="What this table was computed from -- the instance mask its rows were segmented out of, say. One entry per source; the first is the primary parent. Each names its source and how the table's own space relates to that source's: **omit the transform and the edge is UNMAPPABLE**, which records the lineage and claims no geometry, the truth for a measurement table whose rows are not anywhere. To place a localization table, state a mappable kind. Registering the table's space into a scene is a separate step: createTransformation, then the layer"
+    )
+    data: scalars.ParquetLike = strawberry.field(
+        description="The uploaded Parquet store holding the rows. Upload it through the normal parquet path (requestParquetUpload) and pass the store id here"
+    )
+    columns: list[ColumnInput] = strawberry.field(
+        default_factory=list,
+        description=(
+            "What is true of a column beyond what the Parquet already says -- axis-ness (`axisType`), identification (`identifiedBy`), role, unit, prose. Every column of the "
+            "file becomes a column of the table whether or not it is named here; name one only where the default is wrong. The axis-typed entries, in this order, are the table's "
+            "space"
+        ),
+    )
+    description: str | None = strawberry.field(
+        default=None, description="An optional description"
     )
     anchors: list[CoordinateAnchorInput] | None = strawberry.field(
         default=None,
@@ -619,8 +661,31 @@ def _assert_node_axes_are_scoped(
 def create_table_dataset(
     info: Info, input: CreateTableDatasetInput
 ) -> types.TableDataset:
+    """Create a root table dataset: one no other data was computed into."""
+    return _create_table_dataset(info, input.to_pydantic())
+
+
+def create_derived_table_dataset(
+    info: Info, input: CreateDerivedTableDatasetInput
+) -> types.TableDataset:
+    """Create a table dataset computed from other data, named by its source and key."""
+    derived = input.to_pydantic()
+    derivation_key.assert_derived(derived.key, derived.derived_from)
+    model = CreateTableDatasetInputModel(
+        name=derivation_key.derived_name(info, derived.key, derived.derived_from),
+        **{
+            field: getattr(derived, field)
+            for field in type(derived).model_fields
+            if field != "key"
+        },
+    )
+    return _create_table_dataset(info, model, key=derived.key)
+
+
+def _create_table_dataset(
+    info: Info, model: CreateTableDatasetInputModel, key: str | None = None
+) -> types.TableDataset:
     """Create a table dataset, its owned coordinate system, and (optionally) its lineage edge."""
-    model = input.to_pydantic()
     ctx = CreationContext.from_info(info)
 
     # The file's own account, first: the declaration below is checked against it, column for
@@ -701,6 +766,7 @@ def create_table_dataset(
     # The same guarantee `create_coordinate_system` keeps for a space and its registrations.
     with transaction.atomic():
         dataset = models.TableDataset.objects.create(
+            key=key,
             name=model.name,
             description=model.description,
             store=store,

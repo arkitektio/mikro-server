@@ -608,6 +608,10 @@ class Query:
         description="What was made from one container or file along a path: the graph `lineage` draws (`up: 0`), of only the nodes on a way down from it that meets `steps` in order -- each step's matches (`LineageNode.steps`) and every node between them -- with every edge among them. A step matches a node any number of hops below the previous step's (unless `direct`), so a file's conversion or a pyramid level in between needs no step of its own. No steps: everything made from it. `depth` bounds the whole way, `limit` the nodes drawn (nearest first; `truncated` says so)",
     )
 
+    derivation_keys = field(
+        resolver=queries.derivation_keys,
+        description="The keys apps created derived data with, per app release, with the kinds and actions behind each: the vocabulary a filter's or a lineage step's `key` names. Computed from the data on every read",
+    )
     derived_pairs = field(
         resolver=queries.derived_pairs,
         description="Pairs of a source dataset and a dataset made from it -- an image and its segmentation, for training. From every dataset `sources` admits, one direct derivation hop per step, each into a dataset that step's filter admits (its app, its task, its segmentation...): the last step's datasets are the pairs. `pick` says what one source with several matches keeps. Refuses rather than cuts a pair short: too many sources or ways is an error",
@@ -1222,7 +1226,11 @@ class Mutation:
     # Create A Dataset
     create_array_dataset = mutation(
         resolver=mutations.create_array_dataset,
-        description="Create a new dataset from array-like data with optional coordinate anchors and OME metadata",
+        description="Create a root dataset -- an acquisition or an import -- from array-like data with optional coordinate anchors and OME metadata. Data computed from other data goes through `createDerivedArrayDataset`",
+    )
+    create_derived_array_dataset = mutation(
+        resolver=mutations.create_derived_array_dataset,
+        description="Create a dataset computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived array dataset",
     )
     update_array_dataset = mutation(
         resolver=mutations.update_array_dataset,
@@ -1322,6 +1330,10 @@ class Mutation:
     create_annotation_collection = mutation(
         resolver=mutations.create_annotation_collection,
         description="Create an annotation collection explicitly, in a coordinate system of its own, optionally derived from the system the shapes are drawn over. The common path -- drawing on a scene -- goes through createAnnotation instead, which mints the scene's collection on first use",
+    )
+    create_derived_annotation_collection = mutation(
+        resolver=mutations.create_derived_annotation_collection,
+        description="Create an annotation collection computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived annotation collection; `createAnnotationCollection` makes roots",
     )
     delete_annotation_collection = mutation(
         scope=DELETE_OWN,
@@ -1936,6 +1948,10 @@ class Mutation:
         resolver=mutations.create_mesh_collection,
         description="Register an immutable mesh collection against a coordinate system",
     )
+    create_derived_mesh_collection = mutation(
+        resolver=mutations.create_derived_mesh_collection,
+        description="Create a mesh collection computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived mesh collection; `createMeshCollection` makes roots",
+    )
     delete_mesh_collection = mutation(
         scope=DELETE_OWN,
         resolver=mutations.delete_mesh_collection,
@@ -1944,6 +1960,10 @@ class Mutation:
     create_network_collection = mutation(
         resolver=mutations.create_network_collection,
         description="Register an immutable network collection from an uploaded konnektion store, in a coordinate system of its own",
+    )
+    create_derived_network_collection = mutation(
+        resolver=mutations.create_derived_network_collection,
+        description="Create a network collection computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived network collection; `createNetworkCollection` makes roots",
     )
     delete_network_collection = mutation(
         scope=DELETE_OWN,
@@ -2020,6 +2040,10 @@ class Mutation:
         resolver=mutations.create_fixture,
         description="Register a fixture -- a coverslip, a dish, a holder -- from an uploaded binary glTF, in a unit-carrying coordinate system of its own",
     )
+    create_derived_fixture = mutation(
+        resolver=mutations.create_derived_fixture,
+        description="Create a fixture computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived fixture; `createFixture` makes roots",
+    )
     delete_fixture = mutation(
         scope=DELETE_OWN,
         resolver=mutations.delete_fixture,
@@ -2035,6 +2059,10 @@ class Mutation:
             "encoding and its chunking were read from the store when its upload was finished, and are checked against these axes rather than taken from them"
         ),
     )
+    create_derived_sparse_dataset = mutation(
+        resolver=mutations.create_derived_sparse_dataset,
+        description="Create a sparse dataset computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived sparse dataset; `createSparseDataset` makes roots",
+    )
     update_sparse_dataset = mutation(
         resolver=mutations.update_sparse_dataset,
         description="Rename a sparse dataset or redescribe it -- the whole of what is editable. Its stores, axes and coordinate system are fixed at creation; a recomputation is a new dataset",
@@ -2048,6 +2076,10 @@ class Mutation:
     create_table_dataset = mutation(
         resolver=mutations.create_table_dataset,
         description="Create a table dataset from a Parquet store. Its declared coordinate columns become the axes of a coordinate system it owns, which lets a localization table be placed in a scene; a table with no coordinate columns is a measurement table whose rows enumerate objects and whose lineage edge is UNMAPPABLE",
+    )
+    create_derived_table_dataset = mutation(
+        resolver=mutations.create_derived_table_dataset,
+        description="Create a table dataset computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived table dataset; `createTableDataset` makes roots",
     )
     update_table_dataset = mutation(
         resolver=mutations.update_table_dataset,

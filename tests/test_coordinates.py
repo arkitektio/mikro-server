@@ -1130,8 +1130,8 @@ async def test_mesh_collection_round_trip(authenticated_context: HttpContext) ->
     store = await seed.create_fabriks_store(authenticated_context, axes=["c", "y", "x"])
 
     create = """
-    mutation Create($input: CreateMeshCollectionInput!) {
-      createMeshCollection(input: $input) {
+    mutation Create($input: CreateDerivedMeshCollectionInput!) {
+      createDerivedMeshCollection(input: $input) {
         id
         name
         label
@@ -1164,7 +1164,7 @@ async def test_mesh_collection_round_trip(authenticated_context: HttpContext) ->
                         "transform": {"kind": "IDENTITY"},
                     }
                 ],
-                "name": "v20260713-a3f9",
+                "key": "surface",
                 # The store, and nothing about the geometry: its manifest already stated the
                 # grid, the encoding and the format version, and the server read them.
                 "store": str(store.pk),
@@ -1173,8 +1173,8 @@ async def test_mesh_collection_round_trip(authenticated_context: HttpContext) ->
     )
     assert not result.errors, result.errors
 
-    collection = result.data["createMeshCollection"]
-    assert collection["name"] == "v20260713-a3f9"
+    collection = result.data["createDerivedMeshCollection"]
+    assert collection["name"] == "Labels › surface"
     # Read off the store's manifest, never declared through this API -- and anisotropic, which
     # is what distinguishes a correct component order from a reversed one.
     assert collection["specVersion"] == "fabriks/1"

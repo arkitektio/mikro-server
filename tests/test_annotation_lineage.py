@@ -270,7 +270,7 @@ async def test_a_dataset_names_the_shape_it_was_computed_from(
 
     made = await _derive(
         ctx,
-        "Cropped",
+        "cropped",
         axes=seed.YX_AXES,
         shape=[4, 5],
         entries=[
@@ -305,7 +305,7 @@ async def test_a_dataset_names_the_shape_it_was_computed_from(
     )
 
     assert (await _lineage(ctx, rectangle["id"]))["derivedResidents"] == [
-        {"__typename": "ArrayDataset", "id": cropped_id, "name": "Cropped"}
+        {"__typename": "ArrayDataset", "id": cropped_id, "name": "Flat › cropped"}
     ]
     assert (await _lineage(ctx, sibling["id"]))["derivedResidents"] == [], (
         "the collection is shared, the lineage is the shape's"
@@ -350,7 +350,7 @@ async def test_a_label_map_of_shapes_is_one_edge_found_by_their_kind(
 
     made = await _derive(
         ctx,
-        "Paths",
+        "paths",
         axes=seed.YX_AXES,
         shape=[6, 8],
         entries=[
@@ -384,7 +384,7 @@ async def test_a_label_map_of_shapes_is_one_edge_found_by_their_kind(
     ]
     for shape in (first, second):
         assert (await _lineage(ctx, shape["id"]))["derivedResidents"] == [
-            {"__typename": "ArrayDataset", "id": paths_id, "name": "Paths"}
+            {"__typename": "ArrayDataset", "id": paths_id, "name": "Flat › paths"}
         ]
 
     for kind, expected in (("PATH", [{"id": paths_id}]), ("RECTANGLE", [])):
@@ -412,7 +412,7 @@ async def test_two_shapes_of_one_collection_are_two_sources(
 
     made = await _derive(
         ctx,
-        "Between",
+        "between",
         axes=seed.YX_AXES,
         shape=[6, 8],
         entries=[
@@ -434,7 +434,7 @@ async def test_two_shapes_of_one_collection_are_two_sources(
 
     twice = await _derive(
         ctx,
-        "Twice",
+        "twice",
         axes=seed.YX_AXES,
         shape=[6, 8],
         entries=[
@@ -449,7 +449,7 @@ async def test_two_shapes_of_one_collection_are_two_sources(
 
     beside_its_collection = await _derive(
         ctx,
-        "Both",
+        "both",
         axes=seed.YX_AXES,
         shape=[6, 8],
         entries=[
@@ -477,7 +477,7 @@ async def test_a_shape_named_first_cannot_hide_the_lens_that_places_the_data(
 
     refused = await _derive(
         ctx,
-        "Backwards",
+        "backwards",
         axes=seed.YX_AXES,
         shape=[6, 8],
         entries=[
@@ -489,7 +489,7 @@ async def test_a_shape_named_first_cannot_hide_the_lens_that_places_the_data(
 
     stray_field = await _derive(
         ctx,
-        "Stray",
+        "stray",
         axes=seed.YX_AXES,
         shape=[6, 8],
         entries=[
@@ -514,7 +514,7 @@ async def test_a_shape_goes_once_what_was_computed_within_it_has(
     assert isinstance(cut, dict), cut
     made = await _derive(
         ctx,
-        "Cropped",
+        "cropped",
         axes=seed.YX_AXES,
         shape=[4, 5],
         entries=[
@@ -530,7 +530,7 @@ async def test_a_shape_goes_once_what_was_computed_within_it_has(
         context_value=_fresh_request(ctx),
         variable_values={"input": {"id": rectangle["id"]}},
     )
-    assert refused.errors and "dataset 'Cropped'" in refused.errors[0].message, (
+    assert refused.errors and "dataset 'Flat › cropped'" in refused.errors[0].message, (
         "the crop would lose the shape it was cut along"
     )
 
@@ -671,7 +671,7 @@ async def test_converted_changes_the_kind_and_refined_keeps_it(
             "dataset": str(dataset.pk),
             "transform": {"kind": "IDENTITY"},
         },
-        name="Converted",
+        key="converted",
     )
     rectangle = await _draw(ctx, collection["id"], "RECTANGLE", CORNERS)
 
@@ -934,7 +934,7 @@ async def test_the_lineage_walk_starts_at_a_shape(
     assert isinstance(cut, dict), cut
     cropped = await _derive(
         ctx,
-        "Cropped",
+        "cropped",
         axes=seed.YX_AXES,
         shape=[4, 5],
         entries=[

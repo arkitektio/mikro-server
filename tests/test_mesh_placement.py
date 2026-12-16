@@ -55,8 +55,8 @@ async def _mesh_collection(
 
     result = await schema.execute(
         """
-        mutation Create($input: CreateMeshCollectionInput!) {
-          createMeshCollection(input: $input) { id coordinateSystem { id  } }
+        mutation Create($input: CreateDerivedMeshCollectionInput!) {
+          createDerivedMeshCollection(input: $input) { id coordinateSystem { id  } }
         }
         """,
         context_value=ctx,
@@ -73,14 +73,14 @@ async def _mesh_collection(
                         "transform": {"kind": "IDENTITY"},
                     }
                 ],
-                "name": "v1",
+                "key": "surface",
                 "store": str(store.pk),
             }
         },
     )
     assert not result.errors, result.errors
     return await sync_to_async(models.MeshCollection.objects.get)(
-        pk=result.data["createMeshCollection"]["id"]
+        pk=result.data["createDerivedMeshCollection"]["id"]
     )
 
 

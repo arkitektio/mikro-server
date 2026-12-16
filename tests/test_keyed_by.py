@@ -29,16 +29,25 @@ from core.logic import graph as graph_logic
 from mikro_server.schema import schema
 from tests import seed
 
-CREATE_TABLE = """
-mutation Create($input: CreateTableDatasetInput!) {
-  createTableDataset(input: $input) {
+_TABLE_FIELDS = """
     id
     name
     columns { name role references { id name } }
     coordinateSystem { id axes { name type } }
     derivedFrom { id kind input { id } output { id } }
-  }
-}
+"""
+
+CREATE_TABLE = f"""
+mutation Create($input: CreateTableDatasetInput!) {{
+  createTableDataset(input: $input) {{ {_TABLE_FIELDS} }}
+}}
+"""
+
+#: Aliased to `createTableDataset`, so a derived table reads like a root one.
+CREATE_DERIVED_TABLE = f"""
+mutation Create($input: CreateDerivedTableDatasetInput!) {{
+  createTableDataset: createDerivedTableDataset(input: $input) {{ {_TABLE_FIELDS} }}
+}}
 """
 
 PLANS = """
@@ -115,10 +124,14 @@ async def _mask(
 async def _create(
     ctx: HttpContext, name: str, columns: list[dict], **extra: object
 ) -> object:
+    """`createTableDataset`; given a `derivedFrom`, `createDerivedTableDataset` with `name` as its key."""
+    payload = await seed.table_input(ctx, name, columns, **extra)
+    document = CREATE_TABLE
+    if payload.get("derivedFrom"):
+        payload["key"] = payload.pop("name")
+        document = CREATE_DERIVED_TABLE
     return await schema.execute(
-        CREATE_TABLE,
-        context_value=ctx,
-        variable_values={"input": await seed.table_input(ctx, name, columns, **extra)},
+        document, context_value=ctx, variable_values={"input": payload}
     )
 
 
@@ -205,7 +218,7 @@ async def test_keyed_by_and_derived_from_are_two_edges_in_opposite_directions(
 
     result = await _create(
         authenticated_context,
-        "nuclei morphology",
+        "morphology",
         OBJECT_COLUMNS,
         derivedFrom=[
             {"kind": "DATASET", "dataset": str(mask.pk), "valueRelation": "TRANSFORMED"}
@@ -837,11 +850,11 @@ async def test_a_collection_keyed_to_its_own_table_still_reaches_its_masks(
         authenticated_context, axes=[axis["name"] for axis in TYX_MESH_AXES]
     )
     created = await schema.execute(
-        "mutation Create($input: CreateMeshCollectionInput!) { createMeshCollection(input: $input) { id coordinateSystem { id } } }",
+        "mutation Create($input: CreateDerivedMeshCollectionInput!) { createDerivedMeshCollection(input: $input) { id coordinateSystem { id } } }",
         context_value=authenticated_context,
         variable_values={
             "input": {
-                "name": "v3",
+                "key": "surfaces",
                 "store": str(store.pk),
                 "axes": TYX_MESH_AXES,
                 "derivedFrom": [
@@ -856,9 +869,9 @@ async def test_a_collection_keyed_to_its_own_table_still_reaches_its_masks(
     )
     assert not created.errors, created.errors
     collection = await sync_to_async(models.MeshCollection.objects.get)(
-        id=created.data["createMeshCollection"]["id"]
+        id=created.data["createDerivedMeshCollection"]["id"]
     )
-    mesh_system = created.data["createMeshCollection"]["coordinateSystem"]["id"]
+    mesh_system = created.data["createDerivedMeshCollection"]["coordinateSystem"]["id"]
 
     surfaces = [
         {"name": "t", "dtype": "BIGINT", "role": "COORDINATE", "axisType": "TIME"},

@@ -221,11 +221,11 @@ async def test_the_chain_version_is_readable_so_staleness_is_detectable(
     dataset = await seed.create_array_dataset(ctx, "Drift")
 
     collection = await schema.execute(
-        "mutation M($input: CreateAnnotationCollectionInput!) { createAnnotationCollection(input: $input) { id coordinateSystem { id } } }",
+        "mutation M($input: CreateDerivedAnnotationCollectionInput!) { createDerivedAnnotationCollection(input: $input) { id coordinateSystem { id } } }",
         context_value=ctx,
         variable_values={
             "input": {
-                "name": "Traced",
+                "key": "traced",
                 "axes": [
                     {"name": "c", "type": "CHANNEL"},
                     {"name": "y", "type": "SPACE"},
@@ -242,8 +242,10 @@ async def test_the_chain_version_is_readable_so_staleness_is_detectable(
         },
     )
     assert not collection.errors, collection.errors
-    collection_id = collection.data["createAnnotationCollection"]["id"]
-    system_id = collection.data["createAnnotationCollection"]["coordinateSystem"]["id"]
+    collection_id = collection.data["createDerivedAnnotationCollection"]["id"]
+    system_id = collection.data["createDerivedAnnotationCollection"][
+        "coordinateSystem"
+    ]["id"]
 
     result = await schema.execute(
         CREATE,

@@ -21,6 +21,12 @@ mutation M($input: CreateAnnotationCollectionInput!) {
 }
 """
 
+CREATE_DERIVED_COLLECTION = """
+mutation M($input: CreateDerivedAnnotationCollectionInput!) {
+  createDerivedAnnotationCollection(input: $input) { id }
+}
+"""
+
 CREATE = """
 mutation Create($input: CreateAnnotationInput!) {
   createAnnotation(input: $input) { id }
@@ -44,15 +50,15 @@ FAR = [{"axis": "y", "start": 40, "stop": 64}]
 
 
 async def _collection_over(
-    ctx: HttpContext, dataset: models.ArrayDataset, *, name: str = "Traced"
+    ctx: HttpContext, dataset: models.ArrayDataset, *, key: str = "traced"
 ) -> str:
     """A (y, x) drawing space over a dataset, joined by the edge that states the rank change."""
     result = await schema.execute(
-        CREATE_COLLECTION,
+        CREATE_DERIVED_COLLECTION,
         context_value=ctx,
         variable_values={
             "input": {
-                "name": name,
+                "key": key,
                 "axes": [
                     {"name": "y", "type": "SPACE"},
                     {"name": "x", "type": "SPACE"},
@@ -77,7 +83,7 @@ async def _collection_over(
         },
     )
     assert not result.errors, result.errors
-    return result.data["createAnnotationCollection"]["id"]
+    return result.data["createDerivedAnnotationCollection"]["id"]
 
 
 async def _draw(

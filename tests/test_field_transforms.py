@@ -671,6 +671,12 @@ mutation Create($input: CreateArrayDatasetInput!) {
 }
 """
 
+CREATE_DERIVED_ADATASET = """
+mutation Create($input: CreateDerivedArrayDatasetInput!) {
+  createDerivedArrayDataset(input: $input) { id intrinsicSystem { id } }
+}
+"""
+
 CREATE_LENS = """
 mutation Create($input: CreateLensInput!) {
   createLens(input: $input) { id }
@@ -740,11 +746,11 @@ async def test_the_documented_sequence_runs_end_to_end(
 
         # 2. The mask: BY_DIMENSION drops c, CATEGORIZED says the values became labels.
         mask = await schema.execute(
-            CREATE_ADATASET,
+            CREATE_DERIVED_ADATASET,
             context_value=authenticated_context,
             variable_values={
                 "input": {
-                    "name": "nuclei labels",
+                    "key": "labels",
                     "data": str(mask_store.id),
                     "scales": [],
                     "axes": [
@@ -773,7 +779,7 @@ async def test_the_documented_sequence_runs_end_to_end(
         )
         assert not mask.errors, mask.errors
 
-    mask_system = mask.data["createArrayDataset"]["intrinsicSystem"]["id"]
+    mask_system = mask.data["createDerivedArrayDataset"]["intrinsicSystem"]["id"]
 
     # 3. The table: its axis IS its id column.
     table = await _objects_table(authenticated_context)

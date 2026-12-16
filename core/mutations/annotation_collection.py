@@ -14,7 +14,7 @@ from django.db import transaction
 from kante.types import Info
 from pydantic import BaseModel, Field
 
-from core import models, types
+from core import models, scalars, types
 from core.creation import CreationContext
 from core.input_unions import prose_errors
 from core.inputs.coords import (
@@ -26,6 +26,7 @@ from core.inputs.coords import (
 from core.inputs.file_link import SourceFileInput, SourceFileInputModel
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import deletion as deletion_logic
+from core.logic import derivation_key
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
@@ -39,6 +40,13 @@ class CreateAnnotationCollectionInputModel(BaseModel):
     folder: str | None = None
     derived_from: list[DerivedFromSpec] | None = None
     source_files: list[SourceFileInputModel] | None = None
+
+
+class CreateDerivedAnnotationCollectionInputModel(BaseModel):
+    key: str
+    derived_from: list[DerivedFromSpec]
+    description: str | None = None
+    axes: list[AxisInputModel]
 
 
 @prose_errors
@@ -60,18 +68,60 @@ class CreateAnnotationCollectionInput:
         default=None,
         description="The folder to file this annotation collection in. Organisational only -- distinct from `scene`, and it says nothing about the space the shapes are drawn in. Defaults to the user's default folder",
     )
-    derived_from: list[DerivedFromInput] | None = strawberry.field(
-        default=None,
-        description="What this annotation collection was computed from. One entry per source; the first is the primary parent. Each names its source and how this collection's own space relates to that source's: **omit the transform and the edge is UNMAPPABLE**, recording the lineage and claiming no geometry. State IDENTITY when the geometry is expressed directly in the source's grid, SCALE when it was extracted from a downsampled one",
-    )
     source_files: list[SourceFileInput] | None = strawberry.field(
         default=None,
         description="Optional statement of which files these annotations were loaded from -- the GeoJSON or ROI set a converter read. **Not a `derivedFrom` entry, deliberately**: a derivation is an edge of the coordinate graph and relates two spaces, while a file has no space. This records lineage between bytes and data and leaves the graph untouched",
     )
 
 
+@prose_errors
+@kante.pydantic_input(
+    CreateDerivedAnnotationCollectionInputModel,
+    description="Input for creating an annotation collection computed from other data: named `<primary source> › <key>` and filed with its primary source. Otherwise as `CreateAnnotationCollectionInput`",
+)
+class CreateDerivedAnnotationCollectionInput:
+    """Input for creating a derived annotation collection."""
+
+    key: scalars.DerivationKey = strawberry.field(
+        description="What your app calls this output: a literal, never built from data"
+    )
+    derived_from: list[DerivedFromInput] = strawberry.field(
+        description="What this annotation collection was computed from. One entry per source; the first is the primary parent. Each names its source and how this collection's own space relates to that source's: **omit the transform and the edge is UNMAPPABLE**, recording the lineage and claiming no geometry. State IDENTITY when the geometry is expressed directly in the source's grid, SCALE when it was extracted from a downsampled one"
+    )
+    description: str | None = strawberry.field(
+        default=None, description="A free-form description of the collection"
+    )
+    axes: list[AxisInput] = strawberry.field(
+        description="The axes of the collection's own coordinate system, in order. Required: the collection owns its space, and a derivation no longer implies an identity to copy axes across"
+    )
+
+
 def create_annotation_collection(
     info: Info, input: CreateAnnotationCollectionInput
+) -> types.AnnotationCollection:
+    """Create a root annotation collection: one no other data was computed into."""
+    return _create_annotation_collection(info, input.to_pydantic())
+
+
+def create_derived_annotation_collection(
+    info: Info, input: CreateDerivedAnnotationCollectionInput
+) -> types.AnnotationCollection:
+    """Create an annotation collection computed from other data, named by its source and key."""
+    derived = input.to_pydantic()
+    derivation_key.assert_derived(derived.key, derived.derived_from)
+    model = CreateAnnotationCollectionInputModel(
+        name=derivation_key.derived_name(info, derived.key, derived.derived_from),
+        **{
+            field: getattr(derived, field)
+            for field in type(derived).model_fields
+            if field != "key"
+        },
+    )
+    return _create_annotation_collection(info, model, key=derived.key)
+
+
+def _create_annotation_collection(
+    info: Info, model: CreateAnnotationCollectionInputModel, key: str | None = None
 ) -> types.AnnotationCollection:
     """Create an annotation collection, in a coordinate system of its own.
 
@@ -81,7 +131,6 @@ def create_annotation_collection(
     business -- so placing it in a scene is an explicit registration plus an
     ``createAnnotationLayer``.
     """
-    model = input.to_pydantic()
 
     ctx = CreationContext.from_info(info)
 
@@ -91,6 +140,7 @@ def create_annotation_collection(
     # guarantee `create_coordinate_system` keeps for a space and its registrations.
     with transaction.atomic():
         collection = models.AnnotationCollection.objects.create(
+            key=key,
             name=model.name,
             description=model.description,
             folder=folder_logic.folder_for_new_container(

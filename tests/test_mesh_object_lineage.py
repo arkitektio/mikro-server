@@ -65,7 +65,7 @@ async def test_a_dataset_names_the_mesh_object_it_was_computed_from(
 
     made = await _derive(
         ctx,
-        "Cell 7",
+        "cell",
         axes=seed.YX_AXES,
         shape=[6, 8],
         entries=[
@@ -93,7 +93,7 @@ async def test_a_dataset_names_the_mesh_object_it_was_computed_from(
     seven = await _mesh_object(ctx, collection, 7)
     assert seven["id"] == f"{collection.pk}:7"
     assert seven["derivedResidents"] == [
-        {"__typename": "ArrayDataset", "id": cell, "name": "Cell 7"}
+        {"__typename": "ArrayDataset", "id": cell, "name": "Raw › cell"}
     ]
     assert (await _mesh_object(ctx, collection, 8))["derivedResidents"] == [], (
         "the collection is shared, the lineage is the object's"
@@ -114,7 +114,7 @@ async def test_two_objects_of_one_collection_are_two_sources(
 
     both = await _derive(
         ctx,
-        "Contact",
+        "contact",
         axes=seed.YX_AXES,
         shape=[6, 8],
         entries=[

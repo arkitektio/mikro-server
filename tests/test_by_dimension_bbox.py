@@ -27,8 +27,8 @@ from mikro_server.schema import schema
 from tests import seed
 
 CREATE_COLLECTION = """
-mutation M($input: CreateAnnotationCollectionInput!) {
-  createAnnotationCollection(input: $input) { id coordinateSystem { id } }
+mutation M($input: CreateDerivedAnnotationCollectionInput!) {
+  createDerivedAnnotationCollection(input: $input) { id coordinateSystem { id } }
 }
 """
 
@@ -46,7 +46,7 @@ mutation CreateMany($input: CreateAnnotationsInput!) {
 
 
 async def _collection_over(
-    ctx: HttpContext, dataset: models.ArrayDataset, *, name: str
+    ctx: HttpContext, dataset: models.ArrayDataset, *, key: str
 ) -> str:
     """A (y, x) drawing space over a (c, y, x) dataset, joined by the edge that states the rank change."""
     result = await schema.execute(
@@ -54,7 +54,7 @@ async def _collection_over(
         context_value=ctx,
         variable_values={
             "input": {
-                "name": name,
+                "key": key,
                 "axes": [
                     {"name": "y", "type": "SPACE"},
                     {"name": "x", "type": "SPACE"},
@@ -81,7 +81,7 @@ async def _collection_over(
         },
     )
     assert not result.errors, result.errors
-    return result.data["createAnnotationCollection"]["id"]
+    return result.data["createDerivedAnnotationCollection"]["id"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -92,7 +92,7 @@ async def test_drawing_behind_a_by_dimension_edge_succeeds(
     """The draw goes through, and the box comes back in the frame it was drawn in."""
     ctx = authenticated_context
     dataset = await seed.create_array_dataset(ctx, "Volume")
-    collection_id = await _collection_over(ctx, dataset, name="Traced")
+    collection_id = await _collection_over(ctx, dataset, key="traced")
 
     result = await schema.execute(
         CREATE,
@@ -126,7 +126,7 @@ async def test_the_frame_named_is_the_frame_the_box_is_in(
     """
     ctx = authenticated_context
     dataset = await seed.create_array_dataset(ctx, "Volume")
-    collection_id = await _collection_over(ctx, dataset, name="Traced")
+    collection_id = await _collection_over(ctx, dataset, key="traced")
 
     def frames() -> tuple[int, int, int]:
         collection = models.AnnotationCollection.objects.get(pk=collection_id)
@@ -166,7 +166,7 @@ async def test_a_composable_derivation_is_still_crossed_and_still_labelled(
         context_value=ctx,
         variable_values={
             "input": {
-                "name": "Halved",
+                "key": "halved",
                 "axes": [
                     {"name": "c", "type": "CHANNEL"},
                     {"name": "y", "type": "SPACE"},
@@ -183,7 +183,7 @@ async def test_a_composable_derivation_is_still_crossed_and_still_labelled(
         },
     )
     assert not created.errors, created.errors
-    collection_id = created.data["createAnnotationCollection"]["id"]
+    collection_id = created.data["createDerivedAnnotationCollection"]["id"]
 
     drawn = await schema.execute(
         CREATE,
@@ -222,7 +222,7 @@ async def test_the_bulk_draw_agrees_with_the_single_draw(
     """`createAnnotations` resolves the chain separately, so it can disagree separately."""
     ctx = authenticated_context
     dataset = await seed.create_array_dataset(ctx, "Volume")
-    collection_id = await _collection_over(ctx, dataset, name="Batched")
+    collection_id = await _collection_over(ctx, dataset, key="batched")
 
     one = await schema.execute(
         CREATE,
@@ -262,7 +262,7 @@ async def test_an_edit_agrees_with_the_draw(
     """`updateAnnotation` re-derives the box on new vectors, down the same walk."""
     ctx = authenticated_context
     dataset = await seed.create_array_dataset(ctx, "Volume")
-    collection_id = await _collection_over(ctx, dataset, name="Edited")
+    collection_id = await _collection_over(ctx, dataset, key="edited")
 
     drawn = await schema.execute(
         CREATE,
