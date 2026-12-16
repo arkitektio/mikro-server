@@ -161,7 +161,7 @@ def create_derived_fixture(
 
 
 def _create_fixture(
-    info: Info, model: CreateFixtureInputModel, key: str | None = None
+    info: Info, model: CreateFixtureInputModel, key: str = derivation_key.ROOT
 ) -> types.Fixture:
     """Register a fixture, in a unit-carrying coordinate system of its own.
 

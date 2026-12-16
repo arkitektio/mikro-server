@@ -789,7 +789,7 @@ def _create_array_dataset(
     name: str,
     folder: str | None = None,
     derived_from: list | None = None,
-    key: str | None = None,
+    key: str = derivation_key.ROOT,
     source_files: list | None = None,
 ) -> types.ArrayDataset:
     """Create an array dataset, its coordinate systems and the edges placing every level in its intrinsic space."""

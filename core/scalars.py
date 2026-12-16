@@ -100,7 +100,7 @@ SCALAR_MAP: dict[object, ScalarDefinition] = {
     Any: _definition("Any", "The `Any` scalar any type"),
     DerivationKey: _definition(
         "DerivationKey",
-        "What the app that made a derived container calls this output: `mask`, `stitched`, `tracks`. Required on every `createDerived*` mutation and only there -- a root has none. "
+        "What the app that made a derived container calls this output: `mask`, `stitched`, `tracks`. Required on every `createDerived*` mutation and only there -- a root carries `root`, which no app may choose. "
         '**A literal the app chooses once, never built from data**: not `f"mask_{filename}"`, not a channel name or a count. Together with the app, its release and the action (the made-by columns), '
         "the keys an app uses are its vocabulary, and a filter or a lineage step names an output by it. Two outputs of one action differ by key",
     ),

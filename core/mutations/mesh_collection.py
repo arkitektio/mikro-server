@@ -183,7 +183,7 @@ def _write_collection(
     grid: dict,
     encoding: dict,
     store: "models.FabriksStore",
-    key: str | None,
+    key: str,
 ) -> types.MeshCollection:
     """Write the row, its space and its edges.
 
@@ -256,7 +256,7 @@ def create_derived_mesh_collection(
 
 
 def _create_mesh_collection(
-    info: Info, model: CreateMeshCollectionInputModel, key: str | None = None
+    info: Info, model: CreateMeshCollectionInputModel, key: str = derivation_key.ROOT
 ) -> types.MeshCollection:
     """Register an immutable mesh collection, in a coordinate system of its own.
 

@@ -66,6 +66,18 @@ async def test_a_derived_dataset_is_named_and_found_by_its_key(
                 }
             },
         )
+        reserved = await schema.execute(
+            DERIVE,
+            context_value=ctx,
+            variable_values={
+                "input": {
+                    "key": "root",
+                    "data": str(store.id),
+                    "axes": axes,
+                    "derivedFrom": [source_entry],
+                }
+            },
+        )
         root = await schema.execute(
             ROOT_WITH_SOURCE,
             context_value=ctx,
@@ -82,6 +94,8 @@ async def test_a_derived_dataset_is_named_and_found_by_its_key(
     derived = made.data["createDerivedArrayDataset"]
     assert derived["name"] == "Source › mask"
     assert derived["key"] == "mask"
+    assert reserved.errors and "root" in reserved.errors[0].message
+    assert source.key == "root"
     # A root cannot state a source: derived data has one way in.
     assert root.errors and "derivedFrom" in root.errors[0].message
 
@@ -98,5 +112,6 @@ async def test_a_derived_dataset_is_named_and_found_by_its_key(
     assert {"key": "mask", "kinds": ["ArrayDataset"], "count": 1} in found.data[
         "derivationKeys"
     ]
+    assert all(use["key"] != "root" for use in found.data["derivationKeys"])
     steps = {n["key"]: n["steps"] for n in found.data["derivedLineage"]["nodes"]}
     assert steps[f"dataset:{derived['id']}"] == [1]

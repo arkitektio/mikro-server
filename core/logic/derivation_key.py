@@ -1,10 +1,12 @@
 """Derived containers: named by their primary source and their key, never by the caller."""
 
+import collections
 import dataclasses
+import re
 from collections.abc import Sequence
 from typing import Any
 
-from django.db.models import Count, F
+from django.db.models import Count, F, Model
 from kante.types import Info
 
 from core.logic import folder as folder_logic
@@ -15,6 +17,9 @@ from core.scoping import for_org
 #: The shortest name column a derived container has (ArrayDataset, SparseDataset).
 MAX_NAME = 1000
 
+#: The key every root carries; no app may choose it.
+ROOT = "root"
+
 
 def assert_derived(key: str, derived_from: Sequence[Any] | None) -> None:
     """A derived container states its key and at least one source."""
@@ -22,6 +27,8 @@ def assert_derived(key: str, derived_from: Sequence[Any] | None) -> None:
         raise ValueError(
             "A derived container needs a key: what your app calls this output"
         )
+    if key == ROOT:
+        raise ValueError(f"'{ROOT}' is what roots are keyed: name the output")
     if len(key) > MAX_NAME // 2:
         raise ValueError(
             f"A key is a short word for the output, not {len(key)} characters: '{key[:40]}…'"
@@ -64,7 +71,7 @@ def vocabulary(
     """The keys in use here, per app release: computed from the rows, nothing stored."""
     merged: dict[tuple, dict] = {}
     for model in {m for m in MODEL_BY_KEY.values() if issubclass(m, Keyed)}:
-        rows = for_org(model, info).filter(key__isnull=False)
+        rows = for_org(model, info).exclude(key=ROOT)
         if app is not None:
             rows = rows.filter(creator_client__release__app__identifier=app)
         if release is not None:
@@ -96,3 +103,49 @@ def vocabulary(
             merged.items(), key=lambda item: tuple(part or "" for part in item[0])
         )
     ]
+
+
+def _has_parent(row: Model) -> bool:
+    from core import models
+    from core.logic import graph as graph_logic
+
+    if isinstance(row, models.ArrayDataset):
+        return bool(graph_logic.derivation_edges(row))
+    system = getattr(row, "coordinate_system", None)
+    return bool(system and graph_logic.collection_derivation_edges(system))
+
+
+def _slug(action: str | None) -> str:
+    return (
+        re.sub(r"[^a-z0-9]+", "_", (action or "unknown").lower()).strip("_")
+        or "unknown"
+    )
+
+
+def backfill(only_unkeyed: bool = True) -> int:
+    """Keys rows made before keys existed: ``root``, or ``backfill-<action>-<n>`` with n
+    counting a task's derived outputs in creation order. Returns the rows keyed."""
+    keyed_models = sorted(
+        {m for m in MODEL_BY_KEY.values() if issubclass(m, Keyed)},
+        key=lambda m: m.__name__,
+    )
+    by_task: dict[int, list] = collections.defaultdict(list)
+    updates: list[tuple[Model, str]] = []
+    for model in keyed_models:
+        rows = model.objects.select_related("created_through")
+        if only_unkeyed:
+            rows = rows.filter(key__isnull=True)
+        for row in rows.iterator():
+            if not _has_parent(row):
+                updates.append((row, ROOT))
+            elif row.created_through_id is None:
+                updates.append((row, "backfill-unknown-0"))
+            else:
+                by_task[row.created_through_id].append(row)
+    for rows in by_task.values():
+        rows.sort(key=lambda r: (r.created_at, type(r).__name__, r.pk))
+        action = _slug(rows[0].created_through.action_name)
+        updates.extend((row, f"backfill-{action}-{n}") for n, row in enumerate(rows))
+    for row, key in updates:
+        type(row).objects.filter(pk=row.pk).update(key=key)
+    return len(updates)

@@ -187,7 +187,7 @@ def _write_collection(
     grid: dict,
     encoding: dict,
     store: "models.KonnektionStore",
-    key: str | None,
+    key: str,
 ) -> types.NetworkCollection:
     """Write the row, its space and its edges.
 
@@ -260,7 +260,7 @@ def create_derived_network_collection(
 
 
 def _create_network_collection(
-    info: Info, model: CreateNetworkCollectionInputModel, key: str | None = None
+    info: Info, model: CreateNetworkCollectionInputModel, key: str = derivation_key.ROOT
 ) -> types.NetworkCollection:
     """Register an immutable network collection, in a coordinate system of its own.
 

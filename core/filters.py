@@ -400,7 +400,7 @@ class TagsFilterMixin:
 @strawberry.input
 class DerivationKeyFilterMixin:
     @kante.filter_field(
-        description="Only what its app called this output (`mask`): the `key` it was created with. Roots have none"
+        description="Only what its app called this output (`mask`): the `key` it was created with. Roots carry `root`"
     )
     def key(self, info: Info, value: scalars.DerivationKey, prefix: str) -> Q:
         return Q(**{f"{prefix}key": value})

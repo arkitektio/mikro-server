@@ -205,8 +205,8 @@ class TableKey:
 class TableDataset(OrgScoped):
     """A parquet-backed table dataset."""
 
-    key: scalars.DerivationKey | None = kante.django_field(
-        description="What the app that made it calls this output (`mask`); null on a root. See `DerivationKey`"
+    key: scalars.DerivationKey = kante.django_field(
+        description="What the app that made it calls this output (`mask`); `root` on a root. See `DerivationKey`"
     )
 
     creator_client: Client | None = kante.django_field(

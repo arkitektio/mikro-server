@@ -73,7 +73,7 @@ class LineageStepInput:
     )
     key: scalars.DerivationKey | None = strawberry.field(
         default=None,
-        description="Created with this key: what its app called the output (`mask`). Roots have none, so never match",
+        description="Created with this key: what its app called the output (`mask`). Roots carry `root`",
     )
     direct: bool = strawberry.field(
         default=False,

@@ -121,7 +121,9 @@ def create_derived_annotation_collection(
 
 
 def _create_annotation_collection(
-    info: Info, model: CreateAnnotationCollectionInputModel, key: str | None = None
+    info: Info,
+    model: CreateAnnotationCollectionInputModel,
+    key: str = derivation_key.ROOT,
 ) -> types.AnnotationCollection:
     """Create an annotation collection, in a coordinate system of its own.
 

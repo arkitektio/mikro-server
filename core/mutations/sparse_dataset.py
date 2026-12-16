@@ -307,7 +307,7 @@ def create_derived_sparse_dataset(
 
 
 def _create_sparse_dataset(
-    info: Info, model: CreateSparseDatasetInputModel, key: str | None = None
+    info: Info, model: CreateSparseDatasetInputModel, key: str = derivation_key.ROOT
 ) -> types.SparseDataset:
     """Create a sparse dataset, its owned coordinate system, and the edges identifying its axes."""
     ctx = CreationContext.from_info(info)

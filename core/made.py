@@ -82,10 +82,9 @@ class Keyed(models.Model):
 
     key = models.CharField(
         max_length=1000,
-        null=True,
-        blank=True,
+        default="root",
         db_index=True,
-        help_text="What the app that made it calls this output (`mask`); null on a root",
+        help_text="What the app that made it calls this output (`mask`); `root` on a root",
     )
 
     class Meta:

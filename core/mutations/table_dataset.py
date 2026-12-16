@@ -683,7 +683,7 @@ def create_derived_table_dataset(
 
 
 def _create_table_dataset(
-    info: Info, model: CreateTableDatasetInputModel, key: str | None = None
+    info: Info, model: CreateTableDatasetInputModel, key: str = derivation_key.ROOT
 ) -> types.TableDataset:
     """Create a table dataset, its owned coordinate system, and (optionally) its lineage edge."""
     ctx = CreationContext.from_info(info)

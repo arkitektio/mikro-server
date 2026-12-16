@@ -38,6 +38,12 @@ mutation Create($input: CreateTableDatasetInput!) {
 }
 """
 
+CREATE_DERIVED_TABLE = """
+mutation Create($input: CreateDerivedTableDatasetInput!) {
+  createTableDataset: createDerivedTableDataset(input: $input) { id }
+}
+"""
+
 CREATE_LAYER = """
 mutation Create($input: CreateMeshLayerInput!) {
   createMeshLayer(input: $input) {
@@ -121,10 +127,14 @@ async def _table(
         organization=ctx.request.organization,
         populated=True,
     )
+    payload = await seed.table_input(ctx, name, columns, **extra)
+    if "derivedFrom" in payload:
+        # Derived: the server names it, so the fixture's name becomes the key.
+        payload["key"] = payload.pop("name")
     result = await schema.execute(
-        CREATE_TABLE,
+        CREATE_DERIVED_TABLE if "derivedFrom" in payload else CREATE_TABLE,
         context_value=ctx,
-        variable_values={"input": await seed.table_input(ctx, name, columns, **extra)},
+        variable_values={"input": payload},
     )
     assert not result.errors, result.errors
     return result.data["createTableDataset"]["id"]

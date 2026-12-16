@@ -1513,8 +1513,8 @@ class LineageGraph:
 class MeshCollection(OrgScoped):
     """An immutable collection of meshes, backed by Parquet stores rather than rows."""
 
-    key: scalars.DerivationKey | None = kante.django_field(
-        description="What the app that made it calls this output (`mask`); null on a root. See `DerivationKey`"
+    key: scalars.DerivationKey = kante.django_field(
+        description="What the app that made it calls this output (`mask`); `root` on a root. See `DerivationKey`"
     )
 
     creator_client: Client | None = kante.django_field(
@@ -1732,8 +1732,8 @@ class MeshObject:
 class NetworkCollection(OrgScoped):
     """An immutable collection of node/edge networks, backed by Parquet stores rather than rows."""
 
-    key: scalars.DerivationKey | None = kante.django_field(
-        description="What the app that made it calls this output (`mask`); null on a root. See `DerivationKey`"
+    key: scalars.DerivationKey = kante.django_field(
+        description="What the app that made it calls this output (`mask`); `root` on a root. See `DerivationKey`"
     )
 
     creator_client: Client | None = kante.django_field(
@@ -1904,8 +1904,8 @@ class NetworkCollection(OrgScoped):
 class Fixture(OrgScoped):
     """A fixture, backed by one glTF file rather than rows."""
 
-    key: scalars.DerivationKey | None = kante.django_field(
-        description="What the app that made it calls this output (`mask`); null on a root. See `DerivationKey`"
+    key: scalars.DerivationKey = kante.django_field(
+        description="What the app that made it calls this output (`mask`); `root` on a root. See `DerivationKey`"
     )
 
     creator_client: Client | None = kante.django_field(
