@@ -790,6 +790,12 @@ class Setup(models.Model):
     description = models.TextField(
         null=True, blank=True, help_text="Free text about the setup"
     )
+    thing = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        help_text="The rekuest agent (kind THING) it is: what books, places and carries it",
+    )
     creator = models.ForeignKey(
         get_user_model(),
         on_delete=models.SET_NULL,

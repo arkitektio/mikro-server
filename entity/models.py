@@ -1330,6 +1330,11 @@ class Protocol(Described, Made):
         blank=True,
         help_text="The setup it runs on: {setups: [ids], categories: ['MRI']}, any one of them; both empty, any setup. Null: it needs none",
     )
+    thing_slots = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="[{key, label, description, model, print, vendor, part}]: the things (rekuest agents of kind THING) a plan of it binds; the rest is the design shown when binding",
+    )
     duration = models.DurationField(
         null=True, blank=True, help_text="How long it takes: what a plan of it books"
     )

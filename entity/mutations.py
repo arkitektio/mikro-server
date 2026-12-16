@@ -1430,6 +1430,16 @@ class SetupNeedModel(BaseModel):
     categories: list[str] | None = None
 
 
+class ThingSlotModel(BaseModel):
+    key: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$")
+    label: str | None = None
+    description: str | None = None
+    model: str | None = None
+    print: str | None = None
+    vendor: str | None = None
+    part: str | None = None
+
+
 class CreateProtocolInputModel(BaseModel):
     name: str
     description: str | None = None
@@ -1440,6 +1450,7 @@ class CreateProtocolInputModel(BaseModel):
     symbol: str | None = None
     setup_need: SetupNeedModel | None = None
     duration_minutes: float | None = Field(default=None, gt=0)
+    thing_slots: list[ThingSlotModel] | None = None
 
 
 @kante.pydantic_input(
@@ -1453,6 +1464,28 @@ class SetupNeedInput:
     categories: list[str] | None = strawberry.field(
         default=None,
         description="Setup categories it runs on, as setups name theirs: 'MRI', 'confocal'",
+    )
+
+
+@kante.pydantic_input(
+    ThingSlotModel,
+    description="A thing (a rekuest agent of kind THING) a plan of the protocol binds: a key, and its design, shown when binding",
+)
+class ThingSlotInput:
+    key: str = strawberry.field(description="What the plan binds it as")
+    label: str | None = strawberry.field(
+        default=None, description="Filters pickers: 'vibratome'"
+    )
+    description: str | None = None
+    model: str | None = strawberry.field(
+        default=None, description="How it looks: a 3D model's 'sha256:' ref"
+    )
+    print: str | None = strawberry.field(
+        default=None, description="What to print it from"
+    )
+    vendor: str | None = None
+    part: str | None = strawberry.field(
+        default=None, description="The vendor's part number"
     )
 
 
@@ -1517,6 +1550,9 @@ class CreateProtocolInput:
     duration_minutes: float | None = strawberry.field(
         default=None, description="How long it takes: what a plan of it books"
     )
+    thing_slots: list[ThingSlotInput] | None = strawberry.field(
+        default=None, description="The things a plan of it binds, each with its design"
+    )
 
 
 def create_protocol(info: Info, input: CreateProtocolInput) -> types.Protocol:
@@ -1535,6 +1571,7 @@ def create_protocol(info: Info, input: CreateProtocolInput) -> types.Protocol:
         action=model.action,
         setup_need=model.setup_need.model_dump() if model.setup_need else None,
         duration=_minutes(model.duration_minutes),
+        thing_slots=[s.model_dump() for s in model.thing_slots or []],
     )
     if model.symbol:
         symbols.set_protocol_symbol(protocol, model.symbol)
@@ -2078,6 +2115,7 @@ class UpdateProtocolInputModel(BaseModel):
     setup_need: SetupNeedModel | None = None
     needs_no_setup: bool = False
     duration_minutes: float | None = Field(default=None, ge=0)
+    thing_slots: list[ThingSlotModel] | None = None
 
 
 @prose_errors
@@ -2108,6 +2146,9 @@ class UpdateProtocolInput:
     )
     duration_minutes: float | None = strawberry.field(
         default=None, description="How long it takes; 0 drops it"
+    )
+    thing_slots: list[ThingSlotInput] | None = strawberry.field(
+        default=None, description="The things a plan of it binds, replacing its slots"
     )
 
 
@@ -2150,6 +2191,11 @@ def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
         action=model.action,
         change=model.change,
         **_setup_edits(model),
+        thing_slots=(
+            [t.model_dump() for t in model.thing_slots]
+            if model.thing_slots is not None
+            else None
+        ),
     )
     if model.symbol is not None:
         symbols.set_protocol_symbol(protocol, model.symbol or None)

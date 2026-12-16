@@ -1213,6 +1213,23 @@ def _setup_need(need: dict | None) -> "SetupNeed | None":
 
 
 @strawberry.type(
+    description="A thing (a rekuest agent of kind THING) a plan of a protocol binds, and its design, shown when binding"
+)
+class ThingSlot:
+    key: str
+    label: str | None = None
+    description: str | None = None
+    model: str | None = strawberry.field(
+        default=None, description="How it looks: a 3D model's 'sha256:' ref"
+    )
+    print: str | None = strawberry.field(
+        default=None, description="What to print it from"
+    )
+    vendor: str | None = None
+    part: str | None = None
+
+
+@strawberry.type(
     description="The setup a protocol runs on: any one of `setups`, or a setup of one of `categories`; both empty, any setup"
 )
 class SetupNeed:
@@ -1349,6 +1366,16 @@ class Protocol(OrgScoped):
     )
     def setup_need(self, info: Info) -> SetupNeed | None:
         return _setup_need(cast(models.Protocol, self).setup_need)
+
+    @kante.django_field(
+        description="The things (rekuest agents of kind THING) a plan of it binds, each with its design"
+    )
+    def thing_slots(self, info: Info) -> list[ThingSlot]:
+        keys = ThingSlot.__annotations__
+        return [
+            ThingSlot(**{k: v for k, v in slot.items() if k in keys})
+            for slot in cast(models.Protocol, self).thing_slots or []
+        ]
 
     @kante.django_field(description="How long it takes: what a plan of it books")
     def duration_minutes(self, info: Info) -> float | None:

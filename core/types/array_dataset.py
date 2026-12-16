@@ -1069,6 +1069,9 @@ class Setup(OrgScoped):
         description="What kind of machine it is: 'vibratome', 'confocal'"
     )
     description: str | None = kante.django_field(description="Free text about it")
+    thing: strawberry.ID | None = kante.django_field(
+        description="The rekuest agent (kind THING) it is: what books, places and carries it (@rekuest/agent)"
+    )
     created_at: datetime.datetime = kante.django_field(description="When it was made")
 
     @kante.django_field(description="When it can be booked. Null: always")

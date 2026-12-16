@@ -1425,6 +1425,14 @@ def suits(need: dict | None, setup: core_models.Setup) -> bool:
     return str(setup.pk) in setups or (setup.category or "").casefold() in wanted
 
 
+def checked_thing_slots(slots: list[dict]) -> list[dict]:
+    """A protocol's thing slots: keys unique, empty fields dropped."""
+    keys = [slot["key"] for slot in slots]
+    if len(keys) != len(set(keys)):
+        raise ValueError("Each thing a protocol uses has a key of its own")
+    return [{k: v for k, v in slot.items() if v not in (None, "")} for slot in slots]
+
+
 def checked_duration(duration: datetime.timedelta | None) -> datetime.timedelta | None:
     """A protocol's duration: positive, or none."""
     if duration is not None and duration <= datetime.timedelta():
@@ -1469,6 +1477,7 @@ def update_protocol(
     change: str | None = None,
     setup_need: dict | None = KEEP,
     duration: datetime.timedelta | None = KEEP,
+    thing_slots: list[dict] | None = None,
 ) -> models.Protocol:
     """Edit a protocol in place: the save is a new version; recorded events keep the one they pinned."""
     protocol = get_for_org(models.Protocol, info, pk=id)
@@ -1481,6 +1490,7 @@ def update_protocol(
         "action",
         "setup_need",
         "duration",
+        "thing_slots",
     )
     before = [_comparable(getattr(protocol, field)) for field in tracked]
     if name is not None:
@@ -1497,6 +1507,8 @@ def update_protocol(
         protocol.setup_need = checked_setup_need(info, setup_need)
     if duration is not KEEP:
         protocol.duration = checked_duration(duration)
+    if thing_slots is not None:
+        protocol.thing_slots = checked_thing_slots(thing_slots)
     _check_declarations(info, protocol.roles, protocol.parameters)
     media = check_media(info, protocol.document)
     check_role_mentions(protocol.document, protocol.roles)
@@ -1524,6 +1536,7 @@ def create_protocol(
     action: str | None = None,
     setup_need: dict | None = None,
     duration: datetime.timedelta | None = None,
+    thing_slots: list[dict] | None = None,
 ) -> models.Protocol:
     description, document = described(description, document)
     _check_declarations(info, roles, parameters)
@@ -1540,6 +1553,7 @@ def create_protocol(
             roles=roles,
             parameters=parameters,
             setup_need=setup_need,
+            thing_slots=checked_thing_slots(thing_slots or []),
             duration=checked_duration(duration),
             action=action,
             creator=ctx.user,

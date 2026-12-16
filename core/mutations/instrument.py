@@ -111,6 +111,7 @@ class CreateSetupInputModel(BaseModel):
     category: str | None = None
     description: str | None = None
     instruments: list[str] = []
+    thing: str | None = None
 
 
 @kante.pydantic_input(
@@ -132,6 +133,9 @@ class CreateSetupInput:
         default_factory=list,
         description="Instruments to group in it; one already in another setup moves",
     )
+    thing: strawberry.ID | None = strawberry.field(
+        default=None, description="The rekuest agent (kind THING) it is"
+    )
 
 
 def _group(info: Info, setup: models.Setup, instrument_ids: list[str]) -> None:
@@ -150,6 +154,7 @@ def create_setup(info: Info, input: CreateSetupInput) -> types.Setup:
         name=model.name,
         category=model.category or None,
         description=model.description,
+        thing=model.thing or None,
         creator=ctx.user,
     )
     _group(info, setup, model.instruments)
@@ -161,6 +166,7 @@ class UpdateSetupInputModel(BaseModel):
     name: str | None = None
     category: str | None = None
     description: str | None = None
+    thing: str | None = None
 
 
 @kante.pydantic_input(
@@ -178,6 +184,9 @@ class UpdateSetupInput:
     description: str | None = strawberry.field(
         default=None, description="Its new description"
     )
+    thing: str | None = strawberry.field(
+        default=None, description='The rekuest agent (kind THING) it is; "" unlinks it'
+    )
 
 
 def update_setup(info: Info, input: UpdateSetupInput) -> types.Setup:
@@ -190,7 +199,9 @@ def update_setup(info: Info, input: UpdateSetupInput) -> types.Setup:
         setup.description = model.description or None  # "" clears it
     if model.category is not None:
         setup.category = model.category or None
-    setup.save(update_fields=["name", "description", "category"])
+    if model.thing is not None:
+        setup.thing = model.thing or None
+    setup.save(update_fields=["name", "description", "category", "thing"])
     return cast(types.Setup, setup)
 
 
