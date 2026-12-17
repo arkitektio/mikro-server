@@ -376,7 +376,7 @@ class Annotation(Described, MadeWith):
         return f"{self.name} ({self.kind})"
 
 
-class AnnotationSource(models.Model):
+class AnnotationSource(MadeWith):
     """One thing a shape was made from: a shape (refined, converted, split, merged) or a lens it was judged on.
 
     A record of the act, never an edge in space: both shapes are placed by their collections, and
@@ -385,7 +385,8 @@ class AnnotationSource(models.Model):
     creator's: pk order.
 
     RESTRICT on a source shape (``core.logic.deletion`` refuses first, naming it); CASCADE on a
-    lens, which only says what was looked at.
+    lens, which only says what was looked at. ``creator_client`` is the app that said so, whose
+    word ``role`` is: another app may restate what a shape was judged on.
     """
 
     child = models.ForeignKey(
@@ -418,6 +419,12 @@ class AnnotationSource(models.Model):
         null=True,
         blank=True,
         help_text="How the child came from the source shape: refined, converted, split or merged. Null on a lens row",
+    )
+    role = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        help_text="The part the lens played, in the words of the app that says so (`traced_on`, `visible`). Nothing here acts on it. Null when unsaid, and on a shape row",
     )
     reason = models.TextField(
         null=True,
@@ -457,7 +464,7 @@ class AnnotationSource(models.Model):
         help_text="The assigner of the creating task, denormalized for fast filtering",
     )
 
-    class Meta:
+    class Meta(MadeWith.Meta):
         """One row per (child, source shape) and (child, lens); pk order is the declared order."""
 
         ordering = ["id"]

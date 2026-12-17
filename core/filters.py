@@ -1153,6 +1153,22 @@ class AnnotationCollectionFilter(
         return Q(**{f"{prefix}name__icontains": value})
 
 
+@strawberry.input(
+    description="A role a lens played for a shape, and optionally which lens and whose word"
+)
+class JudgedAsInput:
+    role: str = strawberry.field(
+        description="The role, as the app spells it: `traced_on`"
+    )
+    lens: strawberry.ID | None = strawberry.field(
+        default=None, description="Only where this lens played it"
+    )
+    app: str | None = strawberry.field(
+        default=None,
+        description="Only where this app said so (its identifier): two apps' same word need not mean the same",
+    )
+
+
 @kante.filter_type(models.Annotation)
 class AnnotationFilter(
     CreatedWithAppFilterMixin, IdsFilterMixin, CreatedAtFilterMixin, SharingFilterMixin
@@ -1200,6 +1216,19 @@ class AnnotationFilter(
     )
     def judged_on(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}source_links__source_lens_id": value})
+
+    @kante.filter_field(
+        description="Filter to the shapes a lens played this role for (`traced_on`): any lens, or the one named; any app's word, or one app's"
+    )
+    def judged_as(self, info: Info, value: JudgedAsInput, prefix: str) -> Q:
+        links = models.AnnotationSource.objects.filter(
+            source_lens__isnull=False, role=value.role
+        )
+        if value.lens is not None:
+            links = links.filter(source_lens_id=value.lens)
+        if value.app is not None:
+            links = links.filter(creator_client__release__app__identifier=value.app)
+        return Q(**{f"{prefix}pk__in": links.values("child_id")})
 
     @kante.filter_field(
         description="Only shapes a person drew (JUDGED) or a function made (COMPUTED)"

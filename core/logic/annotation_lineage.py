@@ -11,15 +11,19 @@ a refused third source must not leave the first two behind as a half-recorded li
 """
 
 import dataclasses
+import re
 from collections.abc import Sequence
 
 from django.core.exceptions import ValidationError
 from kante.types import Info
 from pydantic import BaseModel, ConfigDict
 
-from core import enums, models
+from core import enums, made, models
 from core.creation import CreationContext
 from core.scoping import for_org, get_for_org
+
+#: A role is a literal its app picks, like a key: never a name, a channel or a count.
+ROLE = re.compile(r"^[a-z][a-z0-9_]{0,99}$")
 
 
 class AnnotationSourceInputModel(BaseModel):
@@ -30,6 +34,7 @@ class AnnotationSourceInputModel(BaseModel):
     annotation: str | None = None
     relation: enums.AnnotationRelation | None = None
     lens: str | None = None
+    role: str | None = None
     reason: str | None = None
 
 
@@ -41,6 +46,7 @@ class ResolvedSource:
     relation: str | None
     reason: str | None
     lens: "models.Lens | None" = None
+    role: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -95,6 +101,10 @@ def resolve_sources(
             raise ValueError(
                 f"`{position}` entry names lens {entry.lens}: a lens entry names nothing else (no annotation, no relation)"
             )
+        if entry.role is not None and not ROLE.match(entry.role):
+            raise ValueError(
+                f"`{position}` names role {entry.role!r}: a role is a short lowercase word your app picks, like `traced_on`"
+            )
     if lenses and not judged:
         raise ValueError(
             f"`{position}` names a lens: only a judged shape (`judgedFrom`) names what it was looked at. "
@@ -104,6 +114,10 @@ def resolve_sources(
         if entry.annotation is None or entry.relation is None:
             raise ValueError(
                 f"`{position}` entry names a shape with its relation, or a lens: give `annotation` and `relation`, or `lens`"
+            )
+        if entry.role is not None:
+            raise ValueError(
+                f"`{position}` gives annotation {entry.annotation} a role: a role is a lens', a shape's part is its `relation`"
             )
     resolved_lenses = _resolve_lenses(info, [entry.lens for entry in lenses], position)
 
@@ -154,7 +168,13 @@ def resolve_sources(
             ResolvedSource(source=source, relation=relation, reason=entry.reason)
         )
     return resolved + [
-        ResolvedSource(source=None, relation=None, reason=entry.reason, lens=lens)
+        ResolvedSource(
+            source=None,
+            relation=None,
+            reason=entry.reason,
+            lens=lens,
+            role=entry.role,
+        )
         for entry, lens in zip(lenses, resolved_lenses, strict=True)
     ]
 
@@ -185,6 +205,7 @@ def build_links(
             source=resolved.source,
             source_lens=resolved.lens,
             relation=resolved.relation,
+            role=resolved.role,
             reason=resolved.reason,
             organization=ctx.organization,
             creator=ctx.user,
@@ -200,4 +221,6 @@ def write_links(
     """Insert the links of one create, in order: pk order is the declared order."""
     if not rows:
         return []
+    for row in rows:
+        made.stamp(row)  # no save sees a bulk write
     return models.AnnotationSource.objects.bulk_create(list(rows))

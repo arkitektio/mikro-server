@@ -114,6 +114,10 @@ class AnnotationSourceInput:
         default=None,
         description="(`judgedFrom` only) A lens the person judged the shape on: the channel or layer they looked at. Any kind of lens",
     )
+    role: str | None = strawberry.field(
+        default=None,
+        description="(with `lens`) The part it played, in your app's own words: `traced_on`, `visible`. A literal, never built from data. Kept with your app and handed back; the server does not act on it",
+    )
     reason: str | None = strawberry.field(
         default=None,
         description="A free-form note on why or how, e.g. 'smoothed with a 3 px window'. The algorithm itself is the creating task's",
@@ -438,6 +442,7 @@ class UpdateAnnotationInputModel(_ShapeInputModel):
     stroke_width: float | None = None
     filled: bool | None = None
     judged_on: list[str] | None = None
+    judged_from: list[annotation_lineage.AnnotationSourceInputModel] | None = None
 
 
 @prose_errors
@@ -482,7 +487,11 @@ class UpdateAnnotationInput:
     )
     judged_on: list[strawberry.ID] | None = strawberry.field(
         default=None,
-        description="(a JUDGED shape) Replaces the lenses it was judged on; its source shapes stay. See `CreateAnnotationInput.judgedFrom`",
+        description="(a JUDGED shape) Replaces the lenses it was judged on; its source shapes stay, the roles go. To state roles, use `judgedFrom`",
+    )
+    judged_from: list[AnnotationSourceInput] | None = strawberry.field(
+        default=None,
+        description="(a JUDGED shape) As `judgedOn`, with each lens' role. Lenses only. Exclusive with `judgedOn`",
     )
 
 
@@ -510,8 +519,26 @@ def update_annotation(info: Info, input: UpdateAnnotationInput) -> types.Annotat
         annotation.stroke_width = model.stroke_width
     if model.filled is not None:
         annotation.filled = model.filled
+    if model.judged_on is not None and model.judged_from is not None:
+        raise ValueError(
+            "`judgedOn` and `judgedFrom` replace the same lenses: give one"
+        )
     if model.judged_on is not None:
-        _replace_judged_on(info, annotation, model.judged_on)
+        _replace_judged_on(
+            info,
+            annotation,
+            [
+                annotation_lineage.AnnotationSourceInputModel(lens=lens)
+                for lens in model.judged_on
+            ],
+            "judgedOn",
+        )
+    if model.judged_from is not None:
+        if any(entry.lens is None for entry in model.judged_from):
+            raise ValueError(
+                "`judgedFrom` names a shape: what a shape was made from is said when it is drawn, only its lenses are replaced"
+            )
+        _replace_judged_on(info, annotation, model.judged_from, "judgedFrom")
     if model.vectors is not None:
         annotation.vectors = model.vectors
         system = annotation.collection.coordinate_system_or_none
@@ -530,20 +557,21 @@ def update_annotation(info: Info, input: UpdateAnnotationInput) -> types.Annotat
 
 
 def _replace_judged_on(
-    info: Info, annotation: "models.Annotation", lenses: list[str]
+    info: Info,
+    annotation: "models.Annotation",
+    entries: list[annotation_lineage.AnnotationSourceInputModel],
+    position: str,
 ) -> None:
     if annotation.origin != enums.OriginChoices.JUDGED.value:
         raise ValueError(
-            f"Annotation {annotation.pk} was computed, so it was judged on nothing: `judgedOn` is for a shape a person drew"
+            f"Annotation {annotation.pk} was computed, so it was judged on nothing: `{position}` is for a shape a person drew"
         )
     assert_app_may_judge(info, annotation.origin)
     resolved = annotation_lineage.resolve_sources(
         info,
         child_kind=annotation.kind,
-        entries=[
-            annotation_lineage.AnnotationSourceInputModel(lens=lens) for lens in lenses
-        ],
-        position="judgedOn",
+        entries=entries,
+        position=position,
         judged=True,
     )
     ctx = CreationContext.from_info(info)

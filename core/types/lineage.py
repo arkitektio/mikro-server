@@ -262,6 +262,19 @@ class LineageNode:
 
 
 @kante.type(
+    description="One role the lenses of a JUDGED_ON edge played, and for how many shapes. A role is its app's word, so two apps' are two entries"
+)
+class LineageJudgedRole:
+    role: str | None = strawberry.field(
+        description="`traced_on`, `visible`; null where none was said"
+    )
+    app: str | None = strawberry.field(
+        description="The identifier of the app that said it"
+    )
+    shape_count: int = strawberry.field(description="How many of the child's shapes")
+
+
+@kante.type(
     description="That one node was made from another. Always parent to child, the way provenance reads"
 )
 class LineageEdge:
@@ -296,6 +309,9 @@ class LineageEdge:
     )
     shape_count: int | None = strawberry.field(
         description="(JUDGED_ON) How many of the child's shapes were judged on the parent"
+    )
+    judged_roles: list[LineageJudgedRole] = strawberry.field(
+        description="(JUDGED_ON) What the parent was to those shapes, per role and app: traced on, or merely visible. A shape counts once per entry"
     )
     primary: bool = strawberry.field(
         description="(DERIVATION) Whether this is the child's primary parent: the first edge its creator declared, the one that places it"

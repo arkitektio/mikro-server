@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Sequence
 import pytest
 from asgiref.sync import sync_to_async
 from kante.context import HttpContext
+from strawberry.types import ExecutionResult
 
 from core import enums, models
 from mikro_server.schema import schema
@@ -1064,6 +1065,77 @@ async def test_judged_on_is_metadata_and_org_scoped(
     assert await models.Annotation.objects.acount() == 2, (
         "a refused judgedFrom draws nothing"
     )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_judged_lens_keeps_its_role_and_who_said_it(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """A role rides with its lens and client, is found by `judgedAs`, and is replaced, never merged."""
+    ctx = authenticated_context
+    scene = await seed.create_scene(ctx)
+    whole = await seed.create_lens(ctx, await seed.create_array_dataset(ctx))
+    traced, seen = [
+        str((await seed.channel_lens(ctx, whole, index=index)).pk) for index in (0, 1)
+    ]
+
+    async def run(query: str, **variables: object) -> ExecutionResult:
+        return await schema.execute(query, context_value=ctx, variable_values=variables)
+
+    sources = "id judgedSources { role lens { id } creatorClient { clientId } }"
+    made = await run(
+        "mutation C($input: CreateAnnotationInput!) { createAnnotation(input: $input) { "
+        + sources
+        + " } }",
+        input={
+            "scene": str(scene.pk),
+            "kind": "POINT",
+            "vectors": [[0.0, 0.0, 0.0]],
+            "judgedFrom": [
+                {"lens": traced, "role": "traced_on"},
+                {"lens": seen, "role": "visible"},
+            ],
+        },
+    )
+    assert not made.errors, made.errors
+    shape = made.data["createAnnotation"]
+    who = {"clientId": "static"}
+    assert shape["judgedSources"] == [
+        {"role": "traced_on", "lens": {"id": traced}, "creatorClient": who},
+        {"role": "visible", "lens": {"id": seen}, "creatorClient": who},
+    ]
+
+    async def found(**judged_as: str) -> int:
+        result = await run(
+            "query Q($as: JudgedAsInput!) { annotations(filters: { judgedAs: $as }) { id } }",
+            **{"as": judged_as},
+        )
+        assert not result.errors, result.errors
+        return len(result.data["annotations"])
+
+    assert await found(role="traced_on", lens=traced, app="static_app") == 1
+    assert await found(role="traced_on", lens=seen) == 0, "role and lens are one row's"
+    assert await found(role="traced_on", app="another.app") == 0
+
+    update = (
+        "mutation U($input: UpdateAnnotationInput!) { updateAnnotation(input: $input) { "
+        + sources
+        + " } }"
+    )
+    swapped = await run(
+        update,
+        input={"id": shape["id"], "judgedFrom": [{"lens": seen, "role": "traced_on"}]},
+    )
+    assert not swapped.errors, swapped.errors
+    assert swapped.data["updateAnnotation"]["judgedSources"] == [
+        {"role": "traced_on", "lens": {"id": seen}, "creatorClient": who}
+    ]
+    refused = await run(
+        update,
+        input={"id": shape["id"], "judgedFrom": [{"lens": seen, "role": "Channel 1"}]},
+    )
+    assert refused.errors and "a role is a short lowercase word" in str(refused.errors)
 
 
 @pytest.mark.django_db(transaction=True)

@@ -44,6 +44,7 @@ from core.types.lineage import (
     LineageAxis,
     LineageEdge,
     LineageEdgeKind,
+    LineageJudgedRole,
     LineageLens,
     LineageNode,
     LineageNodeKind,
@@ -210,6 +211,10 @@ def _lineage_answer(root: str, result: lineage_logic.Lineage) -> Lineage:
                 else None,
                 origin=enums.Origin(edge.origin) if edge.origin else None,
                 shape_count=edge.shape_count,
+                judged_roles=[
+                    LineageJudgedRole(role=role, app=app, shape_count=count)
+                    for role, app, count in edge.judged_roles
+                ],
                 primary=edge.primary,
                 source_lens=str(edge.source_lens) if edge.source_lens else None,
                 action=LineageAction(

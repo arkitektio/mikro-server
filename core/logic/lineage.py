@@ -35,6 +35,7 @@ from collections.abc import Iterable
 from functools import cache
 from typing import TYPE_CHECKING
 
+from authentikate.models import App, Client, Release
 from django.db import connection
 from django.db.models import Count, Max
 
@@ -544,6 +545,10 @@ class LineageEdge:
     origin: str | None = None
     #: (JUDGED_ON) How many of the child's shapes were judged on the parent.
     shape_count: int | None = None
+    #: (JUDGED_ON) ``(role, app, shapes)`` per role and the app that said it.
+    judged_roles: list[tuple[str | None, str | None, int]] = dataclasses.field(
+        default_factory=list
+    )
     primary: bool = False
     #: The parent's lens this step was computed from: the one whose space a derivation lands
     #: in, the whole lens for an export. None when the parent is a file.
@@ -1046,7 +1051,7 @@ def judged_among(
 
 
 def _hydrate_judged_on(edges: list[LineageEdge]) -> None:
-    """Each judged-on edge's shape count, and its lens when all its shapes share one."""
+    """Each judged-on edge's shape count and roles, and its lens when all its shapes share one."""
     asked = [edge for edge in edges if edge.via == VIA_JUDGED_ON]
     if not asked:
         return
@@ -1056,26 +1061,45 @@ def _hydrate_judged_on(edges: list[LineageEdge]) -> None:
     collection, pk = (
         _q(_column(models.Annotation, name)) for name in ("collection", "id")
     )
+    role, client = (
+        _q(_column(models.AnnotationSource, name))
+        for name in ("role", "creator_client")
+    )
+    c, r, p = (_q(model._meta.db_table) for model in (Client, Release, App))
+    identifier = _q(_column(App, "identifier"))
+    links = (
+        " FROM unnest(%(at)s::int[], %(kinds)s::text[], %(pks)s::text[], %(child_kinds)s::text[], %(child_pks)s::text[])"
+        " AS e(at, kind, pk, child_kind, child_pk)"
+        f" CROSS JOIN LATERAL ({_lenses_of('e.kind', 'e.pk')}) sl(id)"
+        f" JOIN {_AD} d ON d.{lens} = sl.id JOIN {_AN} a ON a.{pk} = d.{child}"
+        f" AND (a.{collection} = {_as('e.child_kind', COLLECTION, 'e.child_pk')}"
+        f" OR a.{pk} = {_as('e.child_kind', ANNOTATION, 'e.child_pk')})"
+    )
+    values = {
+        "at": list(range(len(asked))),
+        "kinds": [edge.parent[0] for edge in asked],
+        "pks": [str(edge.parent[1]) for edge in asked],
+        "child_kinds": [edge.child[0] for edge in asked],
+        "child_pks": [str(edge.child[1]) for edge in asked],
+    }
     with connection.cursor() as cursor:
         cursor.execute(
-            f"SELECT e.at, count(DISTINCT a.{pk}), count(DISTINCT d.{lens}), min(d.{lens})"
-            " FROM unnest(%(at)s::int[], %(kinds)s::text[], %(pks)s::text[], %(child_kinds)s::text[], %(child_pks)s::text[])"
-            " AS e(at, kind, pk, child_kind, child_pk)"
-            f" CROSS JOIN LATERAL ({_lenses_of('e.kind', 'e.pk')}) sl(id)"
-            f" JOIN {_AD} d ON d.{lens} = sl.id JOIN {_AN} a ON a.{pk} = d.{child}"
-            f" AND (a.{collection} = {_as('e.child_kind', COLLECTION, 'e.child_pk')}"
-            f" OR a.{pk} = {_as('e.child_kind', ANNOTATION, 'e.child_pk')}) GROUP BY e.at",
-            {
-                "at": list(range(len(asked))),
-                "kinds": [edge.parent[0] for edge in asked],
-                "pks": [str(edge.parent[1]) for edge in asked],
-                "child_kinds": [edge.child[0] for edge in asked],
-                "child_pks": [str(edge.child[1]) for edge in asked],
-            },
+            f"SELECT e.at, count(DISTINCT a.{pk}), count(DISTINCT d.{lens}), min(d.{lens}){links} GROUP BY e.at",
+            values,
         )
         for at, shapes, lenses, first in cursor.fetchall():
             asked[at].shape_count = shapes
             asked[at].source_lens = first if lenses == 1 else None
+        cursor.execute(
+            f"SELECT e.at, d.{role}, p.{identifier}, count(DISTINCT a.{pk}){links}"
+            f" LEFT JOIN {c} c ON c.{_q(_column(Client, 'id'))} = d.{client}"
+            f" LEFT JOIN {r} r ON r.{_q(_column(Release, 'id'))} = c.{_q(_column(Client, 'release'))}"
+            f" LEFT JOIN {p} p ON p.{_q(_column(App, 'id'))} = r.{_q(_column(Release, 'app'))}"
+            f" GROUP BY e.at, d.{role}, p.{identifier} ORDER BY e.at, d.{role}, p.{identifier}",
+            values,
+        )
+        for at, said, app, shapes in cursor.fetchall():
+            asked[at].judged_roles.append((said, app, shapes))
 
 
 def lineage(

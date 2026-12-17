@@ -3174,6 +3174,12 @@ class AnnotationSource:
     relation: enums.AnnotationRelation | None = kante.django_field(
         description="How the child came from the source shape. Null on a lens source"
     )
+    role: str | None = kante.django_field(
+        description="(a lens source) The part the lens played, in the words of `creatorClient`'s app: `traced_on`, `visible`. Null when unsaid"
+    )
+    creator_client: Client | None = kante.django_field(
+        description="The client (one login of an app) that said so: the app whose word `role` is"
+    )
     reason: str | None = kante.django_field(
         description="A free-form note on why or how, if one was given"
     )
@@ -3283,6 +3289,18 @@ class Annotation:
             lens.pk: lens for lens in for_org(models.Lens, info).filter(pk__in=ids)
         }
         return cast("list[Lens]", [found[pk] for pk in ids if pk in found])
+
+    @kante.django_field(
+        description="(JUDGED shapes) `judgedOn` with what was said of each lens: its role and the app that said it, in declared order"
+    )
+    def judged_sources(self, info: Info) -> list[AnnotationSource]:
+        links = (
+            cast(models.Annotation, self)
+            .source_links.filter(source_lens__isnull=False)
+            .select_related("creator_client__release__app")
+            .order_by("pk")
+        )
+        return cast("list[AnnotationSource]", list(links))
 
     @kante.django_field(
         description="The coordinate system this annotation's vectors are expressed in: its collection's own system"

@@ -1224,7 +1224,7 @@ JUDGED = """
 query J($start: LineageRootInput!, $up: Int! = 0, $down: Int! = 5, $judged: Boolean! = true) {
   lineage(start: $start, up: $up, down: $down, judgedShapes: $judged) {
     nodes { key origin restsOnJudged }
-    edges { kind source target origin primary shapeCount sourceLens taskId }
+    edges { kind source target origin primary shapeCount judgedRoles { role app shapeCount } sourceLens taskId }
   }
 }
 """
@@ -1258,7 +1258,16 @@ async def test_what_a_person_judged_on_data_is_below_it_only_when_asked(
     )
     lens = await seed.create_lens(ctx, image)
     scene = await seed.create_scene(ctx)
-    looked_at = [{"lens": str(lens.pk)}]
+    beside = await seed.create_lens(
+        ctx, image, slices=[{"axis": "y", "start": 0, "stop": 32}]
+    )
+    looked_at = [
+        [{"lens": str(lens.pk), "role": "traced_on"}],
+        [
+            {"lens": str(lens.pk), "role": "traced_on"},
+            {"lens": str(beside.pk), "role": "visible"},
+        ],
+    ]
     drawn = (
         await run(
             "mutation B($input: CreateAnnotationsInput!) { createAnnotations(input: $input) { id collection { id } } }",
@@ -1269,9 +1278,9 @@ async def test_what_a_person_judged_on_data_is_below_it_only_when_asked(
                         {
                             "kind": "POINT",
                             "vectors": [[0, 0, at]],
-                            "judgedFrom": looked_at,
+                            "judgedFrom": seen,
                         }
-                        for at in (1.0, 2.0)
+                        for at, seen in zip((1.0, 2.0), looked_at, strict=True)
                     ],
                 }
             },
@@ -1326,6 +1335,10 @@ async def test_what_a_person_judged_on_data_is_below_it_only_when_asked(
         "origin": "JUDGED",
         "primary": False,
         "shapeCount": 2,
+        "judgedRoles": [
+            {"role": "traced_on", "app": "static_app", "shapeCount": 2},
+            {"role": "visible", "app": "static_app", "shapeCount": 1},
+        ],
         "sourceLens": str(lens.pk),
         "taskId": None,
     }
