@@ -1223,7 +1223,8 @@ class DerivedSources(BaseModel):
     Either way they land in ``derived_from``; ``origin`` says which was given.
     """
 
-    derived_from: list[DerivedFromSpec]
+    #: Defaulted, or an input naming only `judgedFrom` is refused before `_one_of` reads it.
+    derived_from: list[DerivedFromSpec] = Field(default_factory=list)
     judged_from: list[DerivedFromSpec] | None = None
 
     @model_validator(mode="before")
