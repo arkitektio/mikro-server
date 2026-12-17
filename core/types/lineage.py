@@ -307,6 +307,9 @@ class LineageEdge:
     origin: enums.Origin | None = strawberry.field(
         description="(DERIVATION, SHAPE_DERIVATION, JUDGED_ON) COMPUTED by a function or JUDGED by a person"
     )
+    role: str | None = strawberry.field(
+        description="(DERIVATION) The part the parent played, in the word of the app that made the child: `traced_on`, `corrected`"
+    )
     shape_count: int | None = strawberry.field(
         description="(JUDGED_ON) How many of the child's shapes were judged on the parent"
     )

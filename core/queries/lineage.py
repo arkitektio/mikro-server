@@ -210,6 +210,7 @@ def _lineage_answer(root: str, result: lineage_logic.Lineage) -> Lineage:
                 if edge.annotation_relation
                 else None,
                 origin=enums.Origin(edge.origin) if edge.origin else None,
+                role=edge.role,
                 shape_count=edge.shape_count,
                 judged_roles=[
                     LineageJudgedRole(role=role, app=app, shape_count=count)

@@ -543,6 +543,8 @@ class LineageEdge:
     annotation_relation: str | None = None
     #: (DERIVATION, SHAPE_DERIVATION, JUDGED_ON) COMPUTED or JUDGED.
     origin: str | None = None
+    #: (DERIVATION) The part the parent played, in its app's word.
+    role: str | None = None
     #: (JUDGED_ON) How many of the child's shapes were judged on the parent.
     shape_count: int | None = None
     #: (JUDGED_ON) ``(role, app, shapes)`` per role and the app that said it.
@@ -1279,7 +1281,7 @@ def _assemble(
             row["id"]: row
             for row in models.Transformation.objects.filter(
                 pk__in=transformation_ids, organization=organization
-            ).values("id", "kind", "value_relation", "origin", "output_id")
+            ).values("id", "kind", "value_relation", "origin", "role", "output_id")
         }
         if transformation_ids
         else {}
@@ -1325,6 +1327,7 @@ def _assemble(
             edge.transformation_kind = row.get("kind")
             edge.value_relation = row.get("value_relation")
             edge.origin = row.get("origin")
+            edge.role = row.get("role")
             # A shape hop names its shape; a T hop the one shape its edge names, if one.
             only = edge_shapes.get(edge.via_id, [])
             shape = (

@@ -10,12 +10,14 @@ shared world), whose axes are supplied through :class:`PhysicalAxisInput`.
 """
 
 import dataclasses
+import re
 from collections.abc import Callable
 from typing import Annotated, ClassVar, Literal
 
 import kante
 import strawberry
 from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
@@ -1050,6 +1052,7 @@ class LoweredDerivation:
     source_id: str
     transform: LoweredTransform
     value_relation: "enums.ValueRelation | None" = None
+    role: str | None = None
     #: (MESH_OBJECT) Which object of the collection ``source_id`` names.
     source_object: int | None = None
     #: (ANNOTATION_COLLECTION) ``(annotation id, label)`` per shape that became a label value.
@@ -1064,6 +1067,19 @@ class LoweredDerivation:
 UNMAPPABLE_TRANSFORM = LoweredTransform(kind=enums.TransformKind.UNMAPPABLE.value)
 
 
+def _a_role(value: str) -> str:
+    if not ROLE.match(value):
+        raise ValueError(
+            f"role {value!r}: a role is a short lowercase word your app picks, like `traced_on`"
+        )
+    return value
+
+
+#: A role is a literal its app picks, like a key: never a name, a channel or a count.
+ROLE = re.compile(r"^[a-z][a-z0-9_]{0,99}$")
+Role = Annotated[str, AfterValidator(_a_role)]
+
+
 class DerivedFromInputBase(BaseModel):
     """The fields every derivation carries, whichever kind of source it names."""
 
@@ -1072,6 +1088,7 @@ class DerivedFromInputBase(BaseModel):
     kind: enums.DerivationSourceKind
     transform: TransformSpec | None = None
     value_relation: enums.ValueRelation | None = None
+    role: Role | None = None
 
     #: The member's own id field, so `lower` needs no per-member override. A ClassVar, so
     #: pydantic treats it as neither a field nor a private attribute.
@@ -1086,6 +1103,7 @@ class DerivedFromInputBase(BaseModel):
             if self.transform
             else UNMAPPABLE_TRANSFORM,
             value_relation=self.value_relation,
+            role=self.role,
         )
 
 
@@ -1270,6 +1288,8 @@ _DERIVED_FROM_SOURCE_FIELDS = (
     "coordinate_system",
 )
 
+_ROLE_DESCRIPTION = "The part the source played, in your app's own word: a short lowercase literal (`traced_on`, `corrected`). Stored with the app that said it and never acted on, so two apps' same word is two claims"
+
 _LABELS_DESCRIPTION = (
     "(ANNOTATION_COLLECTION) The shapes of the collection that became label values of this data -- an instance map whose ids are paths or ROIs. One edge for the whole "
     "collection, one entry per shape; labels are positive and distinct. Read back as the edge's `shapes`, and found with `ArrayDatasetFilter.labelledBy`"
@@ -1361,12 +1381,13 @@ class DerivedFromInput:
     value_relation: enums.ValueRelation | None = strawberry.field(
         default=None, description=_VALUE_RELATION_DESCRIPTION
     )
+    role: str | None = strawberry.field(default=None, description=_ROLE_DESCRIPTION)
 
     def to_pydantic(self) -> BaseModel:
         """Match the flat wire fields to the member model `kind` selects, strictly."""
         supplied = {
             name: getattr(self, name)
-            for name in ("kind", "value_relation", *_DERIVED_FROM_SOURCE_FIELDS)
+            for name in ("kind", "value_relation", "role", *_DERIVED_FROM_SOURCE_FIELDS)
         }
         data = {name: value for name, value in supplied.items() if value is not None}
         if self.labels is not None:
@@ -1412,6 +1433,7 @@ class LensDerivedFromInput:
     value_relation: enums.ValueRelation | None = strawberry.field(
         default=None, description=_VALUE_RELATION_DESCRIPTION
     )
+    role: str | None = strawberry.field(default=None, description=_ROLE_DESCRIPTION)
 
 
 @_derived_from_member(
@@ -1434,6 +1456,7 @@ class DatasetDerivedFromInput:
     value_relation: enums.ValueRelation | None = strawberry.field(
         default=None, description=_VALUE_RELATION_DESCRIPTION
     )
+    role: str | None = strawberry.field(default=None, description=_ROLE_DESCRIPTION)
 
 
 @_derived_from_member(
@@ -1456,6 +1479,7 @@ class TableDatasetDerivedFromInput:
     value_relation: enums.ValueRelation | None = strawberry.field(
         default=None, description=_VALUE_RELATION_DESCRIPTION
     )
+    role: str | None = strawberry.field(default=None, description=_ROLE_DESCRIPTION)
 
 
 @_derived_from_member(
@@ -1478,6 +1502,7 @@ class MeshCollectionDerivedFromInput:
     value_relation: enums.ValueRelation | None = strawberry.field(
         default=None, description=_VALUE_RELATION_DESCRIPTION
     )
+    role: str | None = strawberry.field(default=None, description=_ROLE_DESCRIPTION)
 
 
 @_derived_from_member(
@@ -1503,6 +1528,7 @@ class AnnotationCollectionDerivedFromInput:
     value_relation: enums.ValueRelation | None = strawberry.field(
         default=None, description=_VALUE_RELATION_DESCRIPTION
     )
+    role: str | None = strawberry.field(default=None, description=_ROLE_DESCRIPTION)
 
 
 @_derived_from_member(
@@ -1525,6 +1551,7 @@ class AnnotationDerivedFromInput:
     value_relation: enums.ValueRelation | None = strawberry.field(
         default=None, description=_VALUE_RELATION_DESCRIPTION
     )
+    role: str | None = strawberry.field(default=None, description=_ROLE_DESCRIPTION)
 
 
 @_derived_from_member(
@@ -1550,6 +1577,7 @@ class MeshObjectDerivedFromInput:
     value_relation: enums.ValueRelation | None = strawberry.field(
         default=None, description=_VALUE_RELATION_DESCRIPTION
     )
+    role: str | None = strawberry.field(default=None, description=_ROLE_DESCRIPTION)
 
 
 @_derived_from_member(
@@ -1572,6 +1600,7 @@ class CoordinateSystemDerivedFromInput:
     value_relation: enums.ValueRelation | None = strawberry.field(
         default=None, description=_VALUE_RELATION_DESCRIPTION
     )
+    role: str | None = strawberry.field(default=None, description=_ROLE_DESCRIPTION)
 
 
 #: The member inputs published to the SDL, for the schema's ``types=[...]``. Dropping one

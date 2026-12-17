@@ -585,6 +585,9 @@ class Transformation(OrgScoped):
     origin: enums.Origin = kante.django_field(
         description="(derivation edges) COMPUTED: a function made the child from this source. JUDGED: a person did, looking at it. Every derivation edge of one child says the same"
     )
+    role: str | None = kante.django_field(
+        description="(derivation edges) The part the source played, in the word of the app that says so (`creatorClient`): `traced_on`, `corrected`. Nothing acts on it. Null when unsaid"
+    )
     value_relation: enums.ValueRelation | None = kante.django_field(
         description="(derivation edges) What the operation this edge records did to the *values*, orthogonal to `kind`: IDENTICAL (a crop -- statistics transfer), TRANSFORMED (a deconvolution -- same quantity, new numbers), CATEGORIZED (a threshold -- values became labels, and a bootstrapped scene renders the data as a label map). Null when unstated, and never present on a registration -- values do not cross a claim between spaces"
     )

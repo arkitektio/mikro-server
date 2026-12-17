@@ -192,7 +192,7 @@ any other container. It has no lens. Immutable: a correction `supersedes` it, wi
 looking at its sources: a scalar's edges are the same, with `Transformation.origin` JUDGED, so
 lineage and readouts find it unchanged; a shape stores `Annotation.origin`, and its `AnnotationSource`
 rows name source shapes or the lenses it was judged on (`judgedOn`), each
-with a `role` (`judgedSources`): the stating app's own word (`traced_on`, `visible`), which no code here acts on. People's keys are `org/<name>`;
+with a `role` (`judgedSources`; a derivation edge has one too, `derivedFrom[].role`): the stating app's own word (`traced_on`, `visible`), which no code here acts on. People's keys are `org/<name>`;
 `scalarKeys` (entity/vocabulary.py) is the vocabulary, nothing curated.
 
 The **`entity/` app** (core never imports it) holds things and what happened to them:

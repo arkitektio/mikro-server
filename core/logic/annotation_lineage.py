@@ -11,7 +11,6 @@ a refused third source must not leave the first two behind as a half-recorded li
 """
 
 import dataclasses
-import re
 from collections.abc import Sequence
 
 from django.core.exceptions import ValidationError
@@ -20,10 +19,8 @@ from pydantic import BaseModel, ConfigDict
 
 from core import enums, made, models
 from core.creation import CreationContext
+from core.inputs.coords import ROLE
 from core.scoping import for_org, get_for_org
-
-#: A role is a literal its app picks, like a key: never a name, a channel or a count.
-ROLE = re.compile(r"^[a-z][a-z0-9_]{0,99}$")
 
 
 class AnnotationSourceInputModel(BaseModel):

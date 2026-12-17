@@ -473,6 +473,12 @@ class Transformation(Described, MadeWith, Assigned):
             "judged it looking at the source (JUDGED). Every derivation edge of one child says the same"
         ),
     )
+    role = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        help_text="On a derivation edge: the part the source played, in the words of the app that says so (`traced_on`, `corrected`). Nothing here acts on it. Null when unsaid",
+    )
 
     def field_of(self, part: dict) -> "CoordinateSystem | None":
         """The array whose values are a FIELD part's map: its linked system, or the input when it is its own.

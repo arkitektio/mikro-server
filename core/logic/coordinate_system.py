@@ -645,6 +645,7 @@ def write_derivation_edges(
                     reason=transform.reason,
                     value_relation=low.value_relation,
                     origin=origin,
+                    role=low.role,
                     shapes=narrowing.shapes,
                     mesh_collection=narrowing.mesh_collection,
                     mesh_object=narrowing.mesh_object,
