@@ -2568,7 +2568,10 @@ def readout_table(
         ):
             names[(kind, pk)] = name or ""
 
-    judged = lineage_logic.judged_among(node for f in founds for node in f.trail)
+    judged = lineage_logic.judged_among(
+        (node for f in founds for node in f.trail),
+        organization=info.context.request.organization,
+    )
 
     coded = found.coded
     numbers: dict[int, int] = {}

@@ -1219,7 +1219,9 @@ def _path_tables(
         if last.get("origin"):
             judged = {
                 pk
-                for _, pk in lineage.judged_among(("tabledataset", t) for t in allowed)
+                for _, pk in lineage.judged_among(
+                    (("tabledataset", t) for t in allowed), organization=organization
+                )
             }
             allowed = judged if last["origin"] == "JUDGED" else allowed - judged
         keyed = {d: [t for t in held if t in allowed] for d, held in keyed.items()}

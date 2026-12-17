@@ -36,7 +36,7 @@ from functools import cache
 from typing import TYPE_CHECKING
 
 from django.db import connection
-from django.db.models import Count, Max, Q
+from django.db.models import Count, Max
 
 from core import enums, models
 from core.logic.graph import _KEYING_ORDER, CONTAINERS, MODEL_BY_KEY, Container
@@ -1017,8 +1017,10 @@ def judgements(
     return Judgements(own, resting, truncated=len(rows) > MAX_PATH_ROWS)
 
 
-def judged_among(keys: Iterable[tuple[str, int]]) -> set[tuple[str, int]]:
-    """The nodes judged themselves: a judged shape, a collection holding one, a container whose edge says so."""
+def judged_among(
+    keys: Iterable[tuple[str, int]], *, organization: Organization
+) -> set[tuple[str, int]]:
+    """The nodes whose ``LineageNode.origin`` is JUDGED: a judged shape, a drawing collection holding one, a container whose edge says so."""
     by_kind: dict[str, set[int]] = {}
     for kind, pk in keys:
         by_kind.setdefault(kind, set()).add(pk)
@@ -1031,14 +1033,14 @@ def judged_among(keys: Iterable[tuple[str, int]]) -> set[tuple[str, int]]:
         if kind == ANNOTATION:
             held = rows.filter(origin=JUDGED)
         else:
-            judged = Q(coordinate_system_id__in=edges)
-            if kind == COLLECTION:
-                judged |= Q(
-                    pk__in=models.Annotation.objects.filter(
-                        collection_id__in=pks, origin=JUDGED
-                    ).values("collection_id")
-                )
-            held = rows.filter(judged)
+            held = rows.filter(coordinate_system_id__in=edges)
+        if kind == COLLECTION:
+            drawn = set(
+                models.Annotation.objects.filter(
+                    collection_id__in=pks, origin=JUDGED
+                ).values_list("collection_id", flat=True)
+            )
+            out |= {(kind, pk) for pk in drawn if is_root(kind, pk, organization.pk)}
         out |= {(kind, pk) for pk in held.values_list("pk", flat=True)}
     return out
 
