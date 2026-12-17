@@ -385,6 +385,8 @@ def check_path(
     steps = []
     for raw_step in raw.get("steps") or []:
         node_kinds = [str(k) for k in raw_step.get("kinds") or []] or None
+        if raw_step.get("origin") not in (None, *ORIGINS):
+            raise ValueError(f"{name}: a step's origin is one of {', '.join(ORIGINS)}")
         if node_kinds and not set(node_kinds) <= known:
             raise ValueError(
                 f"{name}: a step asks for a kind of data, one of {', '.join(sorted(known))}"
@@ -395,6 +397,8 @@ def check_path(
                 "action": (raw_step.get("action") or "").strip() or None,
                 "kinds": node_kinds,
                 "direct": bool(raw_step.get("direct")),
+                # Only when asked: a path saved before them reads as the same path.
+                **{k: raw_step[k] for k in ("origin", "key") if raw_step.get(k)},
             }
         )
     if len(steps) > lineage.MAX_STEPS:
@@ -439,6 +443,7 @@ def set_readout(
     slot: str | None,
     measures: Sequence[dict],
     path: dict | None = None,
+    computed_only: bool = False,
 ) -> models.ProjectReadout:
     """A new version of the readout, unless it would read as the current one does."""
     if not blinding.is_owner(info, project):
@@ -460,6 +465,7 @@ def set_readout(
             and latest.slot == slot
             and latest.measures == checked
             and latest.path == checked_path
+            and latest.computed_only == computed_only
         ):
             return latest
         ctx = CreationContext.from_info(info)
@@ -470,6 +476,7 @@ def set_readout(
             slot=slot,
             measures=checked,
             path=checked_path,
+            computed_only=computed_only,
             creator=ctx.user,
         )
 
@@ -485,6 +492,8 @@ class Value:
     at: datetime.datetime | None = None
     #: The scalar it is, where it is one.
     scalar: int | None = None
+    #: The shape it counts, where it is a mark drawn as one.
+    shape: int | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -569,6 +578,16 @@ class PathOptions:
     kinds: list[str]
 
 
+@dataclasses.dataclass(frozen=True)
+class Draft:
+    """Rules nobody saved."""
+
+    slot: str | None
+    measures: Sequence[dict]
+    path: dict | None
+    computed_only: bool = False
+
+
 @dataclasses.dataclass
 class Table:
     readout: models.ProjectReadout | None
@@ -592,6 +611,51 @@ def _protocols(event_ids: Iterable[int]) -> dict[int, str | None]:
             pk__in=set(event_ids)
         ).values_list("pk", "protocol_id")
     }
+
+
+def _resting(
+    organization: "Organization", nodes: Iterable[tuple[str, int]]
+) -> set[tuple[str, int]]:
+    """Which of these are judged, or were made from something that is."""
+    from core.logic import lineage
+
+    found = lineage.judgements(nodes, organization=organization)
+    if found.truncated:
+        raise ValueError(
+            "Too much lies above this data to tell what rests on a judgement: read fewer members at once"
+        )
+    return found.resting
+
+
+def _left_out(count: int, what: str) -> str:
+    return (
+        f"1 {what} left out: it rests on a judgement"
+        if count == 1
+        else f"{count} {what}s left out: they rest on a judgement"
+    )
+
+
+def _computed_values(
+    organization: "Organization", values: dict[tuple[int, str], list[Value]]
+) -> dict[tuple[int, str], list[str]]:
+    """Drop the values resting on a judgement, in place; what to say of each cell that lost one."""
+
+    def nodes(value: Value) -> list[tuple[str, int]]:
+        return [
+            *([("scalardataset", value.scalar)] if value.scalar is not None else []),
+            *([("annotation", value.shape)] if value.shape is not None else []),
+        ]
+
+    resting = _resting(
+        organization, {n for held in values.values() for v in held for n in nodes(v)}
+    )
+    notes = {}
+    for key, held in values.items():
+        kept = [v for v in held if not resting.intersection(nodes(v))]
+        if len(kept) < len(held):
+            notes[key] = [_left_out(len(held) - len(kept), "value")]
+            values[key] = kept
+    return notes
 
 
 def _newest_scalars(pks: Iterable[int]) -> dict[int, int]:
@@ -858,7 +922,7 @@ def _inside_values(
                 continue
             (thing,) = things
             if measure["source"]["type"] == "MARKS":
-                found[thing].append(Value())
+                found[thing].append(Value(shape=shape))
                 continue
             for pk in scalars.get(shape, []):
                 scalar = held[pk]
@@ -1016,6 +1080,56 @@ def keyed_tables(datasets: set[int]) -> dict[int, list[int]]:
     }
 
 
+def _keying_datasets(tables: set[int]) -> dict[int, set[int]]:
+    """Each table → the datasets whose labels key it: :func:`keyed_tables`, the other way."""
+    from core.logic import graph as graph_logic
+
+    table_of_space = dict(
+        core_models.TableDataset.objects.filter(pk__in=tables).values_list(
+            "coordinate_system_id", "pk"
+        )
+    )
+    tables_on: dict[int, set[int]] = defaultdict(set)
+    for grid, space in core_models.Transformation.objects.filter(
+        graph_logic.dereference_q(),
+        graph_logic.field_part_q(),
+        output_id__in=table_of_space,
+    ).values_list("input_id", "output_id"):
+        tables_on[grid].add(table_of_space[space])
+    out: dict[int, set[int]] = defaultdict(set)
+    for grid, pk in core_models.ArrayDataset.objects.filter(
+        coordinate_system_id__in=tables_on
+    ).values_list("coordinate_system_id", "pk"):
+        for table in tables_on[grid]:
+            out[table].add(pk)
+    return out
+
+
+def _computed_tables(
+    organization: "Organization",
+    found: dict[int, list[Found]],
+    notes: dict[int, list[str]],
+) -> None:
+    """Drop the tables resting on a judgement -- themselves, the way to them or a mask keying them -- in place."""
+    keying = _keying_datasets({f.table for held in found.values() for f in held})
+
+    def nodes(f: Found) -> set[tuple[str, int]]:
+        return {
+            ("tabledataset", f.table),
+            *f.trail,
+            *(("dataset", pk) for pk in keying.get(f.table, ())),
+        }
+
+    resting = _resting(
+        organization, {n for held in found.values() for f in held for n in nodes(f)}
+    )
+    for row, held in found.items():
+        kept = [f for f in held if not resting & nodes(f)]
+        if len(kept) < len(held):
+            notes[row].append(_left_out(len(held) - len(kept), "table"))
+            found[row] = kept
+
+
 def _measured_roots(
     rows: list[int], path: dict
 ) -> dict[int, list[tuple[int | None, tuple[str, int]]]]:
@@ -1044,7 +1158,10 @@ def _measured_roots(
 
 
 def _path_tables(
-    organization: "Organization", rows: list[int], path: dict
+    organization: "Organization",
+    rows: list[int],
+    path: dict,
+    computed_only: bool = False,
 ) -> tuple[dict[int, list[Found]], dict[int, list[str]], set[int]]:
     """Each row → every table its path ends at, why a row may be missing some, and the rows with measured data.
 
@@ -1052,7 +1169,7 @@ def _path_tables(
     a table matched is an end, and so is every table a matched dataset's labels key -- the
     hop the lineage never takes, so the path's last step can be the mask. A last step asking
     for a table crosses that hop too: from what the step before it matched, to the tables
-    keyed there that it asks for (by app; a keyed table matches no action).
+    keyed there that it asks for (by app, key or origin; a keyed table matches no action).
     """
     from core.logic import lineage
 
@@ -1084,15 +1201,27 @@ def _path_tables(
             if kind == "dataset"
         }
     )
-    if table_step and last and (last["app"] or last["action"]):
-        allowed = set(
-            core_models.TableDataset.objects.filter(
-                pk__in={t for held in keyed.values() for t in held},
-                creator_client__release__app__identifier=last["app"],
-            ).values_list("pk", flat=True)
-            if last["app"] and not last["action"]
-            else []
+    if (
+        table_step
+        and last
+        and any(last.get(k) for k in ("app", "action", "key", "origin"))
+    ):
+        asked = core_models.TableDataset.objects.filter(
+            pk__in={t for held in keyed.values() for t in held}
         )
+        if last["action"]:
+            asked = asked.none()
+        if last["app"]:
+            asked = asked.filter(creator_client__release__app__identifier=last["app"])
+        if last.get("key"):
+            asked = asked.filter(key=last["key"])
+        allowed = set(asked.values_list("pk", flat=True))
+        if last.get("origin"):
+            judged = {
+                pk
+                for _, pk in lineage.judged_among(("tabledataset", t) for t in allowed)
+            }
+            allowed = judged if last["origin"] == "JUDGED" else allowed - judged
         keyed = {d: [t for t in held if t in allowed] for d, held in keyed.items()}
     found: dict[int, list[Found]] = {}
     notes: dict[int, list[str]] = defaultdict(list)
@@ -1115,6 +1244,8 @@ def _path_tables(
                             Found(table, event, (*trail, ("tabledataset", table))),
                         )
         found[row] = list(ends.values())
+    if computed_only:
+        _computed_tables(organization, found, notes)
     return found, notes, set(roots)
 
 
@@ -1228,6 +1359,8 @@ def _lineage_steps(path: dict) -> list:
             action=step["action"],
             kinds=tuple(step["kinds"]) if step["kinds"] else None,
             direct=step["direct"],
+            origin=step.get("origin"),
+            key=step.get("key"),
         )
         for step in path["steps"]
     ]
@@ -1318,7 +1451,11 @@ class ValueOptions:
 
 
 def value_options(
-    info: Info, project: models.Project, slot: str | None, raw_path: dict
+    info: Info,
+    project: models.Project,
+    slot: str | None,
+    raw_path: dict,
+    computed_only: bool = False,
 ) -> ValueOptions:
     """What a column down `raw_path` can read for the slot's members: the scalars and table
     columns found where it ends, and what its next step can ask."""
@@ -1351,6 +1488,9 @@ def value_options(
     for row, held in scalars.items():
         for pk in held:
             rows_of[pk].add(row)
+    if computed_only:
+        for _, pk in _resting(organization, {("scalardataset", pk) for pk in rows_of}):
+            del rows_of[pk]
     members_of: dict[tuple[str, ...], set[int]] = defaultdict(set)
     facts = scalar_facts(rows_of)
     for pk, key, magnitude, unit in core_models.ScalarDataset.objects.filter(
@@ -1368,7 +1508,7 @@ def value_options(
             option.high = (
                 magnitude if option.high is None else max(option.high, magnitude)
             )
-    found, _, _ = _path_tables(organization, page, path)
+    found, _, _ = _path_tables(organization, page, path, computed_only)
     _, columns, _ = _tables_info({f.table for held in found.values() for f in held})
     for row, held in found.items():
         for f in held:
@@ -1388,7 +1528,12 @@ def value_options(
 
 
 def inside_options(
-    info: Info, project: models.Project, slot: str | None, kind: str, feature: str
+    info: Info,
+    project: models.Project,
+    slot: str | None,
+    kind: str,
+    feature: str,
+    computed_only: bool = False,
 ) -> ValueOptions:
     """What a column inside the members' data can read: the scalars of the shapes that are a
     `kind`'s `feature` on data of one member, and how many such shapes (MARKS)."""
@@ -1402,6 +1547,13 @@ def inside_options(
     page = sorted(design.subjects(project, slot))[:OPTION_MEMBERS]
     organization = project.organization_id  # pyright: ignore[reportAttributeAccessIssue]
     shapes = _marked_shapes(organization, str(inside.pk), feature)
+    if computed_only:
+        shapes -= {
+            pk
+            for _, pk in _resting(
+                project.organization, {("annotation", pk) for pk in shapes}
+            )
+        }
     rows = set(page)
     # A shape on data of several things is no one's: left out, as the cells leave it out.
     on = {
@@ -1416,6 +1568,15 @@ def inside_options(
             source="MARKS", key="", unit=None, members=len(set(on.values()))
         )
     scalars = _shape_scalars(organization, set(on))
+    if computed_only:
+        resting = _resting(
+            project.organization,
+            {("scalardataset", pk) for pks in scalars.values() for pk in pks},
+        )
+        scalars = {
+            shape: [pk for pk in pks if ("scalardataset", pk) not in resting]
+            for shape, pks in scalars.items()
+        }
     held = dict(
         (pk, (key, magnitude, unit))
         for pk, key, magnitude, unit in core_models.ScalarDataset.objects.filter(
@@ -1452,7 +1613,10 @@ def inside_options(
 
 
 def cell_plans(
-    organization: "Organization", rows: list[int], measures: list[dict]
+    organization: "Organization",
+    rows: list[int],
+    measures: list[dict],
+    computed_only: bool = False,
 ) -> dict[tuple[int, str], tuple[CellPlan | None, list[str]]]:
     """`(entity, measure key)` → what the client runs for a TABLE column down its own path, and why
     there is nothing to run or it is in doubt."""
@@ -1461,7 +1625,7 @@ def cell_plans(
         path = measure.get("path")
         if measure["source"]["type"] != "TABLE" or not path:
             continue
-        found, notes, measured = _path_tables(organization, rows, path)
+        found, notes, measured = _path_tables(organization, rows, path, computed_only)
         info_of, columns, _ = _tables_info(
             {f.table for held in found.values() for f in held}
         )
@@ -1507,12 +1671,15 @@ def row_plans(
     rows: list[int],
     measures: list[dict],
     path: dict,
+    computed_only: bool = False,
 ) -> dict[int, tuple[RowPlan | None, list[Found], list[str], dict[str, list[str]]]]:
     """Each row → its plan, the tables its path ends at, its warnings, and each TABLE column's own."""
     wanted = [
         m for m in measures if m["source"]["type"] == "TABLE" and not m.get("path")
     ]
-    found, notes, measured = _path_tables(project.organization, rows, path)
+    found, notes, measured = _path_tables(
+        project.organization, rows, path, computed_only
+    )
     info_of, columns, keys = _tables_info(
         {f.table for held in found.values() for f in held}
     )
@@ -1563,12 +1730,12 @@ def table(
     offset: int = 0,
     limit: int = 200,
     after: int | None = None,
-    draft: tuple[str | None, Sequence[dict], dict | None] | None = None,
+    draft: Draft | None = None,
 ) -> Table:
     """The readout's rows by entity id, `limit` of them from `offset` or (steady while members
     come and go, as an export pages) from the first after the entity `after`.
 
-    `draft` = `(slot, measures, path)` reads rules nobody saved: checked as `set_readout` would,
+    `draft` reads rules nobody saved: checked as `set_readout` would,
     stored nowhere (`Table.readout` stays None), with what its path's steps can ask."""
     readout = (
         models.ProjectReadout.objects.filter(project=project, version=version).first()
@@ -1580,6 +1747,7 @@ def table(
     slot = readout.slot if readout else None
     measures: list[dict] = readout.measures if readout else []
     path: dict | None = readout.path if readout else None
+    computed_only = readout.computed_only if readout else False
     view = blinding.view_of(info)
     coded = project.pk in view.projects
     if draft is not None:
@@ -1587,11 +1755,12 @@ def table(
             raise ValueError(
                 f"You are blind to '{project.name}'; its owner writes its rules"
             )
-        slot = draft[0]
+        slot = draft.slot
         kinds = slot_kinds(project, slot)
         what = f"Draft readout of '{project.name}'"
-        path = check_path(info, draft[2], kinds, what)
-        measures = check_measures(info, draft[1], kinds, what, path=path)
+        path = check_path(info, draft.path, kinds, what)
+        measures = check_measures(info, draft.measures, kinds, what, path=path)
+        computed_only = draft.computed_only
         readout = None
     every = sorted(design.subjects(project, slot))
     if coded:
@@ -1618,15 +1787,22 @@ def table(
         page,
         read,
     )
-    marks: dict[tuple[int, str], int] = defaultdict(int)
+    marks: dict[tuple[int, str], list[Value]] = defaultdict(list)
     if any(m["source"]["type"] == "MARKS" for m in own):
-        for entity, feature in models.InstanceMention.objects.filter(
+        for entity, feature, shape in models.InstanceMention.objects.filter(
             verb="MARKS", entity_id__in=page
-        ).values_list("entity_id", "feature"):
-            marks[(entity, feature)] += 1
-    planned = row_plans(info, project, page, own, path) if path else {}
+        ).values_list("entity_id", "feature", "annotation_id"):
+            marks[(entity, feature)].append(Value(shape=shape))
+    planned = row_plans(info, project, page, own, path, computed_only) if path else {}
     down_values = _down_path_values(project.organization, page, own)
-    down_plans = cell_plans(project.organization, page, own)
+    down_plans = cell_plans(project.organization, page, own, computed_only)
+    # By measure key, but marks: by feature.
+    left_out: dict[tuple[int, str], list[str]] = {}
+    marks_left_out: dict[tuple[int, str], list[str]] = {}
+    if computed_only:
+        for values in (scalar_values, inside_values, down_values):
+            left_out |= _computed_values(project.organization, values)
+        marks_left_out = _computed_values(project.organization, marks)
     entities = models.Entity.objects.select_related("kind").in_bulk(page)
     rows = []
     for pk in page:
@@ -1641,6 +1817,7 @@ def table(
             if _inside(measure):
                 made = cell(measure, inside_values.get((pk, measure["key"]), []))
                 made.warnings += inside_warnings.get((pk, measure["key"]), [])
+                made.warnings += left_out.get((pk, measure["key"]), [])
                 cells.append(made)
                 continue
             if type_ == "TABLE" and measure.get("path"):
@@ -1669,8 +1846,14 @@ def table(
                 found = _attribute_value(entities[pk], measure["source"]["key"])
                 values = [found] if found else []
             else:
-                values = [Value()] * marks[(pk, measure["feature"])]
-            cells.append(cell(measure, values))
+                values = marks[(pk, measure["feature"])]
+            made = cell(measure, values)
+            made.warnings += (
+                marks_left_out.get((pk, measure["feature"]), [])
+                if type_ == "MARKS"
+                else left_out.get((pk, measure["key"]), [])
+            )
+            cells.append(made)
         plan, candidates, warnings, _ = planned.get(pk, (None, [], [], {}))
         rows.append(
             Row(

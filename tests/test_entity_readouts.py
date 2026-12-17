@@ -901,3 +901,138 @@ async def test_a_column_reads_the_scalar_its_path_ends_at(
         "readoutTable"
     ]
     assert read["rows"][0]["cells"][0]["value"] == pytest.approx(34000.0)
+
+
+RULED = """
+query R($project: ID!, $draft: ReadoutDraftInput) {
+  readoutTable(project: $project, draft: $draft) {
+    rows {
+      warnings
+      cells { measure value warnings }
+      candidates { id trail { id judged } }
+    }
+  }
+}
+"""
+SAVE_RULES = """
+mutation S($input: SetProjectReadoutInput!) {
+  setProjectReadout(input: $input) { version computedOnly path { steps { origin key } } }
+}
+"""
+
+
+async def test_computed_only_leaves_out_what_rests_on_a_judgement(
+    authenticated_context: HttpContext,
+) -> None:
+    """A table made from the image AND a hand-corrected mask is reached without crossing the
+    judgement, and one is only keyed by that mask: both are left out, and the row says so."""
+    from tests.test_derived_datasets import _derive
+    from tests.test_keyed_by import _create
+
+    ctx = authenticated_context
+    slice_, _, project = await slice_study(ctx)
+    image, _ = await measured_data(ctx, slice_)
+    whole = await seed.create_lens(ctx, image, slices=[])
+
+    async def mask(name: str) -> str:
+        made = await _derive(ctx, name, axes=seed.YX_AXES, shape=[4, 4], lens=whole)
+        assert not made.errors, made.errors
+        return made.data["createArrayDataset"]["id"]
+
+    async def keyed_by(name: str, dataset: str) -> str:
+        made = await _create(
+            ctx,
+            name,
+            [
+                {
+                    "name": "i",
+                    "dtype": "BIGINT",
+                    "role": "COORDINATE",
+                    "axisType": "INDEX",
+                },
+                {
+                    "name": "length_um",
+                    "dtype": "DOUBLE",
+                    "role": "ATTRIBUTE",
+                    "unit": "µm",
+                },
+            ],
+            identified_by={"i": [{"kind": "DATASET", "dataset": dataset}]},
+        )
+        assert not made.errors, made.errors
+        return made.data["createTableDataset"]["id"]
+
+    automatic, corrected = await mask("automatic"), await mask("corrected")
+    fixed = await core_models.ArrayDataset.objects.aget(pk=corrected)
+    await core_models.Transformation.objects.filter(
+        input=fixed.coordinate_system_id
+    ).aupdate(origin="JUDGED")
+    plain, by_hand = await keyed_by("a", automatic), await keyed_by("b", corrected)
+    # Derived from the image and the corrected mask, both COMPUTED edges.
+    for row, sources in ((plain, [image]), (by_hand, [image, fixed])):
+        space = (
+            await core_models.TableDataset.objects.aget(pk=row)
+        ).coordinate_system_id
+        for source in sources:
+            await core_models.Transformation.objects.acreate(
+                kind="UNMAPPABLE",
+                input_id=space,
+                output_id=source.coordinate_system_id,
+                organization=ctx.request.organization,
+            )
+    for magnitude, source in ((1, str(image.pk)), (2, corrected)):
+        await scalar(ctx, magnitude, "µm", kind="DATASET", dataset=source)
+
+    def rules(**step: object) -> dict:
+        return {
+            "path": {
+                "feature": "lesion",
+                "steps": [{"kinds": ["TABLE_DATASET"], **step}],
+            },
+            "measures": [
+                {
+                    "key": "length",
+                    "source": "SCALAR",
+                    "sourceKey": LENGTH,
+                    "aggregate": "COUNT",
+                    "path": {
+                        "feature": "lesion",
+                        "steps": [{"kinds": ["SCALAR_DATASET"]}],
+                    },
+                }
+            ],
+        }
+
+    async def read_with(draft: dict) -> dict:
+        got = await run(ctx, RULED, {"project": project, "draft": draft})
+        return got["readoutTable"]["rows"][0]
+
+    both = await read_with(rules())
+    assert {c["id"] for c in both["candidates"]} == {plain, by_hand}
+    assert both["cells"][0]["value"] == 2
+
+    only = await read_with({**rules(), "computedOnly": True})
+    assert [c["id"] for c in only["candidates"]] == [plain]
+    assert only["warnings"] == ["1 table left out: it rests on a judgement"]
+    assert only["cells"][0]["value"] == 1
+    assert only["cells"][0]["warnings"] == ["1 value left out: it rests on a judgement"]
+
+    hand = rules()
+    hand["path"]["steps"].insert(0, {"origin": "JUDGED"})
+    down = await read_with(hand)
+    assert [c["id"] for c in down["candidates"]] == [by_hand]
+    assert {t["id"]: t["judged"] for t in down["candidates"][0]["trail"]}[corrected]
+
+    async def save(**extra: object) -> dict:
+        return (await run(ctx, SAVE_RULES, {"input": {"project": project, **extra}}))[
+            "setProjectReadout"
+        ]
+
+    # A path saved before steps had an origin: saving it unchanged is no new version.
+    first = await save(**rules())
+    stored = await entity_models.ProjectReadout.objects.aget(project_id=project)
+    assert "origin" not in stored.path["steps"][0]
+    assert (await save(**rules()))["version"] == first["version"]
+    switched = await save(**hand, computedOnly=True)
+    assert switched["version"] == first["version"] + 1 and switched["computedOnly"]
+    assert switched["path"]["steps"][0] == {"origin": "JUDGED", "key": None}

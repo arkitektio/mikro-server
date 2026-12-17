@@ -1029,8 +1029,13 @@ class ProjectReadout(models.Model):
     path = models.JSONField(
         null=True,
         blank=True,
-        help_text="The row path: `{feature, protocol?, steps: [{app?, action?, kinds?, direct}], pick}` -- "
+        help_text="The row path: `{feature, protocol?, steps: [{app?, action?, kinds?, direct, origin?, key?}], pick}` -- "
         "from the data measuring each member down its lineage to the table TABLE columns read; null for none",
+    )
+    computed_only = models.BooleanField(
+        default=False,
+        db_default=False,
+        help_text="Leave out whatever a person judged, and whatever was made from it",
     )
     creator = models.ForeignKey(
         get_user_model(),

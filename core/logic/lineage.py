@@ -31,11 +31,12 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+from collections.abc import Iterable
 from functools import cache
 from typing import TYPE_CHECKING
 
 from django.db import connection
-from django.db.models import Count, Max
+from django.db.models import Count, Max, Q
 
 from core import enums, models
 from core.logic.graph import _KEYING_ORDER, CONTAINERS, MODEL_BY_KEY, Container
@@ -78,6 +79,14 @@ VIA_ANNOTATION_DERIVATION = "A"
 #: ``DerivationShape`` row (the via id). Its own tag, so the two hops one edge makes are two
 #: lineage edges and never one key, and the shapes of one batch edge are one edge each.
 VIA_SHAPE_EDGE = "S"
+#: Shapes a person judged on the data: an ``AnnotationSource`` lens row, one hop per collection
+#: however many shapes it holds. Only where a walk asks (``judged``): it is what was looked at,
+#: never a dependency, so deletes and measurements must not follow it. Sorts after ``T``, so a
+#: derivation edge between the same two wins (:func:`_hops`).
+VIA_JUDGED_ON = "U"
+
+COLLECTION = "annotationcollection"
+JUDGED = enums.OriginChoices.JUDGED.value
 
 
 def model_of(kind: str) -> type:
@@ -132,6 +141,8 @@ class _Source:
     row_pk: str
     #: Position in ``_KEYING_ORDER``: a higher one wins a shared space.
     priority: int
+    #: Whether its rows are lenses (``l`` the base row).
+    lens: bool = False
 
 
 def _source(container: Container, priority: int) -> _Source:
@@ -149,6 +160,7 @@ def _source(container: Container, priority: int) -> _Source:
             root=f"x.{root}",
             row_pk=f"l.{_q('id')}",
             priority=priority,
+            lens=True,
         )
     pk = _q(model._meta.pk.column)
     root = (
@@ -236,6 +248,7 @@ _T = _q(models.Transformation._meta.db_table)
 _FL = _q(models.FileLink._meta.db_table)
 _AD = _q(models.AnnotationSource._meta.db_table)
 _DS = _q(models.DerivationShape._meta.db_table)
+_AN = _q(models.Annotation._meta.db_table)
 
 
 def _transformation_columns() -> dict[str, str]:
@@ -305,12 +318,53 @@ def _shape_arms(n: str, *, down: bool) -> list[str]:
     ]
 
 
-def _step(n: str, *, down: bool) -> str:
+def _lenses_of(kind: str, pk: str) -> str:
+    """Every lens over a container."""
+    return " UNION ALL ".join(
+        f"SELECT {s.row_pk} FROM {s.from_sql} WHERE {kind} = '{s.key}' AND {s.root} = {_as(kind, s.key, pk)}"
+        for s in _sources()
+        if s.lens
+    )
+
+
+def _judged_arms(n: str, *, down: bool) -> list[str]:
+    """The :data:`VIA_JUDGED_ON` hops: data to the collections of shapes judged on one of its
+    lenses, and a collection or a shape back to that data. The via id is the first such row."""
+    child, lens, org, row = (
+        _q(_column(models.AnnotationSource, name))
+        for name in ("child", "source_lens", "organization", "id")
+    )
+    collection, pk = (
+        _q(_column(models.Annotation, name)) for name in ("collection", "id")
+    )
+    if down:
+        return [
+            (
+                f"SELECT '{COLLECTION}'::text, a.{collection}::text, '{VIA_JUDGED_ON}'::text, min(d.{row})::bigint"
+                f" FROM ({_lenses_of(f'{n}.kind', f'{n}.pk')}) sl(id)"
+                f" JOIN {_AD} d ON d.{lens} = sl.id JOIN {_AN} a ON a.{pk} = d.{child}"
+                f" WHERE d.{org} = %(org)s AND ({n}.kind, {n}.pk) <> ('{COLLECTION}', a.{collection}::text)"
+                f" GROUP BY a.{collection}"
+            )
+        ]
+    return [
+        f"SELECT '{s.key}'::text, {s.root}::text, '{VIA_JUDGED_ON}'::text, min(d.{row})::bigint"
+        f" FROM {s.from_sql} JOIN {_AD} d ON d.{lens} = {s.row_pk} JOIN {_AN} a ON a.{pk} = d.{child}"
+        f" WHERE {n}.kind = '{kind}' AND a.{column} = {_as(f'{n}.kind', kind, f'{n}.pk')} AND d.{org} = %(org)s"
+        f" AND ({n}.kind, {n}.pk) <> ('{s.key}', {s.root}::text) GROUP BY {s.root}"
+        for s in _sources()
+        if s.lens
+        for kind, column in ((COLLECTION, collection), (ANNOTATION, pk))
+    ]
+
+
+def _step(n: str, *, down: bool, judged: bool = False) -> str:
     """Every hop out of the frontier row ``n`` in one direction, as ``(kind, pk, via, via_id)``.
 
     Down: the containers whose derivation edges land in one of ``n``'s spaces
     (:func:`derived_containers`), the containers a file was ingested into, the files a
-    container was exported as. Up: the mirror (:func:`derivation_edges`).
+    container was exported as. Up: the mirror (:func:`derivation_edges`). ``judged`` adds
+    :func:`_judged_arms`.
     """
     t = _transformation_columns()
     source = enums.FileLinkDirectionChoices.SOURCE.value
@@ -353,25 +407,31 @@ def _step(n: str, *, down: bool) -> str:
             n, from_file=True, direction=rendition
         )
     arms = " UNION ALL ".join(
-        f"({arm})" for arm in [derivation, *links, *_shape_arms(n, down=down)]
+        f"({arm})"
+        for arm in [
+            derivation,
+            *links,
+            *_shape_arms(n, down=down),
+            *(_judged_arms(n, down=down) if judged else []),
+        ]
     )
     return f"SELECT st.kind, st.pk, st.via, st.via_id FROM ({arms}) st(kind, pk, via, via_id)"
 
 
-def _hops(n: str, *, down: bool, limit: str) -> str:
+def _hops(n: str, *, down: bool, limit: str, judged: bool = False) -> str:
     """One row per neighbour of ``n`` -- its lowest-id hop -- the first ``limit`` of them by hop.
 
     A child is one hop however many edges reach it: a dataset's grid is shared by the dataset,
     its level-0 array and its whole lens, and a fusion names one parent through two lenses.
     """
     return (
-        f"SELECT h.kind, h.pk, h.via, h.via_id FROM (SELECT DISTINCT ON (st.kind, st.pk) st.kind, st.pk, st.via, st.via_id FROM ({_step(n, down=down)}) st"
+        f"SELECT h.kind, h.pk, h.via, h.via_id FROM (SELECT DISTINCT ON (st.kind, st.pk) st.kind, st.pk, st.via, st.via_id FROM ({_step(n, down=down, judged=judged)}) st"
         f" ORDER BY st.kind, st.pk, st.via, st.via_id) h ORDER BY h.via, h.via_id LIMIT {limit}"
     )
 
 
 @cache
-def _walk_sql(down: bool) -> str:
+def _walk_sql(down: bool, judged: bool = False) -> str:
     """One direction of the walk. Rows are ``(kind, pk, depth)`` and the union is ``UNION``, not ``UNION ALL``.
 
     That is what bounds it. A dataset's grid is shared by the dataset, its level-0 array and its
@@ -385,21 +445,21 @@ def _walk_sql(down: bool) -> str:
         " UNION"
         " SELECT s.kind, s.pk, n.depth + 1"
         " FROM walk n"
-        f" CROSS JOIN LATERAL ({_hops('n', down=down, limit='%(fanout)s')}) s"
+        f" CROSS JOIN LATERAL ({_hops('n', down=down, limit='%(fanout)s', judged=judged)}) s"
         " WHERE n.depth < %(depth)s AND (s.kind, s.pk) <> (%(root_kind)s::text, %(root_pk)s::text)"
         ") SELECT kind, pk, depth FROM walk LIMIT %(limit)s"
     )
 
 
 @cache
-def _neighbours_sql() -> str:
+def _neighbours_sql(judged: bool = False) -> str:
     """Every node's first ``fanout + 1`` hops in both directions: the edges among the kept nodes, and whether there is more."""
     return (
         "SELECT n.kind, n.pk, true, s.kind, s.pk, s.via, s.via_id FROM unnest(%(kinds)s::text[], %(pks)s::text[]) AS n(kind, pk)"
-        f" CROSS JOIN LATERAL ({_hops('n', down=True, limit='%(probe)s')}) s"
+        f" CROSS JOIN LATERAL ({_hops('n', down=True, limit='%(probe)s', judged=judged)}) s"
         " UNION ALL "
         "SELECT n.kind, n.pk, false, s.kind, s.pk, s.via, s.via_id FROM unnest(%(kinds)s::text[], %(pks)s::text[]) AS n(kind, pk)"
-        f" CROSS JOIN LATERAL ({_hops('n', down=False, limit='%(probe)s')}) s"
+        f" CROSS JOIN LATERAL ({_hops('n', down=False, limit='%(probe)s', judged=judged)}) s"
     )
 
 
@@ -454,6 +514,11 @@ class LineageNode:
     #: (:func:`derived`) The steps of the path it matched, counted from 1: none for a node
     #: a path only passes through, and more than one where two steps ask the same.
     steps: list[int] = dataclasses.field(default_factory=list)
+    #: COMPUTED or JUDGED: a shape's own, a container's edges', a drawing collection's shapes'.
+    #: None for what was brought in.
+    origin: str | None = None
+    #: It is judged, or something it was made from is (:func:`judgements`).
+    rests_on_judged: bool = False
 
     @property
     def key(self) -> str:
@@ -475,8 +540,10 @@ class LineageEdge:
     label: int | None = None
     #: (SHAPE_DERIVATION) How the child shape came from the parent shape.
     annotation_relation: str | None = None
-    #: (DERIVATION, SHAPE_DERIVATION) COMPUTED or JUDGED.
+    #: (DERIVATION, SHAPE_DERIVATION, JUDGED_ON) COMPUTED or JUDGED.
     origin: str | None = None
+    #: (JUDGED_ON) How many of the child's shapes were judged on the parent.
+    shape_count: int | None = None
     primary: bool = False
     #: The parent's lens this step was computed from: the one whose space a derivation lands
     #: in, the whole lens for an export. None when the parent is a file.
@@ -524,11 +591,12 @@ def _walk(
     limit: int,
     fanout: int,
     org: int,
+    judged: bool = False,
 ) -> tuple[list[tuple], bool]:
     if depth <= 0:
         return [], False
     cursor.execute(
-        _walk_sql(down),
+        _walk_sql(down, judged),
         {
             "root_kind": root[0],
             "root_pk": str(root[1]),
@@ -598,7 +666,7 @@ def _hydrate_shapes(
         row["id"]: row
         for row in models.Annotation.objects.filter(
             pk__in=pks, collection__organization=organization
-        ).values("id", "name", "created_through__task_id")
+        ).values("id", "name", "origin", "created_through__task_id")
     }
     for pk in pks:
         row = rows.get(pk)
@@ -607,6 +675,7 @@ def _hydrate_shapes(
             continue
         node = nodes[(ANNOTATION, pk)]
         node.name = row["name"] or ""
+        node.origin = row["origin"]
         node.task_id = row["created_through__task_id"]
 
 
@@ -803,8 +872,12 @@ def _hydrate_lenses(
             for row in rows
             if landed is not None and row["coordinate_system_id"] == landed
         ]
+        # A judged-on edge comes with its lens when its shapes share one.
+        known = next((row for row in rows if row["id"] == edge.source_lens), None)
         # Two lenses in one space are the whole lens and nothing else: a sliced lens has its own.
-        chosen = whole_of(there) or (there[0] if there else None) or whole_of(rows)
+        chosen = (
+            known or whole_of(there) or (there[0] if there else None) or whole_of(rows)
+        )
         if chosen is not None:
             edge.source_lens = chosen["id"]
             used.setdefault(edge.parent, set()).add(chosen["id"])
@@ -838,6 +911,171 @@ def _hydrate_lenses(
         ]
 
 
+def _holds_judged(pk_sql: str) -> str:
+    """Whether the collection ``pk_sql`` reads holds a judged shape."""
+    return (
+        f"EXISTS (SELECT 1 FROM {_AN} ja WHERE ja.{_q(_column(models.Annotation, 'collection'))} = {pk_sql}"
+        f" AND ja.{_q(_column(models.Annotation, 'origin'))} = '{JUDGED}')"
+    )
+
+
+@cache
+def _judgements_sql() -> str:
+    """Every hop above many nodes, as ``(kind, pk, child kind, child pk, judged)``; a seed has no child.
+
+    A hop is judged when its edge is, when the shape it names is, or when it lands in a
+    collection holding judged shapes and names none of them. No depth: ``UNION`` over a finite
+    set of hops ends by itself.
+    """
+    t_in, t_org, t_origin = (
+        _q(_column(models.Transformation, name))
+        for name in ("input", "organization", "origin")
+    )
+    a_pk, a_origin = (_q(_column(models.Annotation, name)) for name in ("id", "origin"))
+    m_edge, m_shape = (
+        _q(_column(models.DerivationShape, name))
+        for name in ("transformation", "annotation")
+    )
+    shape_judged = f"EXISTS (SELECT 1 FROM {_AN} ja WHERE ja.{a_pk} = {{pk}} AND ja.{a_origin} = '{JUDGED}')"
+    seed = (
+        f"CASE r.kind WHEN '{ANNOTATION}' THEN {shape_judged.format(pk=_as('r.kind', ANNOTATION, 'r.pk'))}"
+        f" WHEN '{COLLECTION}' THEN {_holds_judged(_as('r.kind', COLLECTION, 'r.pk'))} ELSE false END"
+    )
+    hop = (
+        f"CASE st.via WHEN '{VIA_TRANSFORMATION}' THEN"
+        f" EXISTS (SELECT 1 FROM {_T} jt WHERE jt.{_q('id')} = st.via_id AND jt.{t_origin} = '{JUDGED}')"
+        f" OR (st.kind = '{COLLECTION}' AND NOT EXISTS (SELECT 1 FROM {_DS} jm WHERE jm.{m_edge} = st.via_id)"
+        f" AND {_holds_judged(_as('st.kind', COLLECTION, 'st.pk'))})"
+        f" WHEN '{VIA_ANNOTATION_DERIVATION}' THEN {shape_judged.format(pk=_as('st.kind', ANNOTATION, 'st.pk'))}"
+        " ELSE false END"
+    )
+    named = (
+        f"SELECT '{ANNOTATION}'::text, m.{m_shape}::text, EXISTS (SELECT 1 FROM {_AN} ja WHERE ja.{a_pk} = m.{m_shape}"
+        f" AND ja.{a_origin} = '{JUDGED}') FROM ({_own_system_of('n.kind', 'n.pk')}) sys(id)"
+        f" JOIN {_T} t ON t.{t_in} = sys.id AND t.{t_org} = %(org)s"
+        f" JOIN {_DS} m ON m.{m_edge} = t.{_q('id')} AND m.{m_shape} IS NOT NULL"
+    )
+    return (
+        "WITH RECURSIVE walk(kind, pk, child_kind, child_pk, judged) AS ("
+        f" SELECT r.kind, r.pk, NULL::text, NULL::text, {seed} FROM unnest(%(kinds)s::text[], %(pks)s::text[]) AS r(kind, pk)"
+        " UNION"
+        " SELECT s.kind, s.pk, n.kind, n.pk, s.judged FROM walk n CROSS JOIN LATERAL ("
+        f"SELECT st.kind, st.pk, {hop} FROM ({_step('n', down=False)}) st UNION ALL {named}"
+        ") s(kind, pk, judged) WHERE NOT n.judged"
+        ") SELECT kind, pk, child_kind, child_pk, judged FROM walk LIMIT %(rows)s"
+    )
+
+
+@dataclasses.dataclass
+class Judgements:
+    #: Judged by themselves: a judged shape, a collection holding one.
+    own: set[tuple[str, int]]
+    #: Judged, or made from something that is, any number of hops up.
+    resting: set[tuple[str, int]]
+    #: The walk stopped short: a node not in ``resting`` may still rest on one.
+    truncated: bool
+
+
+def judgements(
+    keys: Iterable[tuple[str, int]], *, organization: Organization
+) -> Judgements:
+    """Which of these nodes rest on something a person judged, in one round trip."""
+    seeds = list(dict.fromkeys(keys))
+    if not seeds:
+        return Judgements(set(), set(), truncated=False)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            _judgements_sql(),
+            {
+                "kinds": [kind for kind, _ in seeds],
+                "pks": [str(pk) for _, pk in seeds],
+                "org": organization.pk,
+                "rows": MAX_PATH_ROWS + 1,
+            },
+        )
+        rows = cursor.fetchall()
+    own: set[tuple[str, int]] = set()
+    resting: set[tuple[str, int]] = set()
+    children: dict[tuple[str, int], set[tuple[str, int]]] = {}
+    for kind, pk, child_kind, child_pk, judged in rows[:MAX_PATH_ROWS]:
+        node = (kind, int(pk))
+        if child_kind is None:
+            if judged:
+                own.add(node)
+                resting.add(node)
+            continue
+        child = (child_kind, int(child_pk))
+        children.setdefault(node, set()).add(child)
+        if judged:
+            resting.add(child)
+    queue = list(resting)
+    while queue:
+        for child in children.get(queue.pop(), ()):
+            if child not in resting:
+                resting.add(child)
+                queue.append(child)
+    return Judgements(own, resting, truncated=len(rows) > MAX_PATH_ROWS)
+
+
+def judged_among(keys: Iterable[tuple[str, int]]) -> set[tuple[str, int]]:
+    """The nodes judged themselves: a judged shape, a collection holding one, a container whose edge says so."""
+    by_kind: dict[str, set[int]] = {}
+    for kind, pk in keys:
+        by_kind.setdefault(kind, set()).add(pk)
+    edges = models.Transformation.objects.filter(origin=JUDGED).values("input_id")
+    out: set[tuple[str, int]] = set()
+    for kind, pks in by_kind.items():
+        if kind == FILE:
+            continue
+        rows = model_of(kind).objects.filter(pk__in=pks)
+        if kind == ANNOTATION:
+            held = rows.filter(origin=JUDGED)
+        else:
+            judged = Q(coordinate_system_id__in=edges)
+            if kind == COLLECTION:
+                judged |= Q(
+                    pk__in=models.Annotation.objects.filter(
+                        collection_id__in=pks, origin=JUDGED
+                    ).values("collection_id")
+                )
+            held = rows.filter(judged)
+        out |= {(kind, pk) for pk in held.values_list("pk", flat=True)}
+    return out
+
+
+def _hydrate_judged_on(edges: list[LineageEdge]) -> None:
+    """Each judged-on edge's shape count, and its lens when all its shapes share one."""
+    asked = [edge for edge in edges if edge.via == VIA_JUDGED_ON]
+    if not asked:
+        return
+    child, lens = (
+        _q(_column(models.AnnotationSource, name)) for name in ("child", "source_lens")
+    )
+    collection, pk = (
+        _q(_column(models.Annotation, name)) for name in ("collection", "id")
+    )
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT e.at, count(DISTINCT a.{pk}), count(DISTINCT d.{lens}), min(d.{lens})"
+            " FROM unnest(%(at)s::int[], %(kinds)s::text[], %(pks)s::text[], %(child_kinds)s::text[], %(child_pks)s::text[])"
+            " AS e(at, kind, pk, child_kind, child_pk)"
+            f" CROSS JOIN LATERAL ({_lenses_of('e.kind', 'e.pk')}) sl(id)"
+            f" JOIN {_AD} d ON d.{lens} = sl.id JOIN {_AN} a ON a.{pk} = d.{child}"
+            f" AND (a.{collection} = {_as('e.child_kind', COLLECTION, 'e.child_pk')}"
+            f" OR a.{pk} = {_as('e.child_kind', ANNOTATION, 'e.child_pk')}) GROUP BY e.at",
+            {
+                "at": list(range(len(asked))),
+                "kinds": [edge.parent[0] for edge in asked],
+                "pks": [str(edge.parent[1]) for edge in asked],
+                "child_kinds": [edge.child[0] for edge in asked],
+                "child_pks": [str(edge.child[1]) for edge in asked],
+            },
+        )
+        for at, shapes, lenses, first in cursor.fetchall():
+            asked[at].shape_count = shapes
+            asked[at].source_lens = first if lenses == 1 else None
+
+
 def lineage(
     root: tuple[str, int],
     *,
@@ -846,6 +1084,7 @@ def lineage(
     down: int = 3,
     limit: int = 300,
     fanout: int = 50,
+    judged: bool = False,
 ) -> Lineage:
     """The directed lineage around ``root`` (a ``(container key | "file", pk)``), ``up`` hops of ancestors and ``down`` of descendants.
 
@@ -854,6 +1093,7 @@ def lineage(
     datasets' axes, shapes and dtypes. ``truncated`` says the walk stopped at ``limit``; a node
     whose hops were cut off -- by depth, by ``fanout``, or by ``limit`` -- says so in
     ``has_more_up`` / ``has_more_down``, and asking again rooted there continues from it.
+    ``judged`` also walks :data:`VIA_JUDGED_ON`.
     """
     _assert_direct_scoping()
     up, down = max(0, min(up, MAX_DEPTH)), max(0, min(down, MAX_DEPTH))
@@ -866,10 +1106,24 @@ def lineage(
     }
     with connection.cursor() as cursor:
         down_rows, down_cut = _walk(
-            cursor, root, down=True, depth=down, limit=limit, fanout=fanout, org=org
+            cursor,
+            root,
+            down=True,
+            depth=down,
+            limit=limit,
+            fanout=fanout,
+            org=org,
+            judged=judged,
         )
         up_rows, up_cut = _walk(
-            cursor, root, down=False, depth=up, limit=limit, fanout=fanout, org=org
+            cursor,
+            root,
+            down=False,
+            depth=up,
+            limit=limit,
+            fanout=fanout,
+            org=org,
+            judged=judged,
         )
 
         # Many paths can reach one node; it is drawn once, at its nearest.
@@ -893,7 +1147,7 @@ def lineage(
             down_cut = True
 
     ordered_nodes, ordered_edges = _assemble(
-        nodes, organization=organization, fanout=fanout
+        nodes, organization=organization, fanout=fanout, judged=judged
     )
     return Lineage(
         nodes=ordered_nodes, edges=ordered_edges, truncated=down_cut or up_cut
@@ -905,6 +1159,7 @@ def _assemble(
     *,
     organization: Organization,
     fanout: int,
+    judged: bool = False,
 ) -> tuple[list[LineageNode], list[LineageEdge]]:
     """The graph among ``nodes``: every edge between two of them, each node's and edge's detail.
 
@@ -915,7 +1170,7 @@ def _assemble(
     org = organization.pk
     with connection.cursor() as cursor:
         cursor.execute(
-            _neighbours_sql(),
+            _neighbours_sql(judged),
             {
                 "kinds": [kind for kind, _ in nodes],
                 "pks": [str(pk) for _, pk in nodes],
@@ -987,6 +1242,8 @@ def _assemble(
     transformation_ids = [
         edge.via_id for edge in edges.values() if edge.via == VIA_TRANSFORMATION
     ] + [row["transformation_id"] for row in members.values()]
+    # A node's own edge even where its parent is left out: what says its origin.
+    transformation_ids += list(first_derivation.values())
     link_ids = [edge.via_id for edge in edges.values() if edge.via == VIA_FILE_LINK]
     derivation_ids = [
         edge.via_id for edge in edges.values() if edge.via == VIA_ANNOTATION_DERIVATION
@@ -1066,6 +1323,10 @@ def _assemble(
             edge.task_id = (
                 row.get("created_through__task_id") or nodes[edge.child].task_id
             )
+        elif edge.via == VIA_JUDGED_ON:
+            # No task: its shapes may come from many.
+            edge.kind = "JUDGED_ON"
+            edge.origin = JUDGED
         else:
             row = links.get(edge.via_id, {})
             edge.kind = (
@@ -1081,6 +1342,15 @@ def _assemble(
                 row.get("created_through__task_id") or nodes[edge.child].task_id
             )
 
+    judgement = judgements(nodes, organization=organization)
+    for key, node in nodes.items():
+        node.rests_on_judged = key in judgement.resting
+        if key in first_derivation:
+            node.origin = transformations.get(first_derivation[key], {}).get("origin")
+        elif key[0] == COLLECTION and key in judgement.own:
+            node.origin = JUDGED
+
+    _hydrate_judged_on(list(edges.values()))
     _hydrate_arrays(nodes)
     _hydrate_creators(nodes)
     _hydrate_actions(list(edges.values()))
@@ -1143,8 +1413,8 @@ ROOT_PATH_DEPTH = 8
 
 #: A row of the path walk: a node, as ``(kind, pk)``, and how many steps were met on the way.
 _PathState = tuple[str, int, int]
-#: Which of a step's fields are set: app, action, kinds, direct, key.
-StepShape = tuple[bool, bool, bool, bool, bool]
+#: Which of a step's fields are set: app, action, kinds, direct, key, origin.
+StepShape = tuple[bool, bool, bool, bool, bool, bool]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1154,7 +1424,9 @@ class PathStep:
     ``app`` is an app's identifier and ``action`` an action's hash, both read off the node's
     creation record (:func:`_creation_sql`) -- the app the lineage names on a node, and the
     action of the task that made it. ``kinds`` are node kinds. ``key`` is what the app called
-    the output (a derived container's key). Every field set must hold; none
+    the output (a derived container's key). ``origin`` is the hop's into it: a file's
+    conversion has none, and only JUDGED steps reach the shapes judged on data
+    (:data:`VIA_JUDGED_ON`). Every field set must hold; none
     set matches anything. The node may lie any number of hops below the one the previous step
     matched (the root, for the first), past nodes that match nothing -- a file's conversion, a
     pyramid level -- unless ``direct``: then it is the very next hop.
@@ -1165,6 +1437,7 @@ class PathStep:
     kinds: tuple[str, ...] | None = None
     direct: bool = False
     key: str | None = None
+    origin: str | None = None
 
     @property
     def shape(self) -> StepShape:
@@ -1175,6 +1448,7 @@ class PathStep:
             self.kinds is not None,
             self.direct,
             self.key is not None,
+            self.origin is not None,
         )
 
     def params(self, index: int) -> dict[str, str | list[str]]:
@@ -1182,6 +1456,7 @@ class PathStep:
             **({f"step{index}_app": self.app} if self.app is not None else {}),
             **({f"step{index}_action": self.action} if self.action is not None else {}),
             **({f"step{index}_key": self.key} if self.key is not None else {}),
+            **({f"step{index}_origin": self.origin} if self.origin is not None else {}),
             **(
                 {f"step{index}_kinds": list(self.kinds)}
                 if self.kinds is not None
@@ -1190,10 +1465,32 @@ class PathStep:
         }
 
 
+def crosses_judged(steps: Iterable[PathStep]) -> bool:
+    """Whether a path walks :data:`VIA_JUDGED_ON`: only one that asks for judged data does."""
+    return any(step.origin == JUDGED for step in steps)
+
+
+def _hop_origin_sql(hop: str) -> str:
+    """COMPUTED or JUDGED of the hop ``hop`` (with ``via`` and ``via_id``); NULL for a file link."""
+    t_origin = _q(_column(models.Transformation, "origin"))
+    row = _q("id")
+    return (
+        f"CASE {hop}.via"
+        f" WHEN '{VIA_TRANSFORMATION}' THEN (SELECT o.{t_origin} FROM {_T} o WHERE o.{row} = {hop}.via_id)"
+        f" WHEN '{VIA_SHAPE_EDGE}' THEN (SELECT o.{t_origin} FROM {_DS} m JOIN {_T} o"
+        f" ON o.{row} = m.{_q(_column(models.DerivationShape, 'transformation'))} WHERE m.{row} = {hop}.via_id)"
+        f" WHEN '{VIA_ANNOTATION_DERIVATION}' THEN (SELECT c.{_q(_column(models.Annotation, 'origin'))} FROM {_AD} d"
+        f" JOIN {_AN} c ON c.{row} = d.{_q(_column(models.AnnotationSource, 'child'))} WHERE d.{row} = {hop}.via_id)"
+        f" WHEN '{VIA_JUDGED_ON}' THEN '{JUDGED}' END"
+    )
+
+
 def _path_step_sql(index: int, shape: StepShape) -> str:
     """Whether the hop ``s`` (a node as ``(kind, pk)``) is what step ``index`` asks."""
-    app, action, kinds, _direct, keyed = shape
+    app, action, kinds, _direct, keyed, origin = shape
     clauses = []
+    if origin:
+        clauses.append(f"{_hop_origin_sql('s')} = %(step{index}_origin)s")
     if kinds:
         clauses.append(f"s.kind = ANY(%(step{index}_kinds)s::text[])")
     if keyed:
@@ -1221,7 +1518,7 @@ def _path_step_sql(index: int, shape: StepShape) -> str:
 
 
 @cache
-def _path_sql(shape: tuple[StepShape, ...], seed: str) -> str:
+def _path_sql(shape: tuple[StepShape, ...], seed: str, judged: bool = False) -> str:
     """The walk down from ``seed`` (a ``SELECT`` of one ``(kind, pk)``) along a path of steps, as a ``WITH`` clause.
 
     A row is a state: a node, how many steps of the path are met on the way to it, and the
@@ -1245,7 +1542,7 @@ def _path_sql(shape: tuple[StepShape, ...], seed: str) -> str:
         " UNION"
         " SELECT s.kind, s.pk, nx.step, n.depth + 1, n.kind, n.pk, n.step"
         " FROM walk n"
-        f" CROSS JOIN LATERAL ({_hops('n', down=True, limit='%(fanout)s')}) s"
+        f" CROSS JOIN LATERAL ({_hops('n', down=True, limit='%(fanout)s', judged=judged)}) s"
         f" CROSS JOIN LATERAL (SELECT n.step + 1 WHERE CASE n.step {advance} ELSE false END"
         f" UNION ALL SELECT n.step WHERE {stay}) nx(step)"
         f" WHERE n.step < {steps} AND n.depth < %(depth)s"
@@ -1260,6 +1557,7 @@ def _walk_path(
     organization: Organization,
     depth: int,
     fanout: int,
+    judged: bool,
 ) -> tuple[dict[_PathState, int], dict[_PathState, set[_PathState]], bool]:
     """The path walk from ``root``: each state's nearest depth, its parent states, and whether it was cut short."""
     depth = max(1, min(depth, MAX_DEPTH))
@@ -1271,6 +1569,7 @@ def _walk_path(
         conversions_sql("%(root_pk)s")
         if from_file
         else "SELECT %(root_kind)s::text, %(root_pk)s::text",
+        judged,
     )
     params: dict[str, str | int | list[str]] = {
         "root_kind": root[0],
@@ -1331,7 +1630,12 @@ def path_matches(
         return PathMatches(trails={root: [root]}, truncated=False)
     path = tuple(steps[:MAX_STEPS])
     nearest, parents, truncated = _walk_path(
-        root, path, organization=organization, depth=depth, fanout=fanout
+        root,
+        path,
+        organization=organization,
+        depth=depth,
+        fanout=fanout,
+        judged=crosses_judged(path),
     )
     trails: dict[tuple[str, int], list[tuple[str, int]]] = {}
     for state in sorted(
@@ -1360,6 +1664,7 @@ def derived(
     depth: int = 8,
     limit: int = 300,
     fanout: int = 50,
+    judged: bool = False,
 ) -> Lineage:
     """What was made from ``root`` along a path: every node on a way down from it that meets ``steps`` in order.
 
@@ -1370,14 +1675,21 @@ def derived(
     among them. No steps is one step that matches anything: everything made from the root.
     ``depth`` bounds the whole way; ``limit`` the nodes drawn, nearest first, which sets
     ``truncated``, as does a walk that visited ``MAX_PATH_ROWS`` states. One walk, then what
-    :func:`lineage` costs to draw.
+    :func:`lineage` costs to draw. ``judged`` walks :data:`VIA_JUDGED_ON`, as a step asking
+    for JUDGED does by itself.
     """
     _assert_direct_scoping()
     limit, fanout = max(1, min(limit, MAX_LIMIT)), max(1, min(fanout, MAX_FANOUT))
     path = tuple(steps[:MAX_STEPS]) or (PathStep(),)
     root = (root[0], int(root[1]))
+    judged = judged or crosses_judged(path)
     nearest, parents, truncated = _walk_path(
-        root, path, organization=organization, depth=depth, fanout=fanout
+        root,
+        path,
+        organization=organization,
+        depth=depth,
+        fanout=fanout,
+        judged=judged,
     )
 
     # Every state a match was reached through: each was itself reached from the root.
@@ -1411,7 +1723,7 @@ def derived(
         truncated = True
 
     ordered_nodes, ordered_edges = _assemble(
-        nodes, organization=organization, fanout=fanout
+        nodes, organization=organization, fanout=fanout, judged=judged
     )
     return Lineage(nodes=ordered_nodes, edges=ordered_edges, truncated=truncated)
 
@@ -1895,6 +2207,7 @@ def _root_arm_filters(
     shape: tuple[str, ...],
     semantic: bool = False,
     path: tuple[StepShape, ...] = (),
+    judged: bool = False,
 ) -> list[str] | None:
     """The extra conditions on one kind's arm, or ``None`` when the filter rules the kind out."""
     pk = f"x.{_q(model._meta.pk.column)}"
@@ -1905,7 +2218,7 @@ def _root_arm_filters(
         seed = (
             conversions_sql(pk) if key == FILE else f"SELECT '{key}'::text, {pk}::text"
         )
-        walk = _path_sql(path, seed)
+        walk = _path_sql(path, seed, judged)
         clauses.append(
             f"EXISTS ({walk} SELECT 1 FROM walk WHERE walk.step = {len(path)})"
         )
@@ -1973,6 +2286,7 @@ def _roots_sql(
     shape: tuple[str, ...] = (),
     semantic: bool = False,
     path: tuple[StepShape, ...] = (),
+    judged: bool = False,
 ) -> str | None:
     """The newest nodes with no up-hop, across ``kinds``, as ``(kind, pk, created_at)``.
 
@@ -1989,7 +2303,7 @@ def _roots_sql(
     arms = []
     for key in kinds:
         model = models.File if key == FILE else MODEL_BY_KEY[key]
-        extra = _root_arm_filters(key, model, shape, semantic, path)
+        extra = _root_arm_filters(key, model, shape, semantic, path, judged)
         if extra is None:
             continue
         table = _q(model._meta.db_table)
@@ -2072,7 +2386,17 @@ def roots(
         params.update(step.params(index))
     if path:
         params.update(depth=ROOT_PATH_DEPTH, fanout=MAX_FANOUT)
-    sql = _roots_sql(wanted, shape, semantic, path) if wanted else None
+    sql = (
+        _roots_sql(
+            wanted,
+            shape,
+            semantic,
+            path,
+            crosses_judged((filters.derived or ())[:MAX_STEPS]),
+        )
+        if wanted
+        else None
+    )
     if sql is None:
         return []
     if filters.datasets is not None:

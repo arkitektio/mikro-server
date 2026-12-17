@@ -97,6 +97,8 @@ def path_of(path: ReadoutPathInput | None) -> dict | None:
                 "action": step.action,
                 "kinds": [k.value for k in step.kinds] if step.kinds else None,
                 "direct": step.direct,
+                "origin": step.origin.value if step.origin else None,
+                "key": step.key,
             }
             for step in path.steps
         ],
@@ -204,6 +206,9 @@ def measures_of(items: list[ReadoutMeasureInput]) -> list[dict]:
     ]
 
 
+COMPUTED_ONLY_DESCRIPTION = "Leave out every value, table and mark a person judged or that was made from something judged, however far up. The cells and rows say how many were"
+
+
 @strawberry.input(
     description="Readout rules nobody saved, to read before saving: its rows (a slot's members, down `path`) and its measures"
 )
@@ -211,3 +216,6 @@ class ReadoutDraftInput:
     slot: str | None = None
     measures: list[ReadoutMeasureInput]
     path: ReadoutPathInput | None = None
+    computed_only: bool = strawberry.field(
+        default=False, description=COMPUTED_ONLY_DESCRIPTION
+    )

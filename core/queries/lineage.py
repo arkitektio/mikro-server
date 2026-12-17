@@ -64,6 +64,7 @@ def lineage(
     down: int = 3,
     limit: int = 300,
     fanout: int = 50,
+    judged_shapes: bool = False,
 ) -> Lineage:
     """The directed lineage around one container or file; see :func:`core.logic.lineage.lineage`.
 
@@ -80,6 +81,7 @@ def lineage(
         down=down,
         limit=limit,
         fanout=fanout,
+        judged=judged_shapes,
     )
     return _lineage_answer(f"{kind}:{instance.pk}", result)
 
@@ -91,6 +93,7 @@ def derived_lineage(
     depth: int = 8,
     limit: int = 300,
     fanout: int = 50,
+    judged_shapes: bool = False,
 ) -> Lineage:
     """What was made from one container or file along a path; see :func:`core.logic.lineage.derived`."""
     kind = LineageNodeKind(start.kind).value
@@ -102,6 +105,7 @@ def derived_lineage(
         depth=depth,
         limit=limit,
         fanout=fanout,
+        judged=judged_shapes,
     )
     return _lineage_answer(f"{kind}:{instance.pk}", result)
 
@@ -119,6 +123,7 @@ def _path(
             else None,
             direct=step.direct,
             key=step.key or None,
+            origin=step.origin.value if step.origin else None,
         )
         for step in steps or []
     )
@@ -180,6 +185,8 @@ def _lineage_answer(root: str, result: lineage_logic.Lineage) -> Lineage:
                 if node.creator is not None
                 else None,
                 steps=node.steps,
+                origin=enums.Origin(node.origin) if node.origin else None,
+                rests_on_judged=node.rests_on_judged,
             )
             for node in result.nodes
         ],
@@ -202,6 +209,7 @@ def _lineage_answer(root: str, result: lineage_logic.Lineage) -> Lineage:
                 if edge.annotation_relation
                 else None,
                 origin=enums.Origin(edge.origin) if edge.origin else None,
+                shape_count=edge.shape_count,
                 primary=edge.primary,
                 source_lens=str(edge.source_lens) if edge.source_lens else None,
                 action=LineageAction(

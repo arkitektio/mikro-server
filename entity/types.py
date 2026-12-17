@@ -50,6 +50,7 @@ from entity import (
 )
 from entity.identity_types import Identity, identity_of
 from entity.inputs import (
+    COMPUTED_ONLY_DESCRIPTION,
     ReadoutDraftInput,
     ReadoutInsideInput,
     ReadoutPathInput,
@@ -2225,6 +2226,10 @@ class ReadoutPathStep:
     action: str | None = strawberry.field(description="An action's hash")
     kinds: list[LineageNodeKind] | None
     direct: bool = strawberry.field(description="The very next hop only")
+    origin: core_enums.Origin | None = strawberry.field(
+        description="Only COMPUTED or only JUDGED"
+    )
+    key: str | None = strawberry.field(description="What its app called the output")
 
 
 @strawberry.type(
@@ -2251,6 +2256,10 @@ class ReadoutPath:
                     if step["kinds"]
                     else None,
                     direct=step["direct"],
+                    origin=core_enums.Origin(step["origin"])
+                    if step.get("origin")
+                    else None,
+                    key=step.get("key"),
                 )
                 for step in spec["steps"]
             ],
@@ -2267,6 +2276,7 @@ class ProjectReadout:
     slot: str | None
     measures: list[ReadoutMeasure]
     path: ReadoutPath | None
+    computed_only: bool = strawberry.field(description=COMPUTED_ONLY_DESCRIPTION)
     creator: User | None
     created_at: datetime.datetime
 
@@ -2278,6 +2288,7 @@ class ProjectReadout:
             slot=row.slot,
             measures=[ReadoutMeasure.of(m) for m in row.measures],
             path=ReadoutPath.of(row.path),
+            computed_only=row.computed_only,
             creator=cast("User | None", row.creator),
             created_at=row.created_at,
         )
@@ -2304,6 +2315,7 @@ class ReadoutTrailNode:
     kind: LineageNodeKind
     id: strawberry.ID
     name: str
+    judged: bool = strawberry.field(description="Whether a person judged it")
 
 
 @strawberry.type(
@@ -2404,14 +2416,19 @@ def readout_values(
     path: ReadoutPathInput | None = None,
     inside: ReadoutInsideInput | None = None,
     slot: str | None = None,
+    computed_only: bool = False,
 ) -> ReadoutValues:
     found = get_for_org(models.Project, info, pk=project)
     if (path is None) == (inside is None):
         raise ValueError("Ask what lies down a path, or inside the data: one of them")
     got = (
-        readouts.inside_options(info, found, slot, str(inside.kind), inside.feature)
+        readouts.inside_options(
+            info, found, slot, str(inside.kind), inside.feature, computed_only
+        )
         if inside is not None
-        else readouts.value_options(info, found, slot, path_of(path) or {})
+        else readouts.value_options(
+            info, found, slot, path_of(path) or {}, computed_only
+        )
     )
     return ReadoutValues(
         options=ReadoutPathOptions(
@@ -2520,7 +2537,12 @@ def readout_table(
         offset,
         limit,
         int(after) if after is not None else None,
-        draft=(draft.slot, measures_of(draft.measures), path_of(draft.path))
+        draft=readouts.Draft(
+            draft.slot,
+            measures_of(draft.measures),
+            path_of(draft.path),
+            draft.computed_only,
+        )
         if draft is not None
         else None,
     )
@@ -2546,6 +2568,8 @@ def readout_table(
         ):
             names[(kind, pk)] = name or ""
 
+    judged = lineage_logic.judged_among(node for f in founds for node in f.trail)
+
     coded = found.coded
     numbers: dict[int, int] = {}
 
@@ -2569,6 +2593,7 @@ def readout_table(
                     kind=LineageNodeKind(kind),
                     id=strawberry.ID(str(pk)),
                     name="" if coded else names.get((kind, pk), ""),
+                    judged=(kind, pk) in judged,
                 )
                 for kind, pk in f.trail
             ],

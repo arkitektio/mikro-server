@@ -49,7 +49,8 @@ made from a shape (refined, converted, split, merged) is neither: it names its s
 read as `Annotation.derivedFrom` / `derivedAnnotations`), **never an edge** -- a refinement inside one
 collection would be a space's edge to itself, and the placement walks would take it for the
 collection's primary parent. The `lineage` walk reaches a shape only from a shape (`kind: ANNOTATION`
-roots and SHAPE_DERIVATION hops; its pks are text, because a shape's is a UUID). A lens is
+roots and SHAPE_DERIVATION hops), and, only with `judged`, data's drawn collections (JUDGED_ON): deletes and
+measurements never ask, since a judged-on lens is what was looked at, not a dependency. A lens is
 reached across a polymorphic foreign key: prefetch it (`Lens.objects.with_sources()`), never
 `select_related` it, or you get the base row. Every kind is hosted *and announced*
 (`mikro_server/contract.py`, `mikro_server/service.py`), described in its container's

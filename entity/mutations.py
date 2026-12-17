@@ -43,6 +43,7 @@ from entity.identity_types import (
     PersonIdentifierInput,
 )
 from entity.inputs import (
+    COMPUTED_ONLY_DESCRIPTION,
     KindIdentifierInput,
     ReadoutMeasureInput,
     ReadoutPathInput,
@@ -1127,6 +1128,9 @@ class SetProjectReadoutInput:
         default=None,
         description="Its rows as a path down each member's measured data, to the table its TABLE columns read",
     )
+    computed_only: bool = strawberry.field(
+        default=False, description=COMPUTED_ONLY_DESCRIPTION
+    )
 
 
 def set_project_readout(
@@ -1135,7 +1139,12 @@ def set_project_readout(
     project = get_for_org(models.Project, info, pk=input.project)
     return types.ProjectReadout.of(
         readouts.set_readout(
-            info, project, input.slot, measures_of(input.measures), path_of(input.path)
+            info,
+            project,
+            input.slot,
+            measures_of(input.measures),
+            path_of(input.path),
+            computed_only=input.computed_only,
         )
     )
 

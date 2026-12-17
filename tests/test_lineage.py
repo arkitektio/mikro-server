@@ -1218,3 +1218,202 @@ async def test_a_list_narrows_to_the_app_it_was_made_with(
     assert not offered.errors, offered.errors
     assert offered.data is not None
     assert offered.data["createdWithApps"] == [{"identifier": "static_app", "count": 1}]
+
+
+JUDGED = """
+query J($start: LineageRootInput!, $up: Int! = 0, $down: Int! = 5, $judged: Boolean! = true) {
+  lineage(start: $start, up: $up, down: $down, judgedShapes: $judged) {
+    nodes { key origin restsOnJudged }
+    edges { kind source target origin primary shapeCount sourceLens taskId }
+  }
+}
+"""
+JUDGED_PATH = """
+query P($start: LineageRootInput!, $steps: [LineageStepInput!]) {
+  derivedLineage(start: $start, steps: $steps) { nodes { key steps } }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_what_a_person_judged_on_data_is_below_it_only_when_asked(
+    authenticated_context: HttpContext,
+) -> None:
+    """Shapes drawn on an image hang below it as one edge per collection, with what was made
+    of them; a delete never follows that hop, and a judgement is known past the answer."""
+    from tests.test_lineage_deletes import PREFLIGHT_DATASET
+
+    ctx = authenticated_context
+
+    async def run(query: str, variables: dict) -> dict:
+        result = await schema.execute(
+            query, context_value=ctx, variable_values=variables
+        )
+        assert not result.errors, result.errors
+        return result.data
+
+    image = await seed.create_array_dataset(
+        ctx, "Stained", axes=seed.YX_AXES, shapes=[[64, 64]]
+    )
+    lens = await seed.create_lens(ctx, image)
+    scene = await seed.create_scene(ctx)
+    looked_at = [{"lens": str(lens.pk)}]
+    drawn = (
+        await run(
+            "mutation B($input: CreateAnnotationsInput!) { createAnnotations(input: $input) { id collection { id } } }",
+            {
+                "input": {
+                    "scene": str(scene.pk),
+                    "annotations": [
+                        {
+                            "kind": "POINT",
+                            "vectors": [[0, 0, at]],
+                            "judgedFrom": looked_at,
+                        }
+                        for at in (1.0, 2.0)
+                    ],
+                }
+            },
+        )
+    )["createAnnotations"]
+    collection = f"annotationcollection:{drawn[0]['collection']['id']}"
+    count = (
+        await run(
+            "mutation S($input: ScalarInput!) { createScalarDataset(input: $input) { id } }",
+            {
+                "input": {
+                    "key": "org/soma_gap",
+                    "magnitude": 4,
+                    "unit": "µm",
+                    "judgedFrom": [
+                        {"kind": "ANNOTATION", "annotation": drawn[0]["id"]}
+                    ],
+                }
+            },
+        )
+    )["createScalarDataset"]["id"]
+    corrected = await _derived(ctx, "corrected", lens=lens)
+    row = await sync_to_async(models.ArrayDataset.objects.get)(pk=corrected)
+    await models.Transformation.objects.filter(input=row.coordinate_system_id).aupdate(
+        origin="JUDGED"
+    )
+    cleaned = await _derived(ctx, "cleaned", lens=await seed.create_lens(ctx, row))
+
+    root = {"kind": "DATASET", "id": str(image.pk)}
+    top, fixed, clean, value = (
+        f"dataset:{image.pk}",
+        f"dataset:{corrected}",
+        f"dataset:{cleaned}",
+        f"scalardataset:{count}",
+    )
+    plain = (await run(JUDGED, {"start": root, "judged": False}))["lineage"]
+    assert {n["key"] for n in plain["nodes"]} == {top, fixed, clean}
+
+    asked = (await run(JUDGED, {"start": root}))["lineage"]
+    assert {n["key"]: (n["origin"], n["restsOnJudged"]) for n in asked["nodes"]} == {
+        top: (None, False),
+        collection: ("JUDGED", True),
+        value: ("JUDGED", True),
+        fixed: ("JUDGED", True),
+        clean: ("COMPUTED", True),
+    }
+    edges = {(e["source"], e["target"]): e for e in asked["edges"]}
+    assert edges[(top, collection)] == {
+        "kind": "JUDGED_ON",
+        "source": top,
+        "target": collection,
+        "origin": "JUDGED",
+        "primary": False,
+        "shapeCount": 2,
+        "sourceLens": str(lens.pk),
+        "taskId": None,
+    }
+    assert (collection, value) in edges
+
+    up = (
+        await run(
+            JUDGED,
+            {"start": {"kind": "ANNOTATION", "id": drawn[0]["id"]}, "up": 1, "down": 0},
+        )
+    )["lineage"]
+    assert {n["key"] for n in up["nodes"]} == {top, f"annotation:{drawn[0]['id']}"}
+
+    alone = (
+        await run(JUDGED, {"start": {"kind": "DATASET", "id": cleaned}, "down": 0})
+    )["lineage"]["nodes"]
+    assert alone == [{"key": clean, "origin": "COMPUTED", "restsOnJudged": True}]
+
+    async def matched(*steps: dict) -> set[str]:
+        found = await run(JUDGED_PATH, {"start": root, "steps": list(steps)})
+        return {
+            n["key"]
+            for n in found["derivedLineage"]["nodes"]
+            if len(steps) in n["steps"]
+        }
+
+    assert await matched({"origin": "JUDGED"}) == {collection, value, fixed}
+    assert await matched({"origin": "COMPUTED"}) == {clean}
+    assert await matched({"origin": "JUDGED"}, {"origin": "COMPUTED"}) == {clean}
+
+    going = (await run(PREFLIGHT_DATASET, {"id": str(image.pk)}))[
+        "preflightDeleteArrayDataset"
+    ]
+    assert {c["key"] for c in going["casualties"]} == {fixed, clean}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_derivation_edge_wins_over_judged_on(
+    authenticated_context: HttpContext,
+) -> None:
+    """A collection derived from an image, holding a shape judged on it, stays its primary child."""
+    ctx = authenticated_context
+    image = await seed.create_array_dataset(
+        ctx, "Stained", axes=seed.YX_AXES, shapes=[[64, 64]]
+    )
+    lens = await seed.create_lens(ctx, image)
+    result = await schema.execute(
+        "mutation C($input: CreateDerivedAnnotationCollectionInput!) { createDerivedAnnotationCollection(input: $input) { id } }",
+        context_value=ctx,
+        variable_values={
+            "input": {
+                "key": "spots",
+                "derivedFrom": [
+                    {
+                        "kind": "LENS",
+                        "lens": str(lens.pk),
+                        "transform": {"kind": "IDENTITY"},
+                    }
+                ],
+                "axes": [
+                    {"name": "y", "type": "SPACE"},
+                    {"name": "x", "type": "SPACE"},
+                ],
+            }
+        },
+    )
+    assert not result.errors, result.errors
+    collection = result.data["createDerivedAnnotationCollection"]["id"]
+    drawn = await schema.execute(
+        "mutation A($input: CreateAnnotationInput!) { createAnnotation(input: $input) { id } }",
+        context_value=ctx,
+        variable_values={
+            "input": {
+                "collection": collection,
+                "kind": "POINT",
+                "vectors": [[1.0, 1.0]],
+                "judgedFrom": [{"lens": str(lens.pk)}],
+            }
+        },
+    )
+    assert not drawn.errors, drawn.errors
+
+    walked = await schema.execute(
+        JUDGED,
+        context_value=ctx,
+        variable_values={"start": {"kind": "DATASET", "id": str(image.pk)}},
+    )
+    assert not walked.errors, walked.errors
+    (edge,) = walked.data["lineage"]["edges"]
+    assert edge["kind"] == "DERIVATION" and edge["primary"]

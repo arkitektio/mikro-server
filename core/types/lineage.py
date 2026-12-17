@@ -39,7 +39,7 @@ class LineageNodeKind(str, Enum):
 
 
 @strawberry.enum(
-    description="What a lineage edge records: a derivation (between containers, or from a shape to data computed along or within it), an ingest, an export, or a shape made from a shape"
+    description="What a lineage edge records: a derivation (between containers, or from a shape to data computed along or within it), an ingest, an export, a shape made from a shape, or shapes a person judged on data (only where `judgedShapes` asks)"
 )
 class LineageEdgeKind(str, Enum):
     """A derivation edge, a file link in one of its two directions, or a shape -> shape link."""
@@ -48,6 +48,7 @@ class LineageEdgeKind(str, Enum):
     INGEST = "INGEST"
     EXPORT = "EXPORT"
     SHAPE_DERIVATION = "SHAPE_DERIVATION"
+    JUDGED_ON = "JUDGED_ON"
 
 
 @strawberry.input(description="The node a lineage walk starts from")
@@ -74,6 +75,10 @@ class LineageStepInput:
     key: scalars.DerivationKey | None = strawberry.field(
         default=None,
         description="Created with this key: what its app called the output (`mask`). Roots carry `root`",
+    )
+    origin: enums.Origin | None = strawberry.field(
+        default=None,
+        description="Made from the step before it by a function (COMPUTED) or a person (JUDGED); a file's conversion is neither. A path asking for JUDGED anywhere also reaches the shapes judged on data, by their collection",
     )
     direct: bool = strawberry.field(
         default=False,
@@ -246,6 +251,14 @@ class LineageNode:
         default_factory=list,
         description="(`derivedLineage`) The steps of the path it matched, counted from 1: empty for a node a path only passes through, and for every node of `lineage`",
     )
+    origin: enums.Origin | None = strawberry.field(
+        default=None,
+        description="COMPUTED by a function or JUDGED by a person; a collection of drawn shapes is JUDGED. Null for what was brought in",
+    )
+    rests_on_judged: bool = strawberry.field(
+        default=False,
+        description="Whether it is JUDGED, or something it was made from is, any number of hops up -- past what this answer holds",
+    )
 
 
 @kante.type(
@@ -256,7 +269,7 @@ class LineageEdge:
         description="Unique within the lineage and stable across walks"
     )
     kind: LineageEdgeKind = strawberry.field(
-        description="A derivation between containers or out of a shape, an ingest from a file, an export to one, or a shape made from a shape"
+        description="A derivation between containers or out of a shape, an ingest from a file, an export to one, a shape made from a shape, or shapes judged on data"
     )
     source: strawberry.ID = strawberry.field(description="The parent's node key")
     target: strawberry.ID = strawberry.field(description="The child's node key")
@@ -279,7 +292,10 @@ class LineageEdge:
         description="(SHAPE_DERIVATION) How the child shape was made from the parent shape"
     )
     origin: enums.Origin | None = strawberry.field(
-        description="(DERIVATION, SHAPE_DERIVATION) COMPUTED by a function or JUDGED by a person"
+        description="(DERIVATION, SHAPE_DERIVATION, JUDGED_ON) COMPUTED by a function or JUDGED by a person"
+    )
+    shape_count: int | None = strawberry.field(
+        description="(JUDGED_ON) How many of the child's shapes were judged on the parent"
     )
     primary: bool = strawberry.field(
         description="(DERIVATION) Whether this is the child's primary parent: the first edge its creator declared, the one that places it"
