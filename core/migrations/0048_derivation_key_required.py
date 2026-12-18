@@ -3,7 +3,6 @@
 from django.db import migrations, models
 from django.db.backends.base.schema import BaseDatabaseSchemaEditor
 from django.db.migrations.state import StateApps
-from django.db.models import OuterRef, Subquery
 
 KEYED = (
     "annotationcollection",
@@ -16,24 +15,18 @@ KEYED = (
 )
 
 
-def key_existing_rows(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -> None:
-    """Rows from before keys: `root`, or `backfill-<action>-<n>` per task output."""
-    if not any(
-        apps.get_model("core", m).objects.filter(key__isnull=True).exists()
-        for m in KEYED
-    ):
-        return
-    # The live code knows which rows have a parent; fresh databases never get here.
-    from core.logic.derivation_key import backfill
-
-    backfill()
+def mark_existing_rows(
+    apps: StateApps, schema_editor: BaseDatabaseSchemaEditor
+) -> None:
+    """Rows from before keys, and their history, wait as `backfill-pending` for the setup
+    job (`key_derivations`): telling a root from a derived row takes the live lineage code,
+    which breaks here as soon as a later migration adds a column it reads."""
     for name in KEYED:
-        current = apps.get_model("core", name)
-        history = apps.get_model("core", f"historical{name}")
-        history.objects.filter(key__isnull=True).update(
-            key=Subquery(current.objects.filter(id=OuterRef("id")).values("key")[:1])
-        )
-        # Deleted objects' history falls to the field default, `root`.
+        for model in (
+            apps.get_model("core", name),
+            apps.get_model("core", f"historical{name}"),
+        ):
+            model.objects.filter(key__isnull=True).update(key="backfill-pending")
 
 
 class Migration(migrations.Migration):
@@ -42,7 +35,7 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RunPython(key_existing_rows, migrations.RunPython.noop),
+        migrations.RunPython(mark_existing_rows, migrations.RunPython.noop),
         migrations.AlterField(
             model_name="annotationcollection",
             name="key",

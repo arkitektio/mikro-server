@@ -6,7 +6,8 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
-from django.db.models import Count, F, Model
+from django.db.models import Count, F, Model, OuterRef, Subquery, Value
+from django.db.models.functions import Coalesce
 from kante.types import Info
 
 from core.logic import folder as folder_logic
@@ -20,6 +21,10 @@ MAX_NAME = 1000
 #: The key every root carries; no app may choose it.
 ROOT = "root"
 
+#: What migration 0048 stores on a row from before keys, for the setup job to key:
+#: telling a root from a derived row takes this live code, which a migration must not run.
+PENDING = "backfill-pending"
+
 
 def assert_derived(key: str, derived_from: Sequence[Any] | None) -> None:
     """A derived container states its key and at least one source."""
@@ -27,8 +32,8 @@ def assert_derived(key: str, derived_from: Sequence[Any] | None) -> None:
         raise ValueError(
             "A derived container needs a key: what your app calls this output"
         )
-    if key == ROOT:
-        raise ValueError(f"'{ROOT}' is what roots are keyed: name the output")
+    if key in (ROOT, PENDING):
+        raise ValueError(f"'{key}' is reserved: name the output")
     if len(key) > MAX_NAME // 2:
         raise ValueError(
             f"A key is a short word for the output, not {len(key)} characters: '{key[:40]}…'"
@@ -71,7 +76,7 @@ def vocabulary(
     """The keys in use here, per app release: computed from the rows, nothing stored."""
     merged: dict[tuple, dict] = {}
     for model in {m for m in MODEL_BY_KEY.values() if issubclass(m, Keyed)}:
-        rows = for_org(model, info).exclude(key=ROOT)
+        rows = for_org(model, info).exclude(key__in=(ROOT, PENDING))
         if app is not None:
             rows = rows.filter(creator_client__release__app__identifier=app)
         if release is not None:
@@ -122,9 +127,10 @@ def _slug(action: str | None) -> str:
     )
 
 
-def backfill(only_unkeyed: bool = True) -> int:
-    """Keys rows made before keys existed: ``root``, or ``backfill-<action>-<n>`` with n
-    counting a task's derived outputs in creation order. Returns the rows keyed."""
+def backfill() -> int:
+    """Keys the rows 0048 left pending: ``root``, or ``backfill-<action>-<n>`` with n
+    counting a task's derived outputs in creation order. Their history takes the row's key
+    (a deleted row's, ``root``). Returns the rows keyed."""
     keyed_models = sorted(
         {m for m in MODEL_BY_KEY.values() if issubclass(m, Keyed)},
         key=lambda m: m.__name__,
@@ -132,9 +138,7 @@ def backfill(only_unkeyed: bool = True) -> int:
     by_task: dict[int, list] = collections.defaultdict(list)
     updates: list[tuple[Model, str]] = []
     for model in keyed_models:
-        rows = model.objects.select_related("created_through")
-        if only_unkeyed:
-            rows = rows.filter(key__isnull=True)
+        rows = model.objects.select_related("created_through").filter(key=PENDING)
         for row in rows.iterator():
             if not _has_parent(row):
                 updates.append((row, ROOT))
@@ -148,4 +152,11 @@ def backfill(only_unkeyed: bool = True) -> int:
         updates.extend((row, f"backfill-{action}-{n}") for n, row in enumerate(rows))
     for row, key in updates:
         type(row).objects.filter(pk=row.pk).update(key=key)
+    for model in keyed_models:
+        model.provenance.model.objects.filter(key=PENDING).update(
+            key=Coalesce(
+                Subquery(model.objects.filter(id=OuterRef("id")).values("key")[:1]),
+                Value(ROOT),
+            )
+        )
     return len(updates)

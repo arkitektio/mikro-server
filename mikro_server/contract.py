@@ -738,6 +738,10 @@ contract = Contract(
             backlog=("--backlog",),
             deadline="--until",
         ),
+        "key_derivations": Job(
+            ("key_derivations",),
+            "Key the containers from before derivation keys, which migration 0048 left pending",
+        ),
         "respec_datasets": Job(
             ("respec_datasets",),
             "Recompute the spec of datasets created before an axis of one position stopped counting",
@@ -771,6 +775,7 @@ contract = Contract(
             "Delete all data of the organizations named (--only) or not named (--keep), and keep the organizations; a dry run without --yes",
         ),
     },
+    # `key_derivations`: what migration 0048 left `backfill-pending` is keyed before anything reads keys.
     # `merge_duplicate_lenses` runs for every build, before the release serves: a lens row spelled
     # the old way would otherwise escape the lookup `createLens` makes and mint a duplicate.
     # `restore_descriptors` first: rows from before a key existed are given it without announcing
@@ -779,6 +784,7 @@ contract = Contract(
     # `relabel_datasets` after it (labelling walks the ancestry): datasets never labelled get their channel facts.
     setup=(
         "ensureadmin",
+        "key_derivations",
         "restore_descriptors",
         "merge_duplicate_lenses",
         "repair_entity_tables",
