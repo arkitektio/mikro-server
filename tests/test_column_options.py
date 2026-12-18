@@ -118,7 +118,13 @@ async def _collection(ctx: HttpContext) -> models.MeshCollection:
 
 
 async def _table(
-    ctx: HttpContext, name: str, columns: list[dict], **extra: object
+    ctx: HttpContext,
+    name: str,
+    columns: list[dict],
+    *,
+    identified_by: dict[str, list] | None = None,
+    keyed_by: list | None = None,
+    **extra: object,
 ) -> str:
     await sync_to_async(models.ParquetStore.objects.create)(
         path=f"s3://parquet/{name}",
@@ -127,7 +133,9 @@ async def _table(
         organization=ctx.request.organization,
         populated=True,
     )
-    payload = await seed.table_input(ctx, name, columns, **extra)
+    payload = await seed.table_input(
+        ctx, name, columns, identified_by=identified_by, keyed_by=keyed_by, **extra
+    )
     if "derivedFrom" in payload:
         # Derived: the server names it, so the fixture's name becomes the key.
         payload["key"] = payload.pop("name")

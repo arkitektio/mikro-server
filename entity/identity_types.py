@@ -4,6 +4,7 @@ import datetime
 from typing import NewType
 
 import strawberry
+from strawberry.types.scalar import ScalarDefinition
 
 
 def _text(scalar: str):  # noqa: ANN202
@@ -15,30 +16,47 @@ def _text(scalar: str):  # noqa: ANN202
     return parse
 
 
-PersonalName = strawberry.scalar(
-    NewType("PersonalName", str),
-    description="A person's name, as written. Personal data: only where the server stores identities, for a custodian",
-    serialize=str,
-    parse_value=_text("PersonalName"),
-)
-PersonalAddress = strawberry.scalar(
-    NewType("PersonalAddress", str),
-    description="A person's postal address, lines separated by newlines. Personal data",
-    serialize=str,
-    parse_value=_text("PersonalAddress"),
-)
-PersonalIdentifier = strawberry.scalar(
-    NewType("PersonalIdentifier", str),
-    description="A number that names a person in some register (a patient number). Personal data",
-    serialize=str,
-    parse_value=_text("PersonalIdentifier"),
-)
-BirthDate = strawberry.scalar(
-    NewType("BirthDate", datetime.date),
-    description="A person's date of birth, `YYYY-MM-DD`. Personal data",
-    serialize=lambda value: value.isoformat(),
-    parse_value=lambda value: datetime.date.fromisoformat(str(value)),
-)
+PersonalName = NewType("PersonalName", str)
+PersonalAddress = NewType("PersonalAddress", str)
+PersonalIdentifier = NewType("PersonalIdentifier", str)
+BirthDate = NewType("BirthDate", datetime.date)
+
+
+def _birth_date(value: datetime.date) -> str:
+    return value.isoformat()
+
+
+def _parse_birth_date(value: object) -> datetime.date:
+    return datetime.date.fromisoformat(str(value))
+
+
+SCALAR_MAP: dict[object, ScalarDefinition] = {
+    PersonalName: strawberry.scalar(
+        name="PersonalName",
+        description="A person's name, as written. Personal data: only where the server stores identities, for a custodian",
+        serialize=str,
+        parse_value=_text("PersonalName"),
+    ),
+    PersonalAddress: strawberry.scalar(
+        name="PersonalAddress",
+        description="A person's postal address, lines separated by newlines. Personal data",
+        serialize=str,
+        parse_value=_text("PersonalAddress"),
+    ),
+    PersonalIdentifier: strawberry.scalar(
+        name="PersonalIdentifier",
+        description="A number that names a person in some register (a patient number). Personal data",
+        serialize=str,
+        parse_value=_text("PersonalIdentifier"),
+    ),
+    BirthDate: strawberry.scalar(
+        name="BirthDate",
+        description="A person's date of birth, `YYYY-MM-DD`. Personal data",
+        serialize=_birth_date,
+        parse_value=_parse_birth_date,
+    ),
+}
+"""The GraphQL definitions of the scalars above, for the schema's ``scalar_map``."""
 
 
 @strawberry.type(
@@ -48,22 +66,22 @@ class PersonIdentifier:
     issuer: str = strawberry.field(
         description="Who issued it, as you name them every time: `KUK patient number`; a value matches only with its issuer"
     )
-    value: PersonalIdentifier  # pyright: ignore[reportInvalidTypeForm]
+    value: PersonalIdentifier
 
 
 @strawberry.input(description="A number naming a person in a register")
 class PersonIdentifierInput:
     issuer: str
-    value: PersonalIdentifier  # pyright: ignore[reportInvalidTypeForm]
+    value: PersonalIdentifier
 
 
 @strawberry.type(
     description="Who an IDENTIFIABLE entity is: only where the server stores identities, only for a custodian, every look logged"
 )
 class Identity:
-    name: PersonalName | None  # pyright: ignore[reportInvalidTypeForm]
-    birth_date: BirthDate | None  # pyright: ignore[reportInvalidTypeForm]
-    address: PersonalAddress | None  # pyright: ignore[reportInvalidTypeForm]
+    name: PersonalName | None
+    birth_date: BirthDate | None
+    address: PersonalAddress | None
     identifiers: list[PersonIdentifier]
     updated_at: datetime.datetime
 
@@ -93,7 +111,7 @@ class IdentitySearchInput:
 def identity_of(found: dict) -> Identity:
     return Identity(
         name=found["name"],
-        birth_date=datetime.date.fromisoformat(found["birth_date"])
+        birth_date=BirthDate(datetime.date.fromisoformat(found["birth_date"]))
         if found["birth_date"]
         else None,
         address=found["address"],

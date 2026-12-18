@@ -22,6 +22,7 @@ KINDS = """query K($f: EntityKindFilter, $o: [EntityKindOrder!]) {
 async def _run(ctx: HttpContext, query: str, **variables: object) -> dict:
     result = await schema.execute(query, context_value=ctx, variable_values=variables)
     assert not result.errors, result.errors
+    assert result.data is not None
     return result.data
 
 

@@ -55,6 +55,7 @@ from entity import design_mutations as entity_design
 from entity import feature_options as entity_feature_options
 from entity import filters as entity_filters
 from entity import graph as entity_graph
+from entity import identity_types
 from entity import marking as entity_marking
 from entity import models as entity_models
 from entity import mutations as entity_mutations
@@ -2427,6 +2428,7 @@ schema = Schema(
             **kanne_scalars.SCALAR_MAP,
             **embedding_scalars,
             **rich_text.SCALAR_MAP,
+            **identity_types.SCALAR_MAP,
         }
     ),
 )

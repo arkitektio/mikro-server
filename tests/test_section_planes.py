@@ -172,6 +172,7 @@ async def _within(ctx: HttpContext, scene: models.Scene, within: list | None) ->
         variable_values={"id": str(scene.id), "within": within},
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     (layer,) = result.data["scene"]["layers"]
     return layer
 

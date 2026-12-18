@@ -1251,6 +1251,7 @@ async def test_what_a_person_judged_on_data_is_below_it_only_when_asked(
             query, context_value=ctx, variable_values=variables
         )
         assert not result.errors, result.errors
+        assert result.data is not None
         return result.data
 
     image = await seed.create_array_dataset(
@@ -1407,6 +1408,7 @@ async def test_a_derivation_edge_wins_over_judged_on(
         },
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     collection = result.data["createDerivedAnnotationCollection"]["id"]
     drawn = await schema.execute(
         "mutation A($input: CreateAnnotationInput!) { createAnnotation(input: $input) { id } }",
@@ -1428,5 +1430,6 @@ async def test_a_derivation_edge_wins_over_judged_on(
         variable_values={"start": {"kind": "DATASET", "id": str(image.pk)}},
     )
     assert not walked.errors, walked.errors
+    assert walked.data is not None
     (edge,) = walked.data["lineage"]["edges"]
     assert edge["kind"] == "DERIVATION" and edge["primary"]

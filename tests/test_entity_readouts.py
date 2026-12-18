@@ -736,6 +736,7 @@ async def test_a_row_path_ends_at_the_table_a_derived_mask_keys(
         lens=await seed.create_lens(ctx, image, slices=[]),
     )
     assert not derived.errors, derived.errors
+    assert derived.data is not None
     mask = derived.data["createArrayDataset"]["id"]
     made = await _create(
         ctx,
@@ -747,6 +748,7 @@ async def test_a_row_path_ends_at_the_table_a_derived_mask_keys(
         identified_by={"i": [{"kind": "DATASET", "dataset": mask}]},
     )
     assert not made.errors, made.errors
+    assert made.data is not None
     table = made.data["createTableDataset"]["id"]
 
     def draft() -> dict:
@@ -937,6 +939,7 @@ async def test_computed_only_leaves_out_what_rests_on_a_judgement(
     async def mask(name: str) -> str:
         made = await _derive(ctx, name, axes=seed.YX_AXES, shape=[4, 4], lens=whole)
         assert not made.errors, made.errors
+        assert made.data is not None
         return made.data["createArrayDataset"]["id"]
 
     async def keyed_by(name: str, dataset: str) -> str:
@@ -960,6 +963,7 @@ async def test_computed_only_leaves_out_what_rests_on_a_judgement(
             identified_by={"i": [{"kind": "DATASET", "dataset": dataset}]},
         )
         assert not made.errors, made.errors
+        assert made.data is not None
         return made.data["createTableDataset"]["id"]
 
     automatic, corrected = await mask("automatic"), await mask("corrected")

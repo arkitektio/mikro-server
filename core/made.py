@@ -100,7 +100,7 @@ class _Authored(Protocol):
 
 
 @runtime_checkable
-class _Tasked(Protocol):
+class Tasked(Protocol):
     """A row with its own task columns, declared by ``Assigned`` or by the model itself."""
 
     created_through_id: int | None
@@ -117,7 +117,7 @@ def stamp(instance: MadeWith) -> None:
     if isinstance(instance, _Authored) and instance.creator_id is None:
         instance.creator = get_user()
     if (
-        isinstance(instance, _Tasked)
+        isinstance(instance, Tasked)
         and instance.created_through_id is None
         and instance.created_through_by_id is None
     ):

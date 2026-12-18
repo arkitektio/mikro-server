@@ -13,7 +13,7 @@ from kante.types import Info
 
 from core.logic import folder as folder_logic
 from core.logic.graph import MODEL_BY_KEY
-from core.made import Keyed
+from core.made import Keyed, Tasked
 from core.scoping import for_org
 
 #: The shortest name column a derived container has (ArrayDataset, SparseDataset).
@@ -143,7 +143,7 @@ def backfill() -> int:
         for row in rows.iterator():
             if not _has_parent(row):
                 updates.append((row, ROOT))
-            elif row.created_through_id is None:
+            elif not isinstance(row, Tasked) or row.created_through_id is None:
                 updates.append((row, "backfill-unknown-0"))
             else:
                 by_task[row.created_through_id].append(row)

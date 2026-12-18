@@ -17,6 +17,7 @@ table declared (x, y, z) is not silently transposed).
 import pytest
 from asgiref.sync import sync_to_async
 from kante.context import HttpContext
+from strawberry.types import ExecutionResult
 
 from core import enums, models
 from mikro_server.schema import schema
@@ -76,7 +77,9 @@ async def _parquet(ctx: HttpContext, key: str) -> models.ParquetStore:
     )
 
 
-async def _create(ctx: HttpContext, store_key: str, /, **input_fields: object) -> dict:
+async def _create(
+    ctx: HttpContext, store_key: str, /, **input_fields: object
+) -> ExecutionResult:
     store = await _parquet(ctx, store_key)
     columns = input_fields.pop("columns", [])
     store_columns, declared = seed.split_declaration(columns)
@@ -121,6 +124,7 @@ async def test_a_coordinate_table_owns_a_placeable_space(
         ],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     table = result.data["createTableDataset"]
 
     assert [r["__typename"] for r in table["coordinateSystem"]["residents"]] == [
@@ -161,6 +165,7 @@ async def test_a_measurement_table_is_the_feature_collection_case(
         derivedFrom=[{"kind": "COORDINATE_SYSTEM", "coordinateSystem": str(system.pk)}],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     table = result.data["createDerivedTableDataset"]
 
     axes = table["coordinateSystem"]["axes"]
@@ -193,6 +198,7 @@ async def test_the_default_derivation_is_unmappable_even_with_coordinates(
         derivedFrom=[{"kind": "COORDINATE_SYSTEM", "coordinateSystem": str(system.pk)}],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     assert (
         result.data["createDerivedTableDataset"]["derivedFrom"][0]["kind"]
         == "UNMAPPABLE"
@@ -256,6 +262,7 @@ async def test_an_identity_across_mismatched_rank_is_rejected(
         ],
     )
     assert not good.errors, good.errors
+    assert good.data is not None
     assert (
         good.data["createDerivedTableDataset"]["derivedFrom"][0]["kind"]
         == "BY_DIMENSION"
@@ -278,6 +285,7 @@ async def test_a_freestanding_table_has_no_edge(
         ],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     assert result.data["createTableDataset"]["derivedFrom"] == []
 
 
@@ -313,6 +321,7 @@ async def test_out_of_order_coordinate_columns_are_accepted(
         ],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     axes = result.data["createTableDataset"]["coordinateSystem"]["axes"]
     assert [(a["name"], a["type"], a["order"]) for a in axes] == [
         ("x", "SPACE", 0),
@@ -342,6 +351,7 @@ async def test_the_spatial_axes_keep_the_order_they_were_declared_in(
         ],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     axes = result.data["createTableDataset"]["coordinateSystem"]["axes"]
     assert [a["name"] for a in axes] == ["y", "t", "x"], "stored exactly as declared"
 
@@ -406,6 +416,7 @@ async def test_a_measurement_column_carries_its_unit_without_becoming_an_axis(
         ],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     columns = {c["name"]: c for c in result.data["createTableDataset"]["columns"]}
 
     assert columns["area"]["unit"] == "micrometer**2"
@@ -483,6 +494,7 @@ async def test_a_table_dataset_is_not_editable_beyond_its_name(
         ],
     )
     assert not created.errors, created.errors
+    assert created.data is not None
     table = created.data["createTableDataset"]
     store_at_creation = table["store"]["id"]
 
@@ -559,6 +571,7 @@ async def test_a_point_layer_over_a_table_dataset_reaches_world(
         ],
     )
     assert not created.errors, created.errors
+    assert created.data is not None
     table_id = created.data["createDerivedTableDataset"]["id"]
 
     scene = await seed.create_scene(authenticated_context, "Composition")
@@ -626,6 +639,7 @@ async def test_a_point_layers_placement_names_its_columns(
         ],
     )
     assert not created.errors, created.errors
+    assert created.data is not None
     table_id = created.data["createTableDataset"]["id"]
     scene = await seed.create_scene(authenticated_context, "Composition")
     system = await sync_to_async(
@@ -699,6 +713,7 @@ async def test_an_unregistered_derived_table_layer_is_rejected(
         ],
     )
     assert not created.errors, created.errors
+    assert created.data is not None
     scene = await seed.create_scene(
         authenticated_context, "Composition"
     )  # world (z, y, x), shares y/x
@@ -764,6 +779,7 @@ async def test_a_freestanding_table_layer_is_rejected_until_its_space_is_registe
         ],
     )
     assert not created.errors, created.errors
+    assert created.data is not None
     table_id = created.data["createTableDataset"]["id"]
     scene = await seed.create_scene(authenticated_context, "Composition")
 
@@ -833,6 +849,7 @@ async def test_column_descriptions_are_stored_and_carried_onto_axes(
         ],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     table = result.data["createTableDataset"]
 
     columns = {c["name"]: c for c in table["columns"]}
@@ -887,6 +904,7 @@ async def test_a_point_layer_colours_by_its_own_table_without_an_edge(
         ],
     )
     assert not created.errors, created.errors
+    assert created.data is not None
     table_id = created.data["createDerivedTableDataset"]["id"]
     scene = await seed.create_scene(authenticated_context, "Composition")
 
@@ -985,6 +1003,7 @@ async def test_a_point_layer_refuses_a_table_it_cannot_reach(
             }
         ],
     )
+    assert created.data is not None
     table_id = created.data["createDerivedTableDataset"]["id"]
     scene = await seed.create_scene(authenticated_context, "Composition")
 

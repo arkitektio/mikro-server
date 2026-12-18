@@ -1838,6 +1838,7 @@ async def test_lens_not_derived_judges_array_lenses_only(
         },
     )
     assert not drawn.errors, drawn.errors
+    assert drawn.data is not None
 
     acquired = str(lens.pk)
     derived = await seed.whole_lens_id(

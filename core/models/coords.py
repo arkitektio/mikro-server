@@ -454,7 +454,7 @@ class Transformation(Described, MadeWith, Assigned):
     )
 
     value_relation = TextChoicesField(
-        choices_enum=enums.ValueRelationChoices,
+        choices_enum=enums.ValueRelationChoices,  # pyright: ignore[reportCallIssue]
         null=True,
         blank=True,
         help_text=(

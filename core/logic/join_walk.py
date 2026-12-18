@@ -256,7 +256,8 @@ def _referencing_columns(
         .order_by("table_id", "order", "pk")
     )
     for column in columns:
-        by_table.setdefault(column.references_id, []).append(column)
+        if column.references_id is not None:  # always, by the filter above
+            by_table.setdefault(column.references_id, []).append(column)
     return by_table
 
 

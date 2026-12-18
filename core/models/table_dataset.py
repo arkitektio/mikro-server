@@ -34,6 +34,8 @@ from core.made import Keyed, MadeWith
 from embeddings.models import EmbeddedDescriptionMixin
 
 if TYPE_CHECKING:
+    from django.db.models.fields.related_descriptors import RelatedManager
+
     from core.models.coords import CoordinateSystem
 
 
@@ -55,6 +57,9 @@ class TableDataset(EmbeddedDescriptionMixin, Described, MadeWith, Keyed):
     derived from the declared coordinate columns, so there is no second copy that can
     disagree.
     """
+
+    if TYPE_CHECKING:
+        columns: "RelatedManager[Column]"
 
     name = models.CharField(max_length=8000, help_text="The name of this table dataset")
     description = models.CharField(
@@ -96,6 +101,7 @@ class TableDataset(EmbeddedDescriptionMixin, Described, MadeWith, Keyed):
         related_name="table_datasets",
         help_text="The coordinate system this table's coordinate columns are expressed in. Its axes are derived from those columns, so there is no second copy that can disagree",
     )
+    coordinate_system_id: int | None
 
     created_at = models.DateTimeField(
         auto_now_add=True, help_text="The time this table dataset was created"
@@ -257,6 +263,7 @@ class Column(models.Model):
         related_name="referenced_by",
         help_text="The table whose rows this column's values identify. Its declared schema says which column carries that identity (its single INDEX coordinate column); this FK states only *which table*, and the rest is derived. A data column may reference; so may an INDEX **coordinate** column, which is the product-space case -- its values are already ids, so naming the table it enumerates is what the enumeration is *of*. A SPACE or TIME coordinate may not: a position in nanometres and a row id are different things",
     )
+    references_id: int | None
     # `references`' graph twin, and the second no-edge identification storage. A node id is
     # unique only within its traced object, so a column carrying one is meaningful exactly
     # when a sibling INDEX axis is keyed by the same collection's object ids -- the create
@@ -300,7 +307,7 @@ class Column(models.Model):
         help_text="What the column is for: a coordinate that places the row, or data hanging off it",
     )
     axis_type = TextChoicesField(
-        choices_enum=enums.AxisTypeChoices,
+        choices_enum=enums.AxisTypeChoices,  # pyright: ignore[reportCallIssue]
         null=True,
         blank=True,
         help_text="(coordinate) The semantic axis type this column samples: SPACE, TIME, INDEX or CHANNEL",

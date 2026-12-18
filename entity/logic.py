@@ -546,7 +546,7 @@ def _write_behaviours(
             ) in wanted - set(have)
         ]
     )
-    return [key[1] for key in wanted - set(have) if key[1] is not None]
+    return [key[1] for key in wanted - set(have) if isinstance(key[1], int)]
 
 
 def _template_of(kind: models.EntityKind, spec: dict) -> str | None:

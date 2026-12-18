@@ -238,7 +238,10 @@ def store(info: Info, entity: models.Entity, given: dict) -> None:
         given["identifiers"] if "identifiers" in given else _open(row.identifiers)
     )
     row.name_index = [_hash("name", word) for word in _words(str(name or ""))]
-    row.identifier_index = [_identifier_hash(i, v) for i, v in identifiers or []]
+    pairs = (
+        identifiers if isinstance(identifiers, list) else []
+    )  # JSON: [[issuer, value]]
+    row.identifier_index = [_identifier_hash(i, v) for i, v in pairs]
     row.updated_by = info.context.request.user
     row.save()
     _log(info, enums.IdentityActionChoices.WRITE.value, [entity], sorted(given))

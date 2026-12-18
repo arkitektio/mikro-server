@@ -536,9 +536,9 @@ def update_entity(info: Info, input: UpdateEntityInput) -> types.Entity:
 )
 class SetIdentityInput:
     entity: strawberry.ID
-    name: PersonalName | None = strawberry.UNSET  # pyright: ignore[reportInvalidTypeForm]
-    birth_date: BirthDate | None = strawberry.UNSET  # pyright: ignore[reportInvalidTypeForm]
-    address: PersonalAddress | None = strawberry.UNSET  # pyright: ignore[reportInvalidTypeForm]
+    name: PersonalName | None = strawberry.UNSET
+    birth_date: BirthDate | None = strawberry.UNSET
+    address: PersonalAddress | None = strawberry.UNSET
     identifiers: list[PersonIdentifierInput] | None = strawberry.field(
         default=strawberry.UNSET,
         description="All of its identifiers: replaces the stored ones",
@@ -2165,22 +2165,26 @@ def _minutes(value: float | None) -> datetime.timedelta | None:
     return None if value is None else datetime.timedelta(minutes=value)
 
 
-def _setup_edits(model: UpdateProtocolInputModel) -> dict[str, object]:
-    """The setup need and duration an update changes; what it leaves out is kept."""
+def _setup_edits(
+    model: UpdateProtocolInputModel,
+) -> tuple[dict | None, datetime.timedelta | None]:
+    """The setup need and duration an update changes; ``logic.KEEP`` for what it leaves out."""
     if model.needs_no_setup and model.setup_need is not None:
         raise ValueError("Give a `setupNeed` or `needsNoSetup`, not both")
-    edits: dict[str, object] = {}
+    setup_need = logic.KEEP
     if model.needs_no_setup:
-        edits["setup_need"] = None
+        setup_need = None
     elif model.setup_need is not None:
-        edits["setup_need"] = model.setup_need.model_dump()
+        setup_need = model.setup_need.model_dump()
+    duration = logic.KEEP
     if model.duration_minutes is not None:
-        edits["duration"] = _minutes(model.duration_minutes or None)
-    return edits
+        duration = _minutes(model.duration_minutes or None)
+    return setup_need, duration
 
 
 def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
     model = input.to_pydantic()
+    setup_need, duration = _setup_edits(model)
 
     def dumped(items: list | None) -> list[dict] | None:
         return (
@@ -2199,7 +2203,8 @@ def update_protocol(info: Info, input: UpdateProtocolInput) -> types.Protocol:
         parameters=dumped(model.parameters),
         action=model.action,
         change=model.change,
-        **_setup_edits(model),
+        setup_need=setup_need,
+        duration=duration,
         thing_slots=(
             [t.model_dump() for t in model.thing_slots]
             if model.thing_slots is not None

@@ -23,6 +23,7 @@ wrong is not refused at read, it is silently skipped.
 import pytest
 from asgiref.sync import sync_to_async
 from kante.context import HttpContext
+from strawberry.types import ExecutionResult
 
 from core import enums, models
 from core.logic import graph as graph_logic
@@ -122,10 +123,18 @@ async def _mask(
 
 
 async def _create(
-    ctx: HttpContext, name: str, columns: list[dict], **extra: object
-) -> object:
+    ctx: HttpContext,
+    name: str,
+    columns: list[dict],
+    *,
+    identified_by: dict[str, list] | None = None,
+    keyed_by: list | None = None,
+    **extra: object,
+) -> ExecutionResult:
     """`createTableDataset`; given a `derivedFrom`, `createDerivedTableDataset` with `name` as its key."""
-    payload = await seed.table_input(ctx, name, columns, **extra)
+    payload = await seed.table_input(
+        ctx, name, columns, identified_by=identified_by, keyed_by=keyed_by, **extra
+    )
     document = CREATE_TABLE
     if payload.get("derivedFrom"):
         payload["key"] = payload.pop("name")
@@ -156,6 +165,7 @@ async def test_keyed_by_derives_the_axis_split_from_the_two_spaces(
         identified_by={"i": [{"kind": "DATASET", "dataset": str(mask.pk)}]},
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     table = result.data["createTableDataset"]
 
     plans = await schema.execute(
@@ -228,6 +238,7 @@ async def test_keyed_by_and_derived_from_are_two_edges_in_opposite_directions(
         ],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     table = result.data["createTableDataset"]
     table_system = table["coordinateSystem"]["id"]
 
@@ -316,6 +327,7 @@ async def test_a_table_with_no_axes_cannot_be_keyed_at_all(
         [{"name": "area", "dtype": "DOUBLE", "role": "ATTRIBUTE"}],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     table = result.data["createTableDataset"]
     assert [axis["name"] for axis in table["coordinateSystem"]["axes"]] == ["object"], (
         "the synthetic axis"
@@ -537,6 +549,7 @@ async def test_a_second_object_space_is_a_reference_not_an_axis(
         ],
     )
     assert not cells.errors, cells.errors
+    assert cells.data is not None
 
     result = await _create(
         authenticated_context,
@@ -560,6 +573,7 @@ async def test_a_second_object_space_is_a_reference_not_an_axis(
         keyed_by=[{"kind": "DATASET", "dataset": str(mask.pk)}],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     nuclei = result.data["createTableDataset"]
     cells_id = cells.data["createTableDataset"]["id"]
 
@@ -660,6 +674,7 @@ async def test_a_mesh_collection_keys_a_table(
         },
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     table = result.data["createTableDataset"]
 
     plans = await schema.execute(
@@ -950,6 +965,7 @@ async def test_a_referenced_index_axis_is_identified_and_the_field_need_not_prod
         ],
     )
     assert not cells.errors, cells.errors
+    assert cells.data is not None
     cell_table = cells.data["createTableDataset"]["id"]
 
     result = await _create(
@@ -974,6 +990,7 @@ async def test_a_referenced_index_axis_is_identified_and_the_field_need_not_prod
         identified_by={"nucleus_id": [{"kind": "DATASET", "dataset": str(mask.pk)}]},
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     table = result.data["createTableDataset"]
 
     axes = [axis["name"] for axis in table["coordinateSystem"]["axes"]]
@@ -1041,6 +1058,7 @@ async def test_a_product_space_table_is_offered_to_no_picker(
         ],
     )
     assert not cells.errors, cells.errors
+    assert cells.data is not None
 
     plain = await _create(
         authenticated_context,
@@ -1163,6 +1181,7 @@ async def test_a_kind_that_cannot_key_is_refused_rather_than_raising_keyerror(
 
     table = await _create(authenticated_context, "measurements", OBJECT_COLUMNS)
     assert not table.errors, table.errors
+    assert table.data is not None
     dataset = await models.TableDataset.objects.aget(
         pk=table.data["createTableDataset"]["id"]
     )
@@ -1209,6 +1228,7 @@ async def test_a_table_says_what_keys_it(authenticated_context: HttpContext) -> 
         ],
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     table = result.data["createTableDataset"]
 
     keys = await schema.execute(
@@ -1244,6 +1264,7 @@ async def test_a_table_says_what_keys_it(authenticated_context: HttpContext) -> 
 async def test_a_table_nothing_keys_says_so(authenticated_context: HttpContext) -> None:
     result = await _create(authenticated_context, "loose", OBJECT_COLUMNS)
     assert not result.errors, result.errors
+    assert result.data is not None
     keys = await schema.execute(
         KEYED_BY,
         context_value=authenticated_context,

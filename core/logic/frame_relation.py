@@ -106,7 +106,9 @@ def of_path(
 def stamp(edge: models.Transformation) -> None:
     """Set an edge's relation before it is saved."""
     relation = of_edge(edge)
-    edge.frame_relation = relation.value if relation else None
+    edge.frame_relation = (
+        enums.FrameRelationChoices(relation.value) if relation else None
+    )
 
 
 def refresh(frame_ids: "list[int] | set[int]") -> None:

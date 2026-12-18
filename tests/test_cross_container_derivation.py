@@ -102,6 +102,7 @@ async def _table(
             CREATE_TABLE, context_value=ctx, variable_values={"input": payload}
         )
         assert not result.errors, result.errors
+        assert result.data is not None
         return result.data["createTableDataset"]
     payload.pop("name")
     result = await schema.execute(

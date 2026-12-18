@@ -30,6 +30,7 @@ async def _add(ctx: HttpContext, scene: models.Scene, lens: models.Lens) -> str:
         ctx, _CREATE, input={"scene": str(scene.pk), "lens": str(lens.pk)}
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     return result.data["createIntensityLayer"]["id"]
 
 
@@ -60,6 +61,7 @@ async def test_layers_restack_whole_and_new_ones_land_on_top(
         ctx, _REORDER, input={"scene": str(scene.pk), "layers": [c, a, b]}
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     assert result.data["reorderLayers"]["layers"] == [
         {"id": c, "order": 0},
         {"id": a, "order": 1},
@@ -77,4 +79,5 @@ async def test_layers_restack_whole_and_new_ones_land_on_top(
 
     d = await _add(ctx, scene, channels[1])
     result = await _run(ctx, _LAYERS, id=str(scene.pk))
+    assert result.data is not None, result.errors
     assert [layer["id"] for layer in result.data["scene"]["layers"]] == [c, a, b, d]

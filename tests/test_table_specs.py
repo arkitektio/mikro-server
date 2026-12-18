@@ -386,6 +386,7 @@ async def test_bound_columns_box_each_label_in_its_masks_grid(
 
     boxes = await create("boxes", BOXED_COLUMNS)
     assert not boxes.errors, boxes.errors
+    assert boxes.data is not None
     assert "BOXED" in boxes.data["createTableDataset"]["spec"]
     await create("unrelated", BOXED_COLUMNS[:1], None)
     found = await schema.execute(
@@ -394,6 +395,7 @@ async def test_bound_columns_box_each_label_in_its_masks_grid(
         variable_values={"mask": str(mask.pk)},
     )
     assert not found.errors, found.errors
+    assert found.data is not None
     assert [t["id"] for t in found.data["tableDatasets"]] == [
         boxes.data["createTableDataset"]["id"]
     ]

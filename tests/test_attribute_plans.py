@@ -1705,7 +1705,7 @@ async def test_the_hop_walk_costs_one_read_per_level(
         objects = models.TableDataset.objects.get(name="tracked objects")
         column = objects.columns.get(name="area")
         column.references_id = int(other["id"])
-        column.role = enums.ColumnRoleChoices.ID.value
+        column.role = enums.ColumnRoleChoices.ID
         column.save()
 
     await sync_to_async(widen)()

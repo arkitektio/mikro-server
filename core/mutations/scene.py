@@ -409,7 +409,7 @@ def reorder_layers(info: Info, input: ReorderLayersInput) -> types.Scene:
     for index, layer_id in enumerate(parsed.layers):
         layers[layer_id].order = index
     models.Layer.objects.bulk_update(layers.values(), ["order"])
-    return scene
+    return scene  # pyright: ignore[reportReturnType]
 
 
 class DeleteSceneInputModel(BaseModel):

@@ -40,10 +40,18 @@ query R($table: ID!, $depth: Int!) {
 
 
 async def _table(
-    ctx: HttpContext, name: str, columns: list[dict], **extra: object
+    ctx: HttpContext,
+    name: str,
+    columns: list[dict],
+    *,
+    identified_by: dict[str, list] | None = None,
+    keyed_by: list | None = None,
+    **extra: object,
 ) -> dict:
     """A table; given a `derivedFrom`, a derived one keyed ``name``."""
-    result = await _create(ctx, name, columns, **extra)
+    result = await _create(
+        ctx, name, columns, identified_by=identified_by, keyed_by=keyed_by, **extra
+    )
     assert not result.errors, result.errors
     # `_create` aliases the derived mutation to `createTableDataset`.
     return result.data["createTableDataset"]
@@ -54,6 +62,7 @@ async def _plan(ctx: HttpContext, table: str, depth: int = 1) -> dict:
         ROW_PLAN, context_value=ctx, variable_values={"table": table, "depth": depth}
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     return result.data["rowPlan"]
 
 

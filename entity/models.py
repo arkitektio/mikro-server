@@ -724,6 +724,7 @@ class Entity(Trashable, Described, Made):
         related_name="framed_entities",
         help_text="A specimen's main frame (one of its `frames`): what its other frames align to",
     )
+    frame_id: int | None
     reference = models.TextField(
         null=True,
         blank=True,
@@ -1687,9 +1688,11 @@ class SpecimenFrame(models.Model):
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     entity = models.ForeignKey(Entity, on_delete=models.CASCADE, related_name="frames")
+    entity_id: int
     frame = models.OneToOneField(
         "core.CoordinateSystem", on_delete=models.CASCADE, related_name="specimen_frame"
     )
+    frame_id: int
     event = models.ForeignKey(
         "entity.Event",
         on_delete=models.SET_NULL,
@@ -1698,6 +1701,7 @@ class SpecimenFrame(models.Model):
         related_name="frames",
         help_text="When: the session it was measured at",
     )
+    event_id: int | None
     created_at = models.DateTimeField(auto_now_add=True)
 
 

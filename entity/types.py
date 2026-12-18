@@ -22,6 +22,7 @@ from core import types as core_types
 from core.creation import app_identifier_of
 from core.logic import lineage as lineage_logic
 from core.logic.descriptor_filter import DescriptorOperator
+from core.logic.organization import organization_row
 from core.scoping import for_org, get_for_org
 from core.types._shared import DESCRIPTORS_DESCRIPTION, OrgScoped, resolve_descriptors
 from core.types.auth import Archive, Client, Task, User
@@ -2570,7 +2571,7 @@ def readout_table(
 
     judged = lineage_logic.judged_among(
         (node for f in founds for node in f.trail),
-        organization=info.context.request.organization,
+        organization=organization_row(info.context.request.organization),
     )
 
     coded = found.coded

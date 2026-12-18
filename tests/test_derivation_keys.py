@@ -63,7 +63,7 @@ async def test_a_derived_dataset_is_named_and_found_by_its_key(
             variable_values={
                 "input": {
                     "key": "mask",
-                    "data": str(store.id),
+                    "data": str(store.pk),
                     "axes": axes,
                     "derivedFrom": [source_entry],
                 }
@@ -75,7 +75,7 @@ async def test_a_derived_dataset_is_named_and_found_by_its_key(
             variable_values={
                 "input": {
                     "key": "root",
-                    "data": str(store.id),
+                    "data": str(store.pk),
                     "axes": axes,
                     "derivedFrom": [source_entry],
                 }
@@ -85,7 +85,7 @@ async def test_a_derived_dataset_is_named_and_found_by_its_key(
             DERIVE,
             context_value=ctx,
             variable_values={
-                "input": {"key": "mask", "data": str(store.id), "axes": axes}
+                "input": {"key": "mask", "data": str(store.pk), "axes": axes}
             },
         )
         root = await schema.execute(
@@ -94,13 +94,14 @@ async def test_a_derived_dataset_is_named_and_found_by_its_key(
             variable_values={
                 "input": {
                     "name": "Sneaky",
-                    "data": str(store.id),
+                    "data": str(store.pk),
                     "axes": axes,
                     "derivedFrom": [source_entry],
                 }
             },
         )
     assert not made.errors, made.errors
+    assert made.data is not None
     derived = made.data["createDerivedArrayDataset"]
     assert derived["name"] == "Source › mask"
     assert derived["key"] == "mask"
@@ -119,6 +120,7 @@ async def test_a_derived_dataset_is_named_and_found_by_its_key(
         },
     )
     assert not found.errors, found.errors
+    assert found.data is not None
     assert [row["id"] for row in found.data["arrayDatasets"]] == [derived["id"]]
     assert {"key": "mask", "kinds": ["ArrayDataset"], "count": 1} in found.data[
         "derivationKeys"
@@ -181,7 +183,7 @@ async def test_a_corrected_mask_says_what_each_source_was(
                 variable_values={
                     "input": {
                         "key": "mask",
-                        "data": str(store.id),
+                        "data": str(store.pk),
                         "axes": yx,
                         "judgedFrom": sources,
                     }
@@ -190,11 +192,13 @@ async def test_a_corrected_mask_says_what_each_source_was(
 
     first = await make(0, [painted])
     assert not first.errors, first.errors
+    assert first.data is not None
     old = first.data["createDerivedArrayDataset"]["id"]
     second = await make(
         1, [painted, {"kind": "DATASET", "dataset": old, "role": "corrected"}]
     )
     assert not second.errors, second.errors
+    assert second.data is not None
     new = second.data["createDerivedArrayDataset"]["id"]
 
     result = await schema.execute(
@@ -207,6 +211,7 @@ async def test_a_corrected_mask_says_what_each_source_was(
         },
     )
     assert not result.errors, result.errors
+    assert result.data is not None
     edges = result.data["arrayDataset"]["derivedFrom"]
     assert [(edge["role"], edge["origin"]) for edge in edges] == [
         ("traced_on", "JUDGED"),

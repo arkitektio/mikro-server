@@ -46,10 +46,19 @@ async def _ok(ctx: HttpContext, document: str, variables: dict) -> dict:
 
 
 async def _table(
-    ctx: HttpContext, name: str, columns: list[dict], **extra: object
+    ctx: HttpContext,
+    name: str,
+    columns: list[dict],
+    *,
+    identified_by: dict[str, list] | None = None,
+    keyed_by: list | None = None,
+    **extra: object,
 ) -> dict:
-    result = await _create(ctx, name, columns, **extra)
+    result = await _create(
+        ctx, name, columns, identified_by=identified_by, keyed_by=keyed_by, **extra
+    )
     assert not result.errors, result.errors
+    assert result.data is not None
     return result.data["createTableDataset"]
 
 

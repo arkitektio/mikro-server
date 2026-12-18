@@ -1,7 +1,7 @@
 """GraphQL types for the parquet-backed table dataset and its declared columns."""
 
 import datetime
-from typing import TYPE_CHECKING, Annotated, Optional
+from typing import TYPE_CHECKING, Annotated, Optional, cast
 
 import kante
 import strawberry
@@ -79,9 +79,12 @@ class Column:
         description="For a BOUND column: the keying mask's axis it bounds and which side, in level-0 voxels (MIN inclusive, MAX exclusive)",
     )
     def bounds(self) -> ColumnBounds | None:
-        if self.bound_axis is None:
+        column = cast("models.Column", self)
+        if column.bound_axis is None:
             return None
-        return ColumnBounds(axis=self.bound_axis, side=enums.BoundSide(self.bound_side))
+        return ColumnBounds(
+            axis=column.bound_axis, side=enums.BoundSide(column.bound_side)
+        )
 
     table: "TableDataset" = kante.django_field(
         description="The table this column is declared on. Trivial when the column was read through its table, load-bearing when it was not -- an options list is flat, and a column with no table on it cannot be named in a `colorBy`"

@@ -814,9 +814,11 @@ class SetupFrame(models.Model):
     """A setup's own frame: its stage, its scanner bore. Holds whatever was mounted."""
 
     setup = models.ForeignKey(Setup, on_delete=models.CASCADE, related_name="frames")
+    setup_id: int
     frame = models.OneToOneField(
         "core.CoordinateSystem", on_delete=models.CASCADE, related_name="setup_frame"
     )
+    frame_id: int
     created_at = models.DateTimeField(auto_now_add=True)
 
 
@@ -1273,6 +1275,8 @@ class Lens(Described, MadeWith):
     is -- a filter has to read it in SQL -- and safe for the same one: it is computed once
     from inputs that never change.
     """
+
+    id: int
 
     #: Rows of the base come back as their kind, here and through every FK to the base
     #: (:func:`lens_fks_as_kinds`). The base manager stays plain: deletes collect base rows.

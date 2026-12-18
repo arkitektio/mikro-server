@@ -1099,6 +1099,7 @@ async def test_a_judged_lens_keeps_its_role_and_who_said_it(
         },
     )
     assert not made.errors, made.errors
+    assert made.data is not None
     shape = made.data["createAnnotation"]
     who = {"clientId": "static"}
     assert shape["judgedSources"] == [
@@ -1112,6 +1113,7 @@ async def test_a_judged_lens_keeps_its_role_and_who_said_it(
             **{"as": judged_as},
         )
         assert not result.errors, result.errors
+        assert result.data is not None
         return len(result.data["annotations"])
 
     assert await found(role="traced_on", lens=traced, app="static_app") == 1
@@ -1128,6 +1130,7 @@ async def test_a_judged_lens_keeps_its_role_and_who_said_it(
         input={"id": shape["id"], "judgedFrom": [{"lens": seen, "role": "traced_on"}]},
     )
     assert not swapped.errors, swapped.errors
+    assert swapped.data is not None
     assert swapped.data["updateAnnotation"]["judgedSources"] == [
         {"role": "traced_on", "lens": {"id": seen}, "creatorClient": who}
     ]

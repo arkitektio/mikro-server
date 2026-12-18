@@ -2566,8 +2566,9 @@ class Layer:
         )
     )
     def region_placements(self, info: Info) -> list[RegionPlacement]:
-        graph = scene_graph.for_request(info, self.scene)
-        edges = graph.placement_regions(self)
+        layer = cast("models.Layer", self)
+        graph = scene_graph.for_request(info, layer.scene)
+        edges = graph.placement_regions(layer)
         shapes = {
             a.pk: a
             for a in models.Annotation.objects.filter(
@@ -2581,10 +2582,16 @@ class Layer:
         placements = []
         for edge in edges:
             region = edge.selector["region"]
-            condensed = graph.condensed_placement(self, at=regions_logic.pins([region]))
+            condensed = graph.condensed_placement(
+                layer, at=regions_logic.pins([region])
+            )
             shape = shapes.get(region.get("annotation"))
             box = shape.intrinsic_bbox if shape is not None else None
-            frame = shape.collection.effective_bbox_system if box else None
+            frame = (
+                shape.collection.effective_bbox_system
+                if shape is not None and box
+                else None
+            )
             placements.append(
                 RegionPlacement(
                     region=_edge_region(region),
