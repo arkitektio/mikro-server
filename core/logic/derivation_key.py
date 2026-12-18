@@ -6,6 +6,7 @@ import re
 from collections.abc import Sequence
 from typing import Any
 
+from django.apps import apps as django_apps
 from django.db.models import Count, F, Model, OuterRef, Subquery, Value
 from django.db.models.functions import Coalesce
 from kante.types import Info
@@ -153,7 +154,10 @@ def backfill() -> int:
     for row, key in updates:
         type(row).objects.filter(pk=row.pk).update(key=key)
     for model in keyed_models:
-        model.provenance.model.objects.filter(key=PENDING).update(
+        history = django_apps.get_model(
+            model._meta.app_label, f"Historical{model.__name__}"
+        )
+        history.objects.filter(key=PENDING).update(
             key=Coalesce(
                 Subquery(model.objects.filter(id=OuterRef("id")).values("key")[:1]),
                 Value(ROOT),
