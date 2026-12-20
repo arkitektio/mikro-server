@@ -105,7 +105,7 @@ wheels = [
 
 [[package]]
 name = "arkitekt-datalayer"
-version = "4.0.0"
+version = "4.1.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "authentikate" },
@@ -116,9 +116,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "strawberry-graphql" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e9/be/1ae2667f2b66c1760ab9a2e433544d31285aa0dc9612d0a7dbfddb981732/arkitekt_datalayer-4.0.0.tar.gz", hash = "sha256:2422d405e59130b94172a6f3dffb05aa687a86d0efdc9dcc3821198b2e894c36", size = 98471, upload-time = "2026-12-12T10:40:15.508Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2e/36/333dfbdf4f86ae13adb7e2047e4bf78dfadb2df65054ff8c52fe476708af/arkitekt_datalayer-4.1.0.tar.gz", hash = "sha256:f34d744e58a31fd97ba247ef71dc8f97d93ef64fd5e2ac2440987270f3c092e0", size = 103688, upload-time = "2026-12-20T21:16:07.747Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3e/d3/56baf45f2d9ed38a7555ad0863b86933d8a6c10a4b351c21c66648220de7/arkitekt_datalayer-4.0.0-py3-none-any.whl", hash = "sha256:cc02873813fe8479f8c5947a31c5ef5d58669788e06c07af9ea714e328ddae1f", size = 123704, upload-time = "2026-12-12T10:40:14.447Z" },
+    { url = "https://files.pythonhosted.org/packages/00/3b/6a71c91e768574b3f7b4dffbc506234c816b0f0713142871b6c58f0b34e1/arkitekt_datalayer-4.1.0-py3-none-any.whl", hash = "sha256:dac840c0b5710e0e7ae44e07b576e08c1f8faeeeb0882594e2aa41491653894e", size = 129668, upload-time = "2026-12-20T21:16:06.652Z" },
 ]
 
 [[package]]
@@ -1334,7 +1334,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.11.18" },
-    { name = "arkitekt-datalayer", specifier = ">=4.0.0" },
+    { name = "arkitekt-datalayer", specifier = ">=4.1.0" },
     { name = "arkitekt-service", extras = ["telemetry", "comments"], specifier = ">=10.7" },
     { name = "arkitekt-spec", specifier = ">=14.6" },
     { name = "authentikate", specifier = ">=7.1" },

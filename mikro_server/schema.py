@@ -974,7 +974,7 @@ class Query:
     @field(
         description=(
             "The sets of files of this organization holding the same bytes (the same `store.digest` and size), most redundant bytes first. Files whose digest is "
-            "still owed are in none: `digest_bigfiles` records it"
+            "still owed are in none: `digest_stores` records it"
         )
     )
     def file_duplicate_groups(

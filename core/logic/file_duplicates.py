@@ -2,7 +2,7 @@
 
 A store's `digest` says what its bytes are and `sample` what they probably are (see
 `arkitekt_datalayer.digest`); a store without a digest is one not hashed yet, and is a
-duplicate of nothing until `digest_bigfiles` has run. Read only: nothing here merges or
+duplicate of nothing until `digest_stores` has run. Read only: nothing here merges or
 shares stores -- two files with one digest both stand, and the user decides.
 
 Every function takes an already scoped queryset of files (`for_org`), so the organization
