@@ -170,7 +170,7 @@ def test_a_finish_survives_a_measurement_it_cannot_take(
     def refuse(*args: object, **kwargs: object) -> Never:
         raise RuntimeError("listing is unavailable")
 
-    monkeypatch.setattr(datalayer_module.Datalayer, "measure_prefix_bytes", refuse)
+    monkeypatch.setattr(datalayer_module.Datalayer, "list_store_objects", refuse)
     buckets.finish_zarr_upload(
         organization.id, base_models.FinishZarrUploadInput(store_id=str(store.pk))
     )
@@ -376,7 +376,7 @@ def test_a_create_path_finalization_survives_a_measurement_it_cannot_take(
     def refuse(*args: object, **kwargs: object) -> Never:
         raise RuntimeError("listing is unavailable")
 
-    monkeypatch.setattr(datalayer_module.Datalayer, "measure_prefix_bytes", refuse)
+    monkeypatch.setattr(datalayer_module.Datalayer, "list_store_objects", refuse)
     store.fill_info(buckets)
 
     store.refresh_from_db()
@@ -404,7 +404,7 @@ def test_a_failed_measurement_does_not_erase_a_recorded_size(
     def refuse(*args: object, **kwargs: object) -> Never:
         raise RuntimeError("listing is unavailable")
 
-    monkeypatch.setattr(datalayer_module.Datalayer, "measure_prefix_bytes", refuse)
+    monkeypatch.setattr(datalayer_module.Datalayer, "list_store_objects", refuse)
     store.fill_info(buckets)
 
     store.refresh_from_db()
