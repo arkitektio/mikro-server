@@ -614,6 +614,14 @@ class Query:
         description="What was made from one container or file along a path: the graph `lineage` draws (`up: 0`), of only the nodes on a way down from it that meets `steps` in order -- each step's matches (`LineageNode.steps`) and every node between them -- with every edge among them. A step matches a node any number of hops below the previous step's (unless `direct`), so a file's conversion or a pyramid level in between needs no step of its own. No steps: everything made from it. `depth` bounds the whole way, `limit` the nodes drawn (nearest first; `truncated` says so). `judgedShapes` as on `lineage`; a step asking for JUDGED implies it",
     )
 
+    lineage_manifest = field(
+        resolver=queries.lineage_manifest,
+        description="What an export of some roots would vouch for: every node below them for `down` hops and everything above them, each with its statement and digest, and why any of it cannot be exported yet (bytes not hashed, a digest not final). Nothing is signed or stored",
+    )
+    lineage_exports = field(
+        resolver=queries.lineage_exports,
+        description="The organization's signed lineage exports, newest first",
+    )
     derivation_keys = field(
         resolver=queries.derivation_keys,
         description="The keys apps created derived data with, per app release, with the kinds and actions behind each: the vocabulary a filter's or a lineage step's `key` names. Computed from the data on every read",
@@ -1326,6 +1334,11 @@ class Mutation:
         roles=[EDITOR, ANNOTATOR],
         resolver=mutations.delete_annotation,
         description="Delete an existing annotation",
+    )
+    export_lineage = mutation(
+        roles=[CURATOR],
+        resolver=mutations.export_lineage,
+        description="Sign the lineage of some roots with this instance's key and log it: a manifest of every node by digest, in a DSSE envelope. Refused while any node's bytes are not hashed or a digest is not final. A signed claim that this instance recorded this, not a backup",
     )
     delete_derived = mutation(
         scope=DELETE_OWN,

@@ -102,6 +102,7 @@ from .table_dataset import (
     ColumnSummary,
     TableDataset,
 )
+from .vouch import LineageExport
 
 __all__ = [
     "ColumnSummary",
@@ -161,6 +162,7 @@ __all__ = [
     "PositionLabel",
     "AcquisitionWindow",
     "DerivationConflict",
+    "LineageExport",
     "Instrument",
     "Part",
     "Setup",

@@ -161,3 +161,4 @@ from .transformation import (
 )
 from .unstructured_meta import attach_unstructured_meta
 from .vector_layer import create_vector_layer, update_vector_layer
+from .vouch import export_lineage

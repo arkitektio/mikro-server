@@ -155,7 +155,7 @@ telemetry = [
 
 [[package]]
 name = "arkitekt-spec"
-version = "14.6.0"
+version = "14.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -165,9 +165,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/3d/bb/9f6b2b6ed4aa9e26cafb7abcc51f102606f4a2edcbc79aa3e084b2bb46fc/arkitekt_spec-14.6.0.tar.gz", hash = "sha256:8ba8480e5c9866b06f1caa1d0c2284edc3bc6092da0c91ad7bfd48a51d50a2d9", size = 421031, upload-time = "2026-12-11T16:02:32.355Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c1/f1/cd2f593da2c58dbc2a8ba3f2e4d2849070f5f9317df9eb3f82859c7c4762/arkitekt_spec-14.12.0.tar.gz", hash = "sha256:2043c0784addf47816829bb5223c77fe25b2732ae27ab22586fd1634faa6a020", size = 445165, upload-time = "2026-12-21T18:13:40.871Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/aa/e5620d0c2e9eeb7dc03937586559979f0d1e5aa95bd5e911e8160e892a74/arkitekt_spec-14.6.0-py3-none-any.whl", hash = "sha256:a5147fa2de5498b272a94563edd0246ff4f2e0157d4d7484c8e6c50e4c17f5ae", size = 481635, upload-time = "2026-12-11T16:02:31.081Z" },
+    { url = "https://files.pythonhosted.org/packages/32/58/1370324768b3e83ee1f988c5efc6b14bd03442f21849a5be426e23bc39f3/arkitekt_spec-14.12.0-py3-none-any.whl", hash = "sha256:5222ce806ff158750b51aa09785f53a6bf8c06a1d1dbfc98c2522315b20e4c3b", size = 508440, upload-time = "2026-12-21T18:13:39.487Z" },
 ]
 
 [[package]]
@@ -1336,7 +1336,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.11.18" },
     { name = "arkitekt-datalayer", specifier = ">=4.1.0" },
     { name = "arkitekt-service", extras = ["telemetry", "comments"], specifier = ">=10.7" },
-    { name = "arkitekt-spec", specifier = ">=14.6" },
+    { name = "arkitekt-spec", specifier = ">=14.12" },
     { name = "authentikate", specifier = ">=7.1" },
     { name = "boto3", specifier = ">=1.38.9" },
     { name = "channels-redis", specifier = ">=4.1.0,<5" },

@@ -8,10 +8,14 @@ edge, table columns. Drawing collections and shapes grow, so they wait for pinne
 """
 
 import dataclasses
+import datetime
 from typing import TYPE_CHECKING, Any
 
 from arkitekt_datalayer.models import DatalayerStore
+from arkitekt_service import trust
 from arkitekt_spec import vouch
+from django.conf import settings
+from django.db import transaction
 from koherent.models import Task
 
 from core import models
@@ -55,6 +59,10 @@ PARTS: dict[str, tuple[type["Model"], str, str]] = {
 PARENT_EDGES = frozenset({"DERIVATION", "INGEST", "EXPORT"})
 
 MAX_ROUNDS = 20
+
+
+class ExportRefused(ValueError):
+    """An export that cannot be signed: the message says what is missing."""
 
 
 class ManifestError(ValueError):
@@ -308,3 +316,87 @@ def _edge(edge: walks.LineageEdge, parent: walks.LineageNode) -> dict[str, Any]:
         "slices": lens.slices if lens is not None and not lens.whole else None,
     }
     return {name: value for name, value in said.items() if value is not None}
+
+
+def issuer(organization: "Organization") -> vouch.Issuer:
+    """Who an export of this instance speaks as."""
+    hub = trust.hub_id()
+    if hub is None:
+        raise ExportRefused(
+            "This instance belongs to no hub, so nobody could check its signature"
+        )
+    conf: Any = getattr(settings, "AUTHENTIKATE", None) or {}
+    audience = conf.get("audience") if isinstance(conf, dict) else None
+    return vouch.Issuer(
+        hub=hub,
+        service=audience if audience and audience != "*" else "mikro",
+        organization=organization.identifier,
+    )
+
+
+def keys() -> dict[str, Any]:
+    """This instance's public key as a JWKS: what a bundle carries until the coord vouches for it."""
+    key = trust.instance_key()
+    return {"keys": [trust.public_jwk(key)] if key else []}
+
+
+def export(
+    roots: list[tuple[str, int]],
+    *,
+    organization: "Organization",
+    down: int = walks.MAX_DEPTH,
+    up: int | None = None,
+) -> models.LineageExport:
+    """Sign the lineage of ``roots`` and log it. Ancestors more than ``up`` hops up go out as stubs."""
+    key = trust.instance_key()
+    if key is None:
+        raise ExportRefused("This instance has no key to sign with")
+    built = manifest(roots, organization=organization, down=down)
+    if not built.exportable:
+        said = [
+            f"{node.key}: {problem}"
+            for node in built.nodes
+            for problem in node.problems
+        ]
+        more = f" (and {len(said) - 5} more)" if len(said) > 5 else ""
+        raise ExportRefused("Not exportable yet. " + "; ".join(said[:5]) + more)
+
+    digests = {(node.kind, node.pk): node.digest or "" for node in built.nodes}
+    entries = tuple(
+        vouch.Entry(digest=node.digest or "")
+        if up is not None and node.depth < -up
+        else vouch.Entry(
+            digest=node.digest or "",
+            node=vouch.Node.model_validate(node.statement),
+            labels={"name": node.name} if node.name else {},
+        )
+        for node in built.nodes
+    )
+    with transaction.atomic():
+        last = (
+            models.LineageExport.objects.select_for_update()
+            .filter(organization=organization)
+            .order_by("-sequence")
+            .first()
+        )
+        signed = vouch.Manifest(
+            issuer=issuer(organization),
+            created_at=datetime.datetime.now(datetime.UTC).isoformat(
+                timespec="seconds"
+            ),
+            roots=tuple(digests[root] for root in roots),
+            entries=entries,
+            previous=last.digest if last else None,
+        )
+        private: Any = key.private_key  # an Ed25519 key: trust mints no other
+        envelope = vouch.seal(signed, keyid=key.thumbprint(), sign=private.sign)
+        return models.LineageExport.objects.create(
+            organization=organization,
+            sequence=(last.sequence if last else 0) + 1,
+            digest=signed.digest(),
+            previous=signed.previous,
+            roots=built.roots,
+            node_count=len(entries),
+            keyid=key.thumbprint(),
+            envelope=envelope.model_dump(mode="json", by_alias=True),
+        )
