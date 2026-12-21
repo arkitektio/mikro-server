@@ -1,0 +1,310 @@
+"""The lineage manifest: every node of a walk as a vouch statement with its digest (RFC-16).
+
+Nothing is stored and nothing is signed here. A node's digest covers its parents' digests, so
+the walk always climbs to the roots, whatever is asked for downwards.
+
+Not in a statement yet: anchors and their metadata, coordinate systems and the maps on an
+edge, table columns. Drawing collections and shapes grow, so they wait for pinned revisions.
+"""
+
+import dataclasses
+from typing import TYPE_CHECKING, Any
+
+from arkitekt_datalayer.models import DatalayerStore
+from arkitekt_spec import vouch
+from koherent.models import Task
+
+from core import models
+from core.logic import lineage as walks
+
+if TYPE_CHECKING:
+    from authentikate.models import Organization
+    from django.db.models import Model
+
+#: A node kind's structure identifier, as the statement names it.
+IDENTIFIERS: dict[str, str] = {
+    "dataset": "@mikro/arraydataset",
+    "tabledataset": "@mikro/tabledataset",
+    "sparsedataset": "@mikro/sparsedataset",
+    "scalardataset": "@mikro/scalardataset",
+    "meshcollection": "@mikro/meshcollection",
+    "networkcollection": "@mikro/networkcollection",
+    "fixture": "@mikro/fixture",
+    walks.FILE: "@mikro/file",
+}
+
+#: The columns of a kind that never change once it is made. A name is not one of them.
+FIELDS: dict[str, tuple[str, ...]] = {
+    "dataset": ("key",),
+    "tabledataset": ("key", "row_count"),
+    "sparsedataset": ("key",),
+    "scalardataset": ("key", "magnitude", "unit", "code"),
+    "meshcollection": ("key", "grid", "encoding"),
+    "networkcollection": ("key", "grid", "encoding"),
+    "fixture": ("key", "bounds"),
+    walks.FILE: ("size", "content_type"),
+}
+
+#: Kinds whose bytes hang off child rows: (child model, its FK to the node, what names a child).
+PARTS: dict[str, tuple[type["Model"], str, str]] = {
+    "dataset": (models.DataArray, "dataset_id", "level"),
+    "sparsedataset": (models.SparseArray, "dataset_id", "indexed_axis"),
+}
+
+#: The edge kinds a node is made through. A judged-on edge is what was looked at, not a parent.
+PARENT_EDGES = frozenset({"DERIVATION", "INGEST", "EXPORT"})
+
+MAX_ROUNDS = 20
+
+
+class ManifestError(ValueError):
+    """A manifest that cannot be built: the walk was cut, or the lineage has a cycle."""
+
+
+@dataclasses.dataclass
+class ManifestNode:
+    kind: str
+    pk: int
+    name: str
+    depth: int
+    #: None while a digest it rests on is owed, or its kind has no statement yet.
+    digest: str | None = None
+    statement: dict[str, Any] | None = None
+    parents: list[tuple[str, int]] = dataclasses.field(default_factory=list)
+    #: Why it cannot be exported as it stands. Empty when it can.
+    problems: list[str] = dataclasses.field(default_factory=list)
+
+    @property
+    def key(self) -> str:
+        return f"{self.kind}:{self.pk}"
+
+
+@dataclasses.dataclass
+class Manifest:
+    roots: list[str]
+    nodes: list[ManifestNode]
+
+    @property
+    def exportable(self) -> bool:
+        return all(node.digest and not node.problems for node in self.nodes)
+
+
+def manifest(
+    roots: list[tuple[str, int]],
+    *,
+    organization: "Organization",
+    down: int = walks.MAX_DEPTH,
+) -> Manifest:
+    """Every node below ``roots`` for ``down`` hops and everything above them, parents first."""
+    nodes, edges = _closure(roots, organization=organization, down=down)
+    parents: dict[tuple[str, int], list[walks.LineageEdge]] = {key: [] for key in nodes}
+    for edge in edges.values():
+        if edge.kind in PARENT_EDGES and edge.child in nodes and edge.parent in nodes:
+            parents[edge.child].append(edge)
+
+    facts = _facts(nodes)
+    tasks = _tasks(nodes)
+    out: dict[tuple[str, int], ManifestNode] = {}
+    for key in _parents_first(parents):
+        node = nodes[key]
+        entry = ManifestNode(
+            kind=node.kind,
+            pk=node.pk,
+            name=node.name,
+            depth=node.depth,
+            parents=[edge.parent for edge in parents[key]],
+        )
+        out[key] = entry
+        fields, payloads, problems = facts.get(key, ({}, {}, ["Not found"]))
+        entry.problems.extend(problems)
+        if node.kind not in IDENTIFIERS:
+            entry.problems.append(f"A {node.kind} has no statement yet")
+            continue
+        owed = [edge.parent for edge in parents[key] if not out[edge.parent].digest]
+        if owed or any(value is None for value in payloads.values()):
+            if owed:
+                entry.problems.append("A parent has no digest")
+            continue
+        try:
+            statement = vouch.Node(
+                kind=IDENTIFIERS[node.kind],
+                fields=fields,
+                payloads={name: value for name, value in payloads.items() if value},
+                parents=tuple(
+                    vouch.Parent(
+                        digest=out[edge.parent].digest or "",
+                        edge=_edge(edge, nodes[edge.parent]),
+                    )
+                    for edge in parents[key]
+                ),
+                task=_task(node, tasks),
+            )
+            entry.statement = statement.statement()
+            entry.digest = statement.digest()
+        except vouch.CanonicalError as error:
+            entry.problems.append(str(error))
+    return Manifest(
+        roots=[f"{kind}:{pk}" for kind, pk in roots], nodes=list(out.values())
+    )
+
+
+def _closure(
+    roots: list[tuple[str, int]], *, organization: "Organization", down: int
+) -> tuple[dict[tuple[str, int], walks.LineageNode], dict[str, walks.LineageEdge]]:
+    """The walks from every root, then upwards from every node a walk left with parents unseen."""
+    nodes: dict[tuple[str, int], walks.LineageNode] = {}
+    edges: dict[str, walks.LineageEdge] = {}
+    climbed: set[tuple[str, int]] = set()
+    pending = [(root, down) for root in roots]
+    for _ in range(MAX_ROUNDS):
+        if not pending:
+            return nodes, edges
+        for start, depth in pending:
+            climbed.add(start)
+            walk = walks.lineage(
+                start,
+                organization=organization,
+                up=walks.MAX_DEPTH,
+                down=depth,
+                limit=walks.MAX_LIMIT,
+                fanout=walks.MAX_FANOUT,
+            )
+            if walk.truncated:
+                raise ManifestError(
+                    f"The lineage of {start[0]}:{start[1]} is too large for one manifest"
+                )
+            for node in walk.nodes:
+                held = nodes.setdefault((node.kind, node.pk), node)
+                # A later walk saw all of its parents: its word wins.
+                if not node.has_more_up:
+                    held.has_more_up = False
+            for edge in walk.edges:
+                edges[edge.key] = edge
+        pending = [
+            (key, 0)
+            for key, node in nodes.items()
+            if node.has_more_up and key not in climbed
+        ]
+    raise ManifestError("The lineage is too deep for one manifest")
+
+
+def _parents_first(
+    parents: dict[tuple[str, int], list[walks.LineageEdge]],
+) -> list[tuple[str, int]]:
+    order: list[tuple[str, int]] = []
+    done: set[tuple[str, int]] = set()
+    waiting = sorted(parents)
+    while waiting:
+        ready = [
+            key for key in waiting if all(edge.parent in done for edge in parents[key])
+        ]
+        if not ready:
+            raise ManifestError("The lineage has a cycle")
+        order.extend(ready)
+        done.update(ready)
+        waiting = [key for key in waiting if key not in done]
+    return order
+
+
+def _payload(store: DatalayerStore | None) -> tuple[str | None, list[str]]:
+    """A store's byte digest as a statement spells it, and what keeps it from export."""
+    if store is None:
+        return None, ["It has no store"]
+    if not store.digest:
+        return None, ["Its bytes are not hashed yet"]
+    problems = [] if store.digest_final_at else ["Its digest is not final yet"]
+    return f"{store.digest_algorithm}:{store.digest}", problems
+
+
+def _facts(
+    nodes: dict[tuple[str, int], walks.LineageNode],
+) -> dict[tuple[str, int], tuple[dict[str, Any], dict[str, str | None], list[str]]]:
+    """Per node: its fields, its payload digests (None where owed) and its problems."""
+    by_kind: dict[str, list[int]] = {}
+    for kind, pk in nodes:
+        if kind in IDENTIFIERS:
+            by_kind.setdefault(kind, []).append(pk)
+
+    out: dict[
+        tuple[str, int], tuple[dict[str, Any], dict[str, str | None], list[str]]
+    ] = {}
+    for kind, pks in by_kind.items():
+        model = walks.model_of(kind)
+        has_store = any(field.name == "store" for field in model._meta.fields)
+        query = model._default_manager.filter(pk__in=pks)
+        rows: Any = query.select_related("store") if has_store else query
+        for row in rows:
+            fields = {
+                name: value
+                for name in FIELDS[kind]
+                if (value := getattr(row, name)) is not None
+            }
+            payloads: dict[str, str | None] = {}
+            problems: list[str] = []
+            if has_store:
+                payloads["store"], problems = _payload(row.store)
+            out[(kind, row.pk)] = (fields, payloads, problems)
+
+        if kind in PARTS:
+            part_model, owner, name = PARTS[kind]
+            parts = part_model._default_manager.filter(**{f"{owner}__in": pks})
+            ordered: Any = parts.select_related("store").order_by(owner, name)
+            for part in ordered:
+                held = out.get((kind, getattr(part, owner)))
+                if held is None:
+                    continue
+                digest, problems = _payload(part.store)
+                held[1][f"{name}-{getattr(part, name)}"] = digest
+                held[2].extend(
+                    problem for problem in problems if problem not in held[2]
+                )
+
+    for (kind, pk), node in nodes.items():
+        if kind == "dataset" and (kind, pk) in out:
+            fields = out[(kind, pk)][0]
+            fields["dtype"] = node.dtype
+            fields["axes"] = [
+                {"name": axis.name, "type": axis.type, "size": axis.size}
+                for axis in node.axes
+            ]
+    return out
+
+
+def _tasks(
+    nodes: dict[tuple[str, int], walks.LineageNode],
+) -> dict[str, dict[str, Any]]:
+    ids = {node.task_id for node in nodes.values() if node.task_id}
+    if not ids:
+        return {}
+    rows = Task.objects.filter(task_id__in=ids).values(
+        "task_id", "action_hash", "args_hash"
+    )
+    return {row["task_id"]: row for row in rows}
+
+
+def _task(
+    node: walks.LineageNode, tasks: dict[str, dict[str, Any]]
+) -> vouch.Task | None:
+    row = tasks.get(node.task_id or "", {})
+    if not (node.app or row):
+        return None
+    return vouch.Task(
+        app=node.app,
+        release=node.app_version,
+        action_hash=row.get("action_hash") or None,
+        args_hash=row.get("args_hash") or None,
+    )
+
+
+def _edge(edge: walks.LineageEdge, parent: walks.LineageNode) -> dict[str, Any]:
+    """What this step says: its kind, origin and role, and the part of the parent it read."""
+    lens = next((lens for lens in parent.lenses if lens.pk == edge.source_lens), None)
+    said = {
+        "kind": edge.kind,
+        "origin": edge.origin,
+        "role": edge.role,
+        "values": edge.value_relation,
+        "map": edge.transformation_kind,
+        "slices": lens.slices if lens is not None and not lens.whole else None,
+    }
+    return {name: value for name, value in said.items() if value is not None}
