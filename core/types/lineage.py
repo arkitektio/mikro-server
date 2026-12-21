@@ -36,6 +36,10 @@ class LineageNodeKind(str, Enum):
     #: Only in a delete's preflight: no lineage walk reaches one.
     ENTITY = "entity"
     ENTITY_KIND = "entitykind"
+    #: Only in a lineage manifest: no lineage walk reaches one.
+    LEVEL = "level"
+    ANCHOR = "anchor"
+    INSTRUMENT = "instrument"
 
 
 @strawberry.enum(

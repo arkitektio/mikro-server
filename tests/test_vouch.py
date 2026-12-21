@@ -1,5 +1,6 @@
 """A lineage is signed by digest: the manifest names parents by theirs, and an export opens with this instance's key."""
 
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -11,6 +12,7 @@ from joserfc.jwk import OKPKey
 from kante.context import HttpContext
 
 from core import models
+from core.logic import folder as folder_logic
 from mikro_server.schema import schema
 from tests import seed
 
@@ -47,13 +49,15 @@ mutation E($input: ExportLineageInput!) {
 """
 
 
-async def _store(ctx: HttpContext, key: str, *, final: bool) -> ZarrStore:
+async def _store(
+    ctx: HttpContext, key: str, *, final: bool, size: int = 64
+) -> ZarrStore:
     return await ZarrStore.objects.acreate(
         organization=ctx.request.organization,
         key=key,
         bucket="zarr",
-        shape=[3, 64, 64],
-        chunks=[3, 64, 64],
+        shape=[3, size, size],
+        chunks=[3, size, size],
         version="3",
         dtype="uint8",
         populated=True,
@@ -65,12 +69,13 @@ async def _store(ctx: HttpContext, key: str, *, final: bool) -> ZarrStore:
 
 
 async def _source_and_mask(ctx: HttpContext, *, final: bool) -> tuple[int, int]:
-    """A source whose level has hashed bytes, and a mask derived from it."""
+    """A source whose level has hashed bytes, and a mask derived from it: two levels, and a channel with a label and a scanner."""
     source = await seed.create_array_dataset(ctx, "Source")
     store = await _store(ctx, "source", final=True)
     await models.DataArray.objects.filter(dataset=source).aupdate(store=store)
     lens = await seed.create_lens(ctx, source, slices=[])
     mask_store = await _store(ctx, "mask", final=final)
+    coarse = await _store(ctx, "coarse", final=True, size=32)
     with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
         made = await schema.execute(
             DERIVE,
@@ -79,6 +84,21 @@ async def _source_and_mask(ctx: HttpContext, *, final: bool) -> tuple[int, int]:
                 "input": {
                     "key": "mask",
                     "data": str(mask_store.pk),
+                    "scales": [
+                        {"level": 1, "array": str(coarse.pk), "scaleMethod": "NEAREST"}
+                    ],
+                    "anchors": [
+                        {
+                            "axisAnchors": [{"axis": "c", "value": 0}],
+                            "label": {"label": "DAPI"},
+                            "mr": {
+                                "instrumentGraph": {
+                                    "components": [{"id": "coil", "kind": "coil"}]
+                                },
+                                "components": [{"component": "coil", "engaged": True}],
+                            },
+                        }
+                    ],
                     "axes": [
                         {"name": a.name, "type": a.type.value} for a in seed.SIMPLE_AXES
                     ],
@@ -172,16 +192,31 @@ async def test_an_export_names_parents_by_digest_and_opens_with_the_instance_key
     assert held[nodes[f"dataset:{mask}"]["digest"]]["held"] == [f"dataset:{mask}"]
     assert held[nodes[f"dataset:{source}"]["digest"]]["state"] == "HELD"
 
+    # Its level and its recorded metadata are nodes of their own, made from it.
+    made_from_mask = {
+        key.split(":")[0]: node
+        for key, node in nodes.items()
+        if key.split(":")[0] in ("level", "anchor")
+    }
+    assert made_from_mask["level"]["statement"]["parents"][0]["edge"]["method"] == (
+        "NEAREST"
+    )
+    assert made_from_mask["anchor"]["statement"]["fields"]["label"] == "DAPI"
+    assert list(nodes[f"dataset:{mask}"]["statement"]["payloads"]) == ["level-0"]
+
     # Gone here, the mask is made again from its bytes, under the source held here, and
     # comes out with the digest that was signed. A second import makes nothing.
     await models.ArrayDataset.objects.filter(pk=mask).adelete()
+    await models.Instrument.objects.all().adelete()
     store = await ZarrStore.objects.aget(key="mask")
+    coarse = await ZarrStore.objects.aget(key="coarse")
     signed_mask = nodes[f"dataset:{mask}"]["digest"]
     commit = {
         "input": {
             "envelope": exported["envelope"],
             "stores": [
-                {"payload": f"sha256-manifest:{store.digest}", "store": str(store.pk)}
+                {"payload": f"sha256-manifest:{held.digest}", "store": str(held.pk)}
+                for held in (store, coarse)
             ],
         }
     }
@@ -195,6 +230,10 @@ async def test_an_export_names_parents_by_digest_and_opens_with_the_instance_key
     outcomes = {e["digest"]: e for e in taken.data["commitImport"]["entries"]}
     assert outcomes[signed_mask]["outcome"] == "CREATED", outcomes
     assert outcomes[nodes[f"dataset:{source}"]["digest"]]["outcome"] == "HELD"
+    for kind in ("level", "anchor"):
+        part = outcomes[made_from_mask[kind]["digest"]]
+        assert part["outcome"] == "CREATED", part
+    assert {e["outcome"] for e in twice.data["commitImport"]["entries"]} == {"HELD"}
     remade = outcomes[signed_mask]["node"]
     again_held = {e["digest"]: e for e in twice.data["commitImport"]["entries"]}
     assert again_held[signed_mask] == {**outcomes[signed_mask], "outcome": "HELD"}
@@ -238,3 +277,171 @@ async def test_bytes_whose_digest_is_not_final_are_not_exported(
         )
     assert refused.errors and "not final" in refused.errors[0].message
     assert not await models.LineageExport.objects.aexists()
+
+
+async def _run(
+    ctx: HttpContext, document: str, variables: dict[str, Any]
+) -> dict[str, Any]:
+    with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
+        done = await schema.execute(
+            document, context_value=ctx, variable_values=variables
+        )
+    assert not done.errors, done.errors
+    assert done.data is not None
+    return done.data
+
+
+async def _export(
+    ctx: HttpContext, *roots: int, up: int | None = None
+) -> spec.Envelope:
+    """An export of these datasets, by a hub pinned here."""
+    key = await sync_to_async(OKPKey.generate_key)("Ed25519")
+    asked = [{"kind": "DATASET", "id": str(root)} for root in roots]
+    with (
+        patch("core.logic.vouch.trust.instance_key", return_value=key),
+        patch("core.logic.vouch.trust.hub_id", return_value="hub-1"),
+    ):
+        made = await _run(ctx, EXPORT, {"input": {"roots": asked, "up": up}})
+    keys = made["exportLineage"]["keys"]
+    await _run(ctx, TRUST, {"input": {"hub": "hub-1", "name": "Ours", "keys": keys}})
+    return spec.Envelope.model_validate(made["exportLineage"]["envelope"])
+
+
+async def _commit(
+    ctx: HttpContext, envelope: spec.Envelope, *stores: str
+) -> dict[str, dict[str, Any]]:
+    """What an import given these stores did, by the name each node was exported under."""
+    supplied = [
+        {"payload": f"sha256-manifest:{store.digest}", "store": str(store.pk)}
+        async for store in ZarrStore.objects.filter(key__in=stores)
+    ]
+    signed = envelope.model_dump(mode="json", by_alias=True)
+    done = await _run(ctx, COMMIT, {"input": {"envelope": signed, "stores": supplied}})
+    return {
+        f"{entry['name']}#{index}": entry
+        for index, entry in enumerate(done["commitImport"]["entries"])
+    }
+
+
+async def _derive(ctx: HttpContext, key: str, store: ZarrStore, *sources: int) -> int:
+    lenses = [
+        await seed.create_lens(
+            ctx, await models.ArrayDataset.objects.aget(pk=source), slices=[]
+        )
+        for source in sources
+    ]
+    done = await _run(
+        ctx,
+        DERIVE,
+        {
+            "input": {
+                "key": key,
+                "data": str(store.pk),
+                "axes": [
+                    {"name": a.name, "type": a.type.value} for a in seed.SIMPLE_AXES
+                ],
+                "derivedFrom": [
+                    {
+                        "kind": "LENS",
+                        "lens": str(lens.pk),
+                        "transform": {"kind": "IDENTITY"},
+                    }
+                    for lens in lenses
+                ],
+            }
+        },
+    )
+    return int(done["createDerivedArrayDataset"]["id"])
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_the_same_bytes_of_another_step_are_not_held(
+    authenticated_context: HttpContext,
+) -> None:
+    """An empty mask of one image is not that of another, nor is a level shared by two pyramids one level.
+
+    The source held here rests on data never hashed, and the scanner's state was stored by a
+    release that knew fewer fields: neither may stop the import.
+    """
+    ctx = authenticated_context
+    source, mask = await _source_and_mask(ctx, final=True)
+    state = await models.MrState.objects.aget(anchor__dataset_id=mask)
+    older = {k: v for k, v in state.state.items() if v is not None}
+    assert older != state.state
+    await models.MrState.objects.filter(pk=state.pk).aupdate(state=older)
+    envelope = await _export(ctx, mask)
+
+    level = await models.DataArray.objects.aget(dataset_id=mask, level=1)
+    unhashed = await seed.create_array_dataset(ctx, "Never hashed")
+    await models.DataArray.objects.filter(pk=level.pk).aupdate(dataset=unhashed)
+    twin = await _derive(
+        ctx, "mask", await ZarrStore.objects.aget(key="mask"), unhashed.pk
+    )
+    await models.ArrayDataset.objects.filter(pk=mask).adelete()
+    owned = await models.ArrayDataset.objects.select_related("coordinate_system").aget(
+        pk=source
+    )
+    above = await seed.create_lens(ctx, unhashed, slices=[])
+    await models.Transformation.objects.acreate(
+        kind="IDENTITY",
+        input=owned.coordinate_system,
+        output_id=above.coordinate_system_id or unhashed.coordinate_system_id,
+        organization_id=owned.organization_id,
+    )
+
+    done = await _commit(ctx, envelope, "mask", "coarse")
+    outcomes = {
+        str(entry["node"]).split(":")[0]: entry["outcome"]
+        for entry in done.values()
+        if entry["node"] != f"dataset:{source}"
+    }
+    assert outcomes == {
+        "dataset": "CREATED",
+        "level": "CREATED",
+        "anchor": "CREATED",
+        "instrument": "HELD",
+    }, done
+    made = {entry["node"] for entry in done.values()}
+    assert f"dataset:{source}" in made
+    assert f"dataset:{twin}" not in made
+    remade = await models.MrState.objects.exclude(anchor__dataset_id=None).alatest("pk")
+    assert remade.state == older
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_result_of_two_sources_is_filed_by_the_one_that_was_first(
+    authenticated_context: HttpContext,
+) -> None:
+    """Parents are signed in digest order. Two results that state the same are one entry, and
+    a scanner an undisclosed ancestor shares stays disclosed.
+    """
+    ctx = authenticated_context
+    source, mask = await _source_and_mask(ctx, final=True)
+    both = await _store(ctx, "both", final=True)
+    orders = [(source, mask), (mask, source)]
+    made = [await _derive(ctx, f"sum-{i}", both, *o) for i, o in enumerate(orders)]
+    again = await _derive(ctx, "sum-0", both, *orders[0])
+    envelope = await _export(ctx, *made, again)
+    await models.ArrayDataset.objects.filter(pk__in=[*made, again]).adelete()
+    done = await _commit(ctx, envelope, "both")
+    created = [e for e in done.values() if e["outcome"] == "CREATED"]
+    assert len(created) == 2, done
+    for entry in created:
+        dataset = await models.ArrayDataset.objects.aget(pk=entry["node"].split(":")[1])
+        first = await sync_to_async(folder_logic.derivation_parent)(dataset)
+        assert first is not None
+        assert first.pk == orders[int(dataset.key[-1])][0]
+
+    anchor = await models.CoordinateAnchor.objects.acreate(
+        dataset_id=source, organization=ctx.request.organization, coordinates={}
+    )
+    scanner = await models.MrState.objects.aget(anchor__dataset_id=mask)
+    await models.MrState.objects.acreate(anchor=anchor, state=scanner.state)
+    cut = await _export(ctx, mask, up=0)
+    planned = await _run(
+        ctx, PLAN, {"envelope": cut.model_dump(mode="json", by_alias=True)}
+    )
+    kinds = {entry["kind"] for entry in planned["planImport"]["entries"]}
+    assert "INSTRUMENT" in kinds

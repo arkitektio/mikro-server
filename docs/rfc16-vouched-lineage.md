@@ -7,9 +7,11 @@
 - Released (mikro-server 17.3, 17.4): `lineageManifest` and `exportLineage` for datasets,
   tables, sparse data, scalars, meshes, networks, fixtures and files (`core/logic/vouch.py`,
   `LineageExport`); `trustHub` and `planImport`.
-- Built: `commitImport` for single-level array datasets made from nothing or from other array
+- Released (17.5): `commitImport` for array datasets made from nothing or from other array
   datasets (`LineageImport`, `Attestation`).
-- Not built: import of the other kinds and of pyramids, entities and events, drawing
+- Built: pyramid levels, anchors with their recorded metadata and instruments as nodes of
+  their own, exported and imported.
+- Not built: import of the other kinds, placements in a statement, entities and events, drawing
   collections, full bundles and OME-Zarr, the coord's key statements, device signatures,
   reproduction, `vouchedBy`.
 
@@ -208,12 +210,23 @@ in another format and they stay verifiable.
      labs' rows for one image never have the same node digest. The same source file's digest
      is the fallback. Independently converted copies whose bytes differ do not match.
 
+A dataset is its level-0 bytes and how it was made. A pyramid level is a node made from it
+(its bytes, with the method and the map on the step), and so is an anchor (its coordinates and
+recorded facts: instrument states, metadata, label, segmentation, acquisition window). Either
+can be left out or made again without the dataset's digest, or that of anything made from it,
+changing. Histograms and display are computed or chosen, so they are not signed.
+
+What counts as held: a root by its bytes alone. A derived node must also be the same step
+(fields, map, slices) from parents held here, because equal bytes prove little: every empty
+mask of one size is the same bytes. Two rows that state the same are one entry in a bundle.
+Of several sources the step says which was `primary`, since parents are signed in digest order.
+
 As built, the client drives it: it reads the plan, uploads the bytes of what is NEW through
 the ordinary upload (which hashes them), and calls `commitImport(envelope, stores)` naming
 which store holds which payload digest. The server checks each store's own digest against the
 payload, replays the creation from the signed statement, and then states the new node again:
-it must come out with the signed digest (parents named by the bundle's digests, the signed
-task), or the whole import is rolled back. The import is not what made the data, so a later
+it must say what was signed (same fields, bytes and steps, from the nodes standing for its
+parents here), or the whole import is rolled back. The import is not what made the data, so a later
 export of an imported node states the task its exporter signed, not the importing app.
 
 ```

@@ -39,7 +39,7 @@ dependencies = [
     # Rich text (protocol documents, comments): KursivLike, its checks and its text.
     "kursiv>=1",
     "arkitekt-datalayer>=4.1.0",
-    "arkitekt-spec>=14.12",
+    "arkitekt-spec>=14.12.2",
 ]
 
 [dependency-groups]

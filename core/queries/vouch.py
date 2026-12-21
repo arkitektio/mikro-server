@@ -30,6 +30,8 @@ def roots_of(info: Info, roots: list[LineageRootInput]) -> list[tuple[str, int]]
     found: list[tuple[str, int]] = []
     for root in roots:
         kind = LineageNodeKind(root.kind).value
+        if kind in vouch.EXTRAS:
+            raise ValueError(f"A {kind} is exported with its dataset: name that")
         found.append((kind, get_for_org(walks.model_of(kind), info, id=root.id).pk))
     return found
 

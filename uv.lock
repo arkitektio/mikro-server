@@ -155,7 +155,7 @@ telemetry = [
 
 [[package]]
 name = "arkitekt-spec"
-version = "14.12.0"
+version = "14.12.2"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "certifi" },
@@ -165,9 +165,9 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/c1/f1/cd2f593da2c58dbc2a8ba3f2e4d2849070f5f9317df9eb3f82859c7c4762/arkitekt_spec-14.12.0.tar.gz", hash = "sha256:2043c0784addf47816829bb5223c77fe25b2732ae27ab22586fd1634faa6a020", size = 445165, upload-time = "2026-12-21T18:13:40.871Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2e/ab/700d62087389d7b41d5131c09fbf45e27f64acf34adde889efffa16b6d80/arkitekt_spec-14.12.2.tar.gz", hash = "sha256:855251fdfca280986f6fc79f20fa9551ead499d7c87a4119d77387fcbaf1fbd6", size = 445288, upload-time = "2026-12-21T21:03:34.22Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/32/58/1370324768b3e83ee1f988c5efc6b14bd03442f21849a5be426e23bc39f3/arkitekt_spec-14.12.0-py3-none-any.whl", hash = "sha256:5222ce806ff158750b51aa09785f53a6bf8c06a1d1dbfc98c2522315b20e4c3b", size = 508440, upload-time = "2026-12-21T18:13:39.487Z" },
+    { url = "https://files.pythonhosted.org/packages/14/be/2e4c2259ba7470ef3422b00bdb31a5a636bd684145a873eccf33c33dba1c/arkitekt_spec-14.12.2-py3-none-any.whl", hash = "sha256:8ed46f48532f1cb187b7408ec9639526c42a2363e288642bc4aaf7244efd9ecb", size = 508563, upload-time = "2026-12-21T21:03:32.638Z" },
 ]
 
 [[package]]
@@ -1336,7 +1336,7 @@ requires-dist = [
     { name = "aiohttp", specifier = ">=3.11.18" },
     { name = "arkitekt-datalayer", specifier = ">=4.1.0" },
     { name = "arkitekt-service", extras = ["telemetry", "comments"], specifier = ">=10.7" },
-    { name = "arkitekt-spec", specifier = ">=14.12" },
+    { name = "arkitekt-spec", specifier = ">=14.12.2" },
     { name = "authentikate", specifier = ">=7.1" },
     { name = "boto3", specifier = ">=1.38.9" },
     { name = "channels-redis", specifier = ">=4.1.0,<5" },

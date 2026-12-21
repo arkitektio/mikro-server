@@ -92,7 +92,12 @@ JUDGED = enums.OriginChoices.JUDGED.value
 
 def model_of(kind: str) -> type:
     """The model a node kind's rows are."""
-    return NON_CONTAINER_MODELS.get(kind) or MODEL_BY_KEY[kind]
+    model = NON_CONTAINER_MODELS.get(kind) or MODEL_BY_KEY.get(kind)
+    if model is None:
+        raise ValueError(
+            f"No lineage starts at a {kind}: start at the data it belongs to"
+        )
+    return model
 
 
 def node_pk(kind: str, raw: int | str | None) -> int | None:  # noqa: ARG001 -- every kind's pk is an integer
