@@ -1,6 +1,13 @@
 # RFC-16: Vouched lineage, export and import
 
-**Status:** Proposed (December 2026). Phase 0 released (arkitekt-datalayer 4.1.0); the rest not built.
+**Status:** In progress (December 2026).
+
+- Released: Phase 0 (arkitekt-datalayer 4.1.0); the statement, manifest and envelope format
+  (`arkitekt_spec.vouch`, arkitekt-spec 14.12).
+- Built: `lineageManifest` and `exportLineage` for datasets, tables, sparse data, scalars,
+  meshes, networks, fixtures and files (`core/logic/vouch.py`, `LineageExport`).
+- Not built: import, entities and events, drawing collections, full bundles and OME-Zarr, the
+  coord's key statements, device signatures, reproduction.
 
 Export a lineage tree with a signature from this instance. Import someone else's tree, check
 it, and hang it under the data it was made from. A row brought in this way says who vouched
@@ -46,8 +53,11 @@ for it.
 | what | when | stored |
 |---|---|---|
 | byte digest of a store | at `finish` (or owed to a job) | on the store |
-| node digest of a row | when the row is created (parents exist first) | on the row |
+| node digest of a row | at export, over the revision exported | in the bundle and the export log |
 | signature | at export, once, over the bundle's subjects | in the bundle (and the export log) |
+
+Only byte digests are computed ahead of time. A dataset keeps gaining anchors and edges after it
+is made, and entities and events are edited in place, so every node digest is taken at export.
 
 The import side recomputes all of it from what was uploaded. Nothing in a bundle is taken on
 trust except the signature.
@@ -93,7 +103,7 @@ node_digest = sha256(JCS({
   fields:  {…immutable fields only…},
   payload: "<algorithm>:<hex>",
   parents: [{digest, role, origin, key, shape}],   # the derivation edges, sorted
-  task:    {app, release, action_hash, args},       # args: local ids replaced by digests
+  task:    {app, release, action_hash, args_hash},  # as koherent.Task recorded them
 }))
 ```
 
@@ -103,8 +113,19 @@ node_digest = sha256(JCS({
   manifest, signed at export, and are ignored when matching.
 - Kinds that grow or are edited in place (annotation collections, appended tables, events) have
   no digest of their own. An export pins one per revision instead.
-- A `digest` column on the seven derived kinds, plus a backfill for existing rows. Matching joins
-  on it, and a digest is reliably unique, so matching never merges anything by name.
+- No `digest` column and no backfill: a node digest exists only in a bundle, the export log and
+  a voucher.
+- **A node's signed part must be computable by a client:** from the input it sent plus its
+  parents' digests, with no server-assigned id. That keeps client signing possible (below).
+  Store digests are already on the GraphQL store types.
+- `args_hash` is hashed over local ids, so it is a recorded value and does not match across
+  instances. Reproduction (Phase 4) needs rekuest to hash args with ids replaced by digests.
+- `Entity` needs a `revision` counter like `Event`'s. A protocol version is the history row
+  `Event.protocol_version` names (to confirm).
+- Entity kinds travel as nodes too. An imported kind is never matched to a local one by name; a
+  person maps it.
+- A blinded stub's digest is salted, since a node with few fields could be guessed from its
+  digest. The salt stays with the exporter.
 
 ## Phase 2: export
 
@@ -117,12 +138,17 @@ node_digest = sha256(JCS({
   - subjects: the root digests;
   - predicate: instance, org, exporter, time, node count, stubs;
   - signed with the instance key (`INSTANCE.PRIVATE_KEY`);
-  - `chain`: the coord's statement that the key belongs to this instance, so verifying works
-    offline.
+  - `chain`: the coord's signed statement that the key belonged to this instance of this hub,
+    from when to when, so verifying works offline. **Lok does not issue this yet:** it serves
+    the current keys as a JWKS. It must also keep retired keys, or a bundle stops verifying
+    when a key rotates.
+- Export refuses a store whose byte digest is not final, so `digest_stores` must have run.
 - The bundle has two layouts. **Thin**: the manifest and envelope, with data fetched from our
   stores through presigned URLs. **Full**: the same plus the stores, byte for byte (a zip, or an
   OCI artifact in lager).
-- Every export is appended to a hash-chained `ExportLog`, so a backdated export shows.
+- Every export is appended to a hash-chained `ExportLog`, so a backdated export shows. The log
+  is ours, so only we would see it: the coord countersigns the log head now and then, which
+  gives others a time to check against.
 
 ## Phase 2b: other layouts (OME-Zarr 0.6)
 
@@ -174,15 +200,24 @@ in another format and they stay verifiable.
 2. `commitImport(plan) → ImportReport`:
    - creates the new rows, with stores written byte for byte;
    - sets `vouched_by` on each row and edge;
-   - attaches parents that match local digests to those rows.
+   - attaches parents to local rows by **byte digest of the store**, not by node digest: two
+     labs' rows for one image never have the same node digest. The same source file's digest
+     is the fallback. Independently converted copies whose bytes differ do not match.
 
 ```
-Voucher
+Attestation
+  kind                INSTANCE_EXPORT | DEVICE (later) | REPRODUCED (Phase 4)
   envelope            verbatim, so anyone can verify it again
-  signer_instance, signer_org, keyid, trust_root
+  signer, signer_org, keyid, trust_root
   node_digest, revision
   verified_at, imported_by, imported_via_client
 ```
+
+`vouchedBy` reads this list. One table for every kind of signer, so a device's signature needs
+no new model.
+
+- The org's pinned hub roots are a new table (`TrustedHub`): today a service trusts only its own
+  hub's bundle.
 
 - Origins are kept: COMPUTED stays COMPUTED and JUDGED stays JUDGED. An imported root is
   `imported`, and its original root origin stays in the predicate.
@@ -196,24 +231,59 @@ Voucher
 - Instance B exports what it built on A's nodes. Its nodes name A's by digest, and B signs only
   its own. `vouchedBy` is a list along the path.
 - Rerunning a COMPUTED edge here (same action hash and release) and matching the output digest
-  adds a `reproduced_by` voucher, signed by us. A JUDGED edge cannot be rerun.
+  adds a REPRODUCED attestation, signed by us. A JUDGED edge cannot be rerun.
 
 ## Schema sketch
 
 ```graphql
-type Voucher { signerInstance, signerOrg, keyid, trustRoot, nodeDigest, revision, verifiedAt, importedBy, reproduced: Boolean! }
-ArrayDataset.vouchedBy: [Voucher!]!      # and the other six kinds, LineageEdge
-ArrayDataset.digest: String              # node digest
+type Attestation { kind, signer, signerOrg, keyid, trustRoot, nodeDigest, revision, verifiedAt, importedBy }
+ArrayDataset.vouchedBy: [Attestation!]!  # and the other six kinds, entities, events, LineageEdge
 exportLineage(...) / planImport(bundle: Upload!) / commitImport(plan: ID!)
 ```
 
 Client: `mikro.export_lineage(roots, path, full=True)` and `mikro.import_lineage(path)`.
+
+## What a verified bundle says
+
+It proves:
+
+- **Integrity:** the bytes and rows are the ones signed.
+- **Attribution:** an instance that a pinned hub vouched for signed them.
+- **Structure:** each node names its parents by digest, so nothing was re-parented or swapped.
+
+It does not prove:
+
+- **Truth.** The server is the only signer. Whoever runs it or holds its key can make up rows,
+  tasks, times and origins. The signature means "this instance says so".
+- **Completeness.** An exporter may cut, or leave siblings out (the runs that failed).
+- **Freshness.** A bundle cannot be retracted and a key cannot be revoked.
+- **Who uploaded, and on what.** The user, client and instrument are what the server recorded.
+
+## Later: device signatures
+
+The app at the instrument signs what it made, and the export covers that signature too.
+
+- **Key:** one Ed25519 key per device, enrolled with Lok and certified by the coord like an
+  instance key. Per device, not per login (Lok gives a fresh login a new client id today).
+- **Signed:** the store's byte digest, which the client can compute from the SHA-256 it already
+  sends with each object, and the canonical JSON of its create input, with device, release,
+  task and its clock.
+- **Sent** as its own envelope after `finish` (`attest(dataset, envelope)`). The server keeps it
+  verbatim as a DEVICE attestation and signs the time it arrived.
+- **Adds:** the server can no longer change or invent acquired data unseen. An analysis agent
+  signing its output the same way gives a COMPUTED edge a signer other than the server.
+- **Does not add:** that the instrument imaged it (a software key can be copied unless it sits
+  in a TPM), or anything the client did not send (edges and derived facts stay the server's).
+- Needs the canonical JSON rules in arkitekt-spec, with test vectors for the Python, Rust and
+  Kotlin runtimes.
 
 ## Open questions
 
 1. Which readers open 0.6 scenes today (napari, ome-zarr-py, ngff-zarr, neuroglancer,
    Fiji/MoBIE). If few do, should the exporter also write a 0.5-readable copy of each image?
 2. Where the `arkitekt` pointer to the envelope goes, given 0.6 says nothing about vendor keys.
+3. Retraction: how an exporter withdraws a bundle, and how a hub revokes a key.
+4. Whether `Event.protocol_version` is a history row that can be digested as it stands.
 
 Prior art: in-toto/SLSA (statements), DSSE (envelope), C2PA (chained manifests), RO-Crate
 (layout), git (hash tree with parents).
