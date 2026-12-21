@@ -3,6 +3,7 @@
 import pytest
 from asgiref.sync import sync_to_async
 from kante.context import HttpContext
+from strawberry.types import ExecutionResult
 
 from core import enums, models
 from core.logic import instrument as instrument_logic
@@ -415,3 +416,112 @@ async def test_datasets_acquired_with_a_part(
         await sync_to_async(_acquire_on)(
             sets[0], _keyed("leica:article:1", "640 nm", kind="DETECTOR")
         )
+
+
+_MR_STATE = """
+    mutation Attach($input: CreateCoordinateAnchorInput!) {
+        createCoordinateAnchor(input: $input) { mr { instrument {
+            ref deviceGraph { components { id kind } }
+            mrHardware { components {
+                __typename id
+                ... on MrGradient { maxAmplitude }
+                ... on MrCoil { channels nuclei }
+                ... on MrCustomComponent { customKind settings { name } }
+            } }
+        } } }
+    }
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_typed_mr_hardware_reads_back_and_refuses_what_a_part_cannot_do(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """A receive-only coil excites nothing and a coil hears only its nuclei; a CUSTOM part may do any step."""
+    ctx = authenticated_context
+    dataset = await seed.create_array_dataset(ctx, "scan")
+    parts = [
+        {"id": "magnet", "kind": "MAGNET", "fieldStrength": "3 T"},
+        {"id": "gradient", "kind": "GRADIENT", "maxAmplitude": "45 mT/m"},
+        {"id": "body", "kind": "COIL", "transmits": True, "receives": True},
+        {
+            "id": "head",
+            "kind": "COIL",
+            "transmits": False,
+            "receives": True,
+            "channels": 32,
+            "nuclei": ["H1"],
+        },
+        {
+            "id": "insert",
+            "kind": "CUSTOM",
+            "customKind": "head gradient insert",
+            "settings": [{"name": "turns", "number": 12}],
+        },
+    ]
+
+    async def attach(
+        excite: str = "body", parts: list = parts, **state: object
+    ) -> ExecutionResult:
+        mr = {
+            "fieldStrength": "3 T",
+            "hardware": {"components": parts},
+            "pulseTrain": {
+                "steps": [
+                    {"kind": "EXCITE", "component": excite},
+                    {"kind": "DIFFUSE", "component": "gradient"},
+                    {"kind": "READ", "component": "head"},
+                ]
+            },
+            **state,
+        }
+        return await schema.execute(
+            _MR_STATE,
+            context_value=ctx,
+            variable_values={
+                "input": {
+                    "dataset": str(dataset.pk),
+                    "anchor": {"axisAnchors": [], "mr": mr},
+                }
+            },
+        )
+
+    kept = await attach()
+    assert not kept.errors, kept.errors
+    assert kept.data is not None
+    instrument = kept.data["createCoordinateAnchor"]["mr"]["instrument"]
+    typed = {part["id"]: part for part in instrument["mrHardware"]["components"]}
+    assert typed["head"]["__typename"] == "MrCoil"
+    assert (typed["head"]["channels"], typed["head"]["nuclei"]) == (32, ["H1"])
+    assert typed["gradient"]["maxAmplitude"]
+    assert typed["insert"]["customKind"] == "head gradient insert"
+    assert len(instrument["deviceGraph"]["components"]) == len(parts)
+
+    # Same parts, other order and unit: the same scanner. An export's copy hashes alike.
+    again = await attach(
+        parts=[
+            {"id": "gradient", "kind": "GRADIENT", "maxAmplitude": "0.045 T/m"},
+            *(part for part in parts if part["id"] != "gradient"),
+        ]
+    )
+    assert again.data is not None, again.errors
+    ref = again.data["createCoordinateAnchor"]["mr"]["instrument"]["ref"]
+    assert ref == instrument["ref"]
+    stored = await models.Instrument.objects.aget(ref=ref)
+    copy = instrument_logic.device_graph(enums.InstrumentModality.MR, stored.graph)
+    assert device_instrument_ref("MR", copy) == ref
+
+    assert not (await attach(excite="insert")).errors
+    unlike = [
+        {**part, "maxAmplitude": "45 mT"} if part["id"] == "gradient" else part
+        for part in parts
+    ]
+    for refused, said in (
+        (await attach(excite="head"), "does not transmit"),
+        (await attach(excite="magnet"), "it is a MAGNET"),
+        (await attach(nucleus="P31"), "not tuned to P31"),
+        (await attach(fieldStrength="7 T"), "one field"),
+        (await attach(parts=unlike), "Expected a quantity like"),
+    ):
+        assert refused.errors and said in refused.errors[0].message, refused.errors

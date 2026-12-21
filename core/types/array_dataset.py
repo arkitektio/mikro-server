@@ -82,8 +82,9 @@ from embeddings.strawberry import Embedding, embedding_of
 from kanne_server import scalars as kanne_scalars
 from lightpath.objects.models import LightpathGraphModel
 from lightpath.objects.types import LightpathGraph
+from mrkit.hardware import MrHardwareModel, device_graph
 from mrkit.models import MrStateModel
-from mrkit.types import MrStateGraph
+from mrkit.types import MrHardware, MrStateGraph
 from optikit.models import OptikitStateModel, engaged_path
 from optikit.types import OptikitStateGraph
 from rigkit.models import RigStateModel
@@ -886,6 +887,18 @@ class Instrument(OrgScoped):
         if root.modality == enums.InstrumentModality.OPTICAL.value:
             return None
         return DeviceGraphModel(**root.graph)
+
+    @kante.django_field(
+        description="(MR) Its typed parts: scanner, magnet, gradients, coils. Null when it was stored in free-form parts, which `deviceGraph` holds",
+        graphql_type=MrHardware | None,
+    )
+    def mr_hardware(
+        self, root: models.Instrument, info: Info
+    ) -> MrHardwareModel | None:
+        if root.modality != enums.InstrumentModality.MR.value:
+            return None
+        graph = device_graph(root.graph)
+        return graph if isinstance(graph, MrHardwareModel) else None
 
     @kante.django_field(
         description="The array datasets acquired on it: a state of its modality at one of their anchors names it. Newest first",

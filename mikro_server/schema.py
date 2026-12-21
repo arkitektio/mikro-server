@@ -84,8 +84,8 @@ from mikro_server.contract import (
 )
 from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
-from mrkit.inputs import step_union_types
-from mrkit.types import step_types
+from mrkit.inputs import hardware_union_types, step_union_types
+from mrkit.types import hardware_types, step_types
 from visualization import mutations as visualization_mutations
 from visualization import queries as visualization_queries
 
@@ -2026,6 +2026,10 @@ class Mutation:
         resolver=mutations.ensure_device_instrument,
         description="Store an MR, CT or rig instrument -- its components, wiring and groups -- by its content: the existing one when the same hardware was stored before. Name it from an mr, ct or rig state by its `ref`",
     )
+    ensure_mr_instrument = mutation(
+        resolver=mutations.ensure_mr_instrument,
+        description="Store an MR scanner in typed parts -- magnet, gradients, coils, or CUSTOM -- by its content: the existing one when the same hardware was stored before. Name it from an mr state by its `ref`, and its parts from the pulse train's steps",
+    )
     create_setup = mutation(
         resolver=mutations.create_setup,
         description="Make a setup -- a physical setup whose instruments are revisions of each other, e.g. 'Prisma, room 0.12' -- and group instruments in it",
@@ -2449,6 +2453,8 @@ schema = Schema(
         *element_union_types,
         *step_types,
         *step_union_types,
+        *hardware_types,
+        *hardware_union_types,
         *layer_render_node_types,
         *layer_types,
         *lens_types,

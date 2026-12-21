@@ -171,6 +171,11 @@ def device_instrument_ref(modality: str, graph: DeviceGraphModel) -> str:
     """
     data = _in_base_units(canonical(graph.model_dump(mode="json")))
     assert isinstance(data, dict)  # a model dumps to an object, and both keep its shape
+    for component in data["components"]:
+        # A typed part's own fields count only when set, so one added later moves no ref.
+        for name in component.keys() - ComponentModel.model_fields.keys():
+            if component[name] in (None, []):
+                del component[name]
     data["components"].sort(key=lambda component: component["id"])
     data["connections"].sort(key=lambda connection: connection["id"])
     for group in data["groups"]:
@@ -203,6 +208,7 @@ class InstrumentStateModel(BaseModel):
             self.components
             and self.instrument is None
             and getattr(self, "instrument_graph", None) is None
+            and getattr(self, "hardware", None) is None
         ):
             raise ValueError(
                 "`components` name parts of an instrument, so the state must name it: set `instrument` or `instrumentGraph`."

@@ -20,6 +20,7 @@ from core.scoping import get_for_org
 from devicekit.inputs import ComponentGroupInput, ComponentInput, ConnectionInput
 from devicekit.models import DeviceGraphModel
 from lightpath.inputs.types import InstrumentInput
+from mrkit.inputs import MrHardwareInput
 
 
 def ensure_instrument(info: Info, input: InstrumentInput) -> types.Instrument:
@@ -74,6 +75,20 @@ def ensure_device_instrument(
             organization_row(ctx.organization),
             model.modality,
             graph,
+            user_row(ctx.user),
+        ),
+    )
+
+
+def ensure_mr_instrument(info: Info, input: MrHardwareInput) -> types.Instrument:
+    """The stored MR instrument with these typed parts."""
+    ctx = CreationContext.from_info(info)
+    return cast(
+        types.Instrument,
+        instrument_logic.ensure_device_instrument(
+            organization_row(ctx.organization),
+            enums.InstrumentModality.MR,
+            input.to_pydantic(),
             user_row(ctx.user),
         ),
     )

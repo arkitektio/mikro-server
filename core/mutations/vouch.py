@@ -27,7 +27,6 @@ from core.types.vouch import (
     LineageImport,
     TrustedHub,
 )
-from devicekit.models import DeviceGraphModel
 from lightpath.objects.models import LightpathGraphModel
 
 from .array_dataset import (
@@ -382,7 +381,7 @@ class _Import:
                 instrument = instrument_logic.ensure_device_instrument(
                     organization,
                     modality,
-                    DeviceGraphModel(**fields["graph"]),
+                    instrument_logic.device_graph(modality, fields["graph"]),
                     creator,
                 )
         except (ValueError, KeyError) as error:

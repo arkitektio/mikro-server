@@ -23,6 +23,8 @@ from devicekit.models import (
 )
 from kanne_server import quantities
 from kanne_server import scalars as kanne_scalars
+from mrkit.hardware import CoilModel, MagnetModel, MrHardwareModel
+from mrkit.nucleus import GYROMAGNETIC_RATIO, Nucleus
 from mrkit.train import PulseTrainModel
 
 _B_VALUE_DIMENSION = "[time] / [length] ** 2"
@@ -53,38 +55,6 @@ class AcquisitionKind(str, Enum):
     THREE_D = "THREE_D"
 
 
-@strawberry.enum(
-    name="MrNucleus",
-    description="The nucleus imaged, as DICOM (0018,9100) names it",
-)
-class Nucleus(str, Enum):
-    """DICOM (0018,9100) ResonantNucleus; classic files say it in (0018,0085)."""
-
-    H1 = "H1"
-    H2 = "H2"
-    HE3 = "HE3"
-    LI7 = "LI7"
-    C13 = "C13"
-    O17 = "O17"
-    F19 = "F19"
-    NA23 = "NA23"
-    P31 = "P31"
-    XE129 = "XE129"
-
-
-#: Gyromagnetic ratio over 2 pi, in MHz per tesla, without its sign.
-GYROMAGNETIC_RATIO: dict[Nucleus, float] = {
-    Nucleus.H1: 42.577,
-    Nucleus.H2: 6.536,
-    Nucleus.HE3: 32.434,
-    Nucleus.LI7: 16.546,
-    Nucleus.C13: 10.708,
-    Nucleus.O17: 5.772,
-    Nucleus.F19: 40.078,
-    Nucleus.NA23: 11.262,
-    Nucleus.P31: 17.235,
-    Nucleus.XE129: 11.777,
-}
 #: A "3 T" magnet may be 2.89 T: its frequency is 4% under the nominal field's.
 _FIELD_TOLERANCE = 0.08
 #: Headers round times and angles differently from tag to tag.
@@ -155,7 +125,42 @@ class MrStateModel(InstrumentStateModel):
                 raise ValueError(
                     f"A {step.kind.value} step names component {step.component!r}, which instrument {self.instrument} does not have."
                 )
+        if isinstance(graph, MrHardwareModel):
+            self._against_hardware(graph)
         return super().against(graph)
+
+    def _against_hardware(self, hardware: MrHardwareModel) -> None:
+        """What typed parts can and cannot have done."""
+        for step in self.pulse_train.steps if self.pulse_train else []:
+            if step.component is None:
+                continue
+            why = hardware.refuse(step.component, step.kind)
+            if why is not None:
+                raise ValueError(
+                    f"Component {step.component!r} cannot have done a {step.kind.value} step: {why}."
+                )
+            coil = hardware.component(step.component)
+            if (
+                isinstance(coil, CoilModel)
+                and self.nucleus is not None
+                and coil.nuclei
+                and self.nucleus not in coil.nuclei
+            ):
+                raise ValueError(
+                    f"Coil {coil.id!r} is not tuned to {self.nucleus.value}, only to {', '.join(n.value for n in coil.nuclei)}."
+                )
+        for part in hardware.components:
+            if (
+                isinstance(part, MagnetModel)
+                and part.field_strength
+                and self.field_strength
+                and not math.isclose(
+                    part.field_strength, self.field_strength, rel_tol=_FIELD_TOLERANCE
+                )
+            ):
+                raise ValueError(
+                    f"`fieldStrength` is not that of magnet {part.id!r}: a magnet has one field."
+                )
 
 
 def _agree(one: int, other: int) -> bool:
@@ -168,6 +173,18 @@ class MrStateInputModel(InstrumentStateInputMixin, MrStateModel):
     Its physics is checked here and not on the stored model, so a rule added later never
     stops an old state from being read.
     """
+
+    hardware: MrHardwareModel | None = None
+
+    @model_validator(mode="after")
+    def _one_way_to_name_it(self) -> MrStateInputModel:
+        if self.hardware is not None and (
+            self.instrument is not None or self.instrument_graph is not None
+        ):
+            raise ValueError(
+                "Name the instrument once: `instrument` (its ref), `hardware` or `instrumentGraph`."
+            )
+        return self
 
     @model_validator(mode="after")
     def _resonates_at_its_field(self) -> MrStateInputModel:
@@ -192,9 +209,10 @@ class MrStateInputModel(InstrumentStateInputMixin, MrStateModel):
             any(step.component for step in train.steps)
             and self.instrument is None
             and self.instrument_graph is None
+            and self.hardware is None
         ):
             raise ValueError(
-                "A step names a part of an instrument, so the state must name it: set `instrument` or `instrumentGraph`."
+                "A step names a part of an instrument, so the state must name it: set `instrument` or `hardware`."
             )
         echoes = train.echo_times()
         if self.echo_time is not None and echoes:

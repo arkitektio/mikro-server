@@ -15,6 +15,7 @@ from devicekit.models import (
     device_instrument_ref,
 )
 from lightpath.objects.models import LightpathGraphModel, instrument_ref
+from mrkit import hardware as mr_hardware
 from optikit.inputs import OptikitStateInputModel
 from optikit.models import OptikitStateModel
 
@@ -137,6 +138,13 @@ def ensure_device_instrument(
     return instrument
 
 
+def device_graph(modality: Modality, graph: dict) -> DeviceGraphModel:
+    """A stored graph as its modality's own model: typed parts where the kit has them."""
+    if modality == Modality.MR:
+        return mr_hardware.device_graph(graph)
+    return DeviceGraphModel(**graph)
+
+
 def _stored(organization: Organization, modality: Modality, ref: str) -> dict:
     instrument = models.Instrument.objects.filter(
         organization=organization, ref=ref
@@ -185,8 +193,10 @@ def resolve_device_state(
     creator: AbstractBaseUser | None = None,
 ) -> S:
     """An MR, CT or rig state to store: its instrument stored and named by ref, its components checked."""
-    data = state.model_dump(exclude={"instrument_graph"})
-    inline = getattr(state, "instrument_graph", None)
+    data = state.model_dump(exclude={"instrument_graph", "hardware"})
+    inline = getattr(state, "hardware", None) or getattr(
+        state, "instrument_graph", None
+    )
     if inline is not None:
         data["instrument"] = ensure_device_instrument(
             organization, modality, inline, creator
@@ -194,8 +204,8 @@ def resolve_device_state(
     resolved = stored(**data)
     if resolved.instrument is None:
         return resolved
-    graph = DeviceGraphModel(**_stored(organization, modality, resolved.instrument))
-    return resolved.against(graph)
+    graph = _stored(organization, modality, resolved.instrument)
+    return resolved.against(device_graph(modality, graph))
 
 
 def acquired_dataset_ids(instrument: models.Instrument) -> QuerySet:
