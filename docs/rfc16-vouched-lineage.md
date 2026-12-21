@@ -15,6 +15,31 @@ for it.
   trash. pg_dump is the backup.
 - **Bytes are never signed themselves.** A byte digest is recorded when the upload finishes.
   Export signs once, over a manifest that lists those digests.
+- **Identity is bytes.** A node digest uses the store's byte digest, never a logical one.
+  Re-chunking or recompressing makes a new node with a COMPUTED edge to the original.
+- **What is signed:** recorded provenance, plus the instrument and session facts of the root data
+  (measuredWith, instrument), as recorded claims. No quality claims.
+- **Trust:** each hub's coord certifies its instances' keys. An org admin pins which hubs' roots
+  the org trusts. Nothing is trusted on first use.
+- **Scope:** the full RFC-15 graph: data, derivation edges, entities, events and protocols, with
+  blinding applied and IDENTIFIABLE entities as pseudonyms.
+- **Imported rows stay editable.** Editable fields can change. The voucher stays pinned to the
+  imported revision, and the row shows "changed since import" from ProvenanceField history.
+  Immutable fields and bytes never change.
+- **Growing and edited things pin a revision.** Annotation collections, appended tables and
+  events (edited in place) have no lasting digest. An export digests the revision it sees, and
+  a later export pins a newer one. An importer may hold both.
+- **OME-Zarr target is NGFF 0.6** (RFC-5 coordinate systems), not 0.5.
+- **Instrument facts live in the graph.** The MEASUREMENT event and its setup travel as nodes,
+  and the root data names its measurement event as a parent. The predicate has no instrument
+  field of its own.
+- **Entities pin a revision at export,** like events: the digest covers kind, part_of, frame,
+  reference and attributes at that revision. The name travels signed, outside the digest.
+- **Protocols are digested per version:** document, roles, parameters, setup need, slots and
+  duration. An event names its protocol version's digest.
+- **Entities are never joined automatically.** An imported entity whose digest matches nothing
+  stays its own row, even when it is clearly the same sample. A person may link it to a local
+  one, and that link is recorded and signed on the next export.
 
 ## What is computed when
 
@@ -52,7 +77,7 @@ trust except the signature.
   only objects without a checksum.
 - **Trust:** the client's checksum is never read. The object store verifies it on arrival and
   the server reads the store's value. A client that sends none only costs a server-side hash.
-  `tests/test_store_digest.py` pins that RustFS refuses a wrong checksum (written, not run).
+  `tests/test_store_digest.py` pins that RustFS refuses a wrong checksum.
 - **Hole, closed:** a grant cannot be revoked, so bytes can change until `upload_expires_at`. A
   digest is final only after that, when a listing shows the same keys, sizes and ETags and no
   `LastModified` newer than `digest_newest_at` (the store's own clock, so no skew). ETags alone
@@ -76,8 +101,8 @@ node_digest = sha256(JCS({
   so the Rust side gets the same digests.
 - Editable fields (name, description, tags) are not part of the digest. They travel in the
   manifest, signed at export, and are ignored when matching.
-- Kinds that grow (annotation collections, appended tables) have no digest of their own. An
-  export pins one per revision instead.
+- Kinds that grow or are edited in place (annotation collections, appended tables, events) have
+  no digest of their own. An export pins one per revision instead.
 - A `digest` column on the seven derived kinds, plus a backfill for existing rows. Matching joins
   on it, and a digest is reliably unique, so matching never merges anything by name.
 
@@ -99,7 +124,7 @@ node_digest = sha256(JCS({
   OCI artifact in lager).
 - Every export is appended to a hash-chained `ExportLog`, so a backdated export shows.
 
-## Phase 2b: other layouts (OME-Zarr)
+## Phase 2b: other layouts (OME-Zarr 0.6)
 
 The signature covers objects by digest, not by path, so an exporter may lay the same objects out
 in another format and they stay verifiable.
@@ -113,10 +138,24 @@ in another format and they stay verifiable.
   scale/translation from the level edges), `labels/`, and any rewritten array `zarr.json`
   (`dimension_names`) are written by the exporter. The same envelope covers them, as claims
   made by exporter version N from node X.
-- **New bytes are a derivation.** Anything NGFF can't take as stored is a new node with a COMPUTED
-  edge to the signed one, whose task is the exporter: an axis order other than
-  t, c/custom, z, y, x; more than 5 dimensions; profile axes; another shard shape. A verifier
-  sees "made from X by transposing", not a silent copy.
+- **Coordinate systems map to mikro's spaces.** NGFF 0.6 (released 2026-09-14, RFC-5 adopted)
+  lets an image declare several `coordinateSystems` in `attributes.ome.multiscales[i]`, and a
+  `scene` group join images with transforms whose input and output name a system by
+  `{name, path}`. Each mikro space becomes a named system, and each placement edge a scene
+  transform. Readers MUST read identity, scale, translation and sequences of them, and SHOULD
+  read mapAxis, affine, rotation and byDimension. Displacements and coordinates are optional.
+  Two systems with the same axes are not the same system unless they have the same name and
+  path, which matches mikro's rule.
+- **What 0.6 still can't take, so it becomes a derivation.** Anything NGFF can't take as stored is
+  a new node with a COMPUTED edge to the signed one, whose task is the exporter:
+  - more than 5 dimensions (0.6 still allows 2 to 5);
+  - other than 2 or 3 space axes (profile and 1D arrays);
+  - an axis order other than time, then channel or one custom axis, then space;
+  - levels that differ by more than scale and translation, or in dtype;
+  - another shard shape.
+  Axis names and units are free in 0.6, so mikro's names are kept.
+- Not checked yet: the 0.6 labels section (read only as a summary), the JSON schemas, and which
+  readers implement 0.6 today. 0.6 has no stated rule for vendor keys in `attributes`.
 - The envelope sits beside the tree (`arkitekt/lineage.dsse.json`), never inside a signed file:
   a file cannot carry its own signature. The root `zarr.json` may point to it in an `arkitekt`
   attribute. OME readers ignore that.
@@ -172,18 +211,9 @@ Client: `mikro.export_lineage(roots, path, full=True)` and `mikro.import_lineage
 
 ## Open questions
 
-1. **What is signed:** recorded-as provenance only, or also claims about origin quality
-   (measured on a specific instrument)?
-2. **Trust roots:** the hub coord, per org, or both, with admins pinning other hubs?
-3. **Bytes or logical content:** byte-identical stores (proposed) break when an importer
-   re-chunks. A logical digest survives that but costs a full decode.
-4. **Editing imported rows:** read-only, or a voucher pinned to a revision with "changed since
-   import" (proposed, reuses ProvenanceField history)?
-5. **Scope:** datasets and derivation edges only, or entities, events and protocols too (RFC-15's
-   `madeFrom` graph, blinding)?
-6. Collections that grow: a pinned revision per export, or a sealed state that refuses appends?
-7. OME-Zarr target: NGFF 0.5 (5D, fixed axis order) or 0.6 (RFC-5 coordinate systems, closer
-   to mikro's spaces and edges, so fewer derived copies)? Not checked against the specs yet.
+1. Which readers open 0.6 scenes today (napari, ome-zarr-py, ngff-zarr, neuroglancer,
+   Fiji/MoBIE). If few do, should the exporter also write a 0.5-readable copy of each image?
+2. Where the `arkitekt` pointer to the envelope goes, given 0.6 says nothing about vendor keys.
 
 Prior art: in-toto/SLSA (statements), DSSE (envelope), C2PA (chained manifests), RO-Crate
 (layout), git (hash tree with parents).
