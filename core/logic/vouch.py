@@ -431,3 +431,119 @@ def export(
             keyid=key.thumbprint(),
             envelope=envelope.model_dump(mode="json", by_alias=True),
         )
+
+
+# --- import -------------------------------------------------------------------------------
+
+HELD, NEW, STUB = "HELD", "NEW", "STUB"
+
+
+@dataclasses.dataclass
+class PlannedEntry:
+    digest: str
+    state: str
+    kind: str | None = None
+    name: str | None = None
+    #: (HELD) The local nodes holding exactly its bytes: where its children would attach.
+    held: list[str] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
+class ImportPlan:
+    manifest: vouch.Manifest
+    signer: str
+    hub: models.TrustedHub
+    entries: list[PlannedEntry]
+
+
+def plan_import(
+    envelope: dict[str, Any], *, organization: "Organization"
+) -> ImportPlan:
+    """Check a signed manifest against the hubs the organization pinned, and say what of it is held here.
+
+    A node is held where one local node of its kind has every one of its byte digests. Nothing
+    is matched by name, and a node without bytes (a scalar) is never held.
+    """
+    verifiers: dict[str, vouch.Verify] = {}
+    pinned: dict[str, tuple[models.TrustedHub, dict[str, Any]]] = {}
+    for hub in models.TrustedHub.objects.filter(organization=organization):
+        for jwk in (hub.keys or {}).get("keys", []):
+            for keyid, verify in vouch.ed25519_verifiers({"keys": [jwk]}).items():
+                verifiers[keyid] = verify
+                pinned[keyid] = (hub, jwk)
+    signed, signer = vouch.unseal(vouch.Envelope.model_validate(envelope), verifiers)
+    hub, jwk = pinned[signer]
+    if hub.hub != signed.issuer.hub:
+        raise vouch.VouchError(
+            f"Signed by a key of {hub.name}, but it speaks for the hub {signed.issuer.hub}"
+        )
+    if jwk.get("service") not in (None, signed.issuer.service):
+        raise vouch.VouchError(
+            f"Signed by the key of {jwk['service']}, but it speaks as {signed.issuer.service}"
+        )
+
+    holders = _holders(
+        {
+            payload
+            for entry in signed.entries
+            if entry.node
+            for payload in entry.node.payloads.values()
+        },
+        organization,
+    )
+    kinds = {identifier: kind for kind, identifier in IDENTIFIERS.items()}
+    entries: list[PlannedEntry] = []
+    for entry in signed.entries:
+        if entry.node is None:
+            entries.append(PlannedEntry(digest=entry.digest, state=STUB))
+            continue
+        kind = kinds.get(entry.node.kind)
+        held: set[str] | None = None
+        for payload in entry.node.payloads.values():
+            here = {
+                key for key in holders.get(payload, ()) if key.split(":")[0] == kind
+            }
+            held = here if held is None else held & here
+        name = entry.labels.get("name")
+        entries.append(
+            PlannedEntry(
+                digest=entry.digest,
+                state=HELD if held else NEW,
+                kind=kind,
+                name=name if isinstance(name, str) else None,
+                held=sorted(held or ()),
+            )
+        )
+    return ImportPlan(manifest=signed, signer=signer, hub=hub, entries=entries)
+
+
+def _holders(payloads: set[str], organization: "Organization") -> dict[str, set[str]]:
+    """Which local nodes hold each byte digest (``<algorithm>:<hex>``), by node key."""
+    wanted = {payload.partition(":")[2]: payload for payload in payloads}
+    out: dict[str, set[str]] = {}
+
+    def note(kind: str, pk: object, store: DatalayerStore) -> None:
+        payload = wanted.get(store.digest or "")
+        if (
+            payload is not None
+            and payload == f"{store.digest_algorithm}:{store.digest}"
+        ):
+            out.setdefault(payload, set()).add(f"{kind}:{pk}")
+
+    for kind in IDENTIFIERS:
+        model = walks.model_of(kind)
+        if any(field.name == "store" for field in model._meta.fields):
+            rows: Any = model._default_manager.filter(
+                organization=organization, store__digest__in=wanted
+            ).select_related("store")
+            for row in rows:
+                note(kind, row.pk, row.store)
+        if kind in PARTS:
+            part_model, owner, _ = PARTS[kind]
+            parts: Any = part_model._default_manager.filter(
+                **{f"{owner.removesuffix('_id')}__organization": organization},
+                store__digest__in=wanted,
+            ).select_related("store")
+            for part in parts:
+                note(kind, getattr(part, owner), part.store)
+    return out

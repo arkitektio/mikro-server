@@ -1,6 +1,7 @@
 """The lineage manifest and its signed exports (RFC-16), as GraphQL."""
 
 import datetime
+from enum import Enum
 from typing import cast
 
 import kante
@@ -87,3 +88,56 @@ class LineageExport(OrgScoped):
         from core.logic import vouch
 
         return cast("JSON", vouch.keys())
+
+
+@kante.django_type(
+    models.TrustedHub,
+    description="A hub whose instances this organization believes, with the keys an admin pinned for it",
+)
+class TrustedHub(OrgScoped):
+    id: auto
+    hub: str = kante.django_field(description="The hub's id, as its exports name it")
+    name: str = kante.django_field(description="What the organization calls it")
+    keys: JSON = kante.django_field(description="Its keys, as a JWKS")
+    created_at: datetime.datetime = kante.django_field(description="When it was pinned")
+
+
+@strawberry.enum(description="What an import would do with one node of a bundle")
+class ImportState(str, Enum):
+    HELD = "HELD"
+    NEW = "NEW"
+    STUB = "STUB"
+
+
+@kante.type(description="One node of a bundle, against what is held here")
+class ImportPlanEntry:
+    digest: str = strawberry.field(description="Its digest")
+    state: ImportState = strawberry.field(
+        description="HELD: a local node has exactly its bytes. NEW: none does. STUB: the bundle names it without disclosing it"
+    )
+    kind: LineageNodeKind | None = strawberry.field(
+        description="What it is, unless a stub or a kind unknown here"
+    )
+    name: str | None = strawberry.field(description="The name its exporter gave it")
+    held: list[strawberry.ID] = strawberry.field(
+        description="(HELD) The local node keys holding its bytes: where what was made from it would attach"
+    )
+
+
+@kante.type(
+    description="A bundle checked against the organization's trusted hubs. Nothing is imported"
+)
+class ImportPlan:
+    hub: TrustedHub = strawberry.field(
+        description="The trusted hub whose key signed it"
+    )
+    service: str = strawberry.field(description="The service instance that signed it")
+    organization: str | None = strawberry.field(
+        description="The organization it was exported for"
+    )
+    signer: str = strawberry.field(description="The signing key, by thumbprint")
+    created_at: str = strawberry.field(description="When it says it was signed")
+    digest: str = strawberry.field(description="The manifest's digest")
+    entries: list[ImportPlanEntry] = strawberry.field(
+        description="Every node it lists, parents first"
+    )

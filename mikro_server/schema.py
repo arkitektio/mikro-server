@@ -618,6 +618,14 @@ class Query:
         resolver=queries.lineage_manifest,
         description="What an export of some roots would vouch for: every node below them for `down` hops and everything above them, each with its statement and digest, and why any of it cannot be exported yet (bytes not hashed, a digest not final). Nothing is signed or stored",
     )
+    trusted_hubs = field(
+        resolver=queries.trusted_hubs,
+        description="The hubs whose signed lineage this organization believes",
+    )
+    plan_import = field(
+        resolver=queries.plan_import,
+        description="Check a signed lineage envelope against the organization's trusted hubs and say, node by node, what is held here already (by the digest of its bytes, never by name), what is new and what is only named. Refused unless a pinned key of the hub it speaks for signed it. Nothing is imported",
+    )
     lineage_exports = field(
         resolver=queries.lineage_exports,
         description="The organization's signed lineage exports, newest first",
@@ -1334,6 +1342,16 @@ class Mutation:
         roles=[EDITOR, ANNOTATOR],
         resolver=mutations.delete_annotation,
         description="Delete an existing annotation",
+    )
+    trust_hub = mutation(
+        roles=[ADMIN],
+        resolver=mutations.trust_hub,
+        description="Believe a hub: pin the keys its instances sign lineage with, replacing those pinned before. Get them from the hub itself; a bundle's own keys prove nothing",
+    )
+    untrust_hub = mutation(
+        roles=[ADMIN],
+        resolver=mutations.untrust_hub,
+        description="Stop believing a hub",
     )
     export_lineage = mutation(
         roles=[CURATOR],

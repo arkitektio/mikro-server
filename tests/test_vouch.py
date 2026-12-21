@@ -24,6 +24,16 @@ query M($roots: [LineageRootInput!]!) {
 }
 """
 
+TRUST = """
+mutation T($input: TrustHubInput!) { trustHub(input: $input) { id hub } }
+"""
+
+PLAN = """
+query P($envelope: JSON!) {
+  planImport(envelope: $envelope) { signer hub { name } entries { digest state kind name held } }
+}
+"""
+
 EXPORT = """
 mutation E($input: ExportLineageInput!) {
   exportLineage(input: $input) { sequence digest previous keyid envelope keys }
@@ -131,6 +141,30 @@ async def test_an_export_names_parents_by_digest_and_opens_with_the_instance_key
     assert opened.roots == (nodes[f"dataset:{mask}"]["digest"],)
     assert opened.digest() == exported["digest"]
     assert opened.issuer.hub == "hub-1"
+
+    # Unpinned, a bundle is refused. Pinned, its nodes are found here by their bytes.
+    unknown = await schema.execute(
+        PLAN, context_value=ctx, variable_values={"envelope": exported["envelope"]}
+    )
+    assert unknown.errors and "No trusted key" in unknown.errors[0].message
+    pinned = await schema.execute(
+        TRUST,
+        context_value=ctx,
+        variable_values={
+            "input": {"hub": "hub-1", "name": "Ours", "keys": exported["keys"]}
+        },
+    )
+    assert not pinned.errors, pinned.errors
+    planned = await schema.execute(
+        PLAN, context_value=ctx, variable_values={"envelope": exported["envelope"]}
+    )
+    assert not planned.errors, planned.errors
+    assert planned.data is not None
+    plan = planned.data["planImport"]
+    assert plan["signer"] == exported["keyid"]
+    held = {entry["digest"]: entry for entry in plan["entries"]}
+    assert held[nodes[f"dataset:{mask}"]["digest"]]["held"] == [f"dataset:{mask}"]
+    assert held[nodes[f"dataset:{source}"]["digest"]]["state"] == "HELD"
 
     # The chain, and a cut: the source goes out as a stub.
     assert again["previous"] == exported["digest"]

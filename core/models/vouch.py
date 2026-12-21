@@ -38,3 +38,26 @@ class LineageExport(Made):
                 fields=["organization", "sequence"], name="lineage_export_sequence"
             )
         ]
+
+
+class TrustedHub(Made):
+    """A hub whose instances this organization believes: its keys, pinned by an admin. Nothing is trusted on first use."""
+
+    organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
+    organization_id: int
+    hub = models.CharField(
+        max_length=200, help_text="The hub's id, as its exports name it"
+    )
+    name = models.CharField(max_length=1000, help_text="What the organization calls it")
+    keys = models.JSONField(
+        help_text="The hub's keys, as a JWKS: its instances sign with these"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta(Made.Meta):
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["organization", "hub"], name="trusted_hub_once"
+            )
+        ]

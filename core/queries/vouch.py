@@ -1,6 +1,6 @@
-__all__ = ["lineage_manifest", "lineage_exports"]
+__all__ = ["lineage_manifest", "lineage_exports", "plan_import", "trusted_hubs"]
 
-from typing import cast
+from typing import Any, cast
 
 import strawberry
 from kante.types import Info
@@ -12,7 +12,15 @@ from core.logic import vouch
 from core.logic.organization import organization_row
 from core.scoping import for_org, get_for_org
 from core.types.lineage import LineageNodeKind, LineageRootInput
-from core.types.vouch import LineageExport, LineageManifest, LineageManifestNode
+from core.types.vouch import (
+    ImportPlan,
+    ImportPlanEntry,
+    ImportState,
+    LineageExport,
+    LineageManifest,
+    LineageManifestNode,
+    TrustedHub,
+)
 
 
 def roots_of(info: Info, roots: list[LineageRootInput]) -> list[tuple[str, int]]:
@@ -55,3 +63,33 @@ def lineage_manifest(
 
 def lineage_exports(info: Info) -> list[LineageExport]:
     return cast("list[LineageExport]", list(for_org(models.LineageExport, info)[:200]))
+
+
+def trusted_hubs(info: Info) -> list[TrustedHub]:
+    return cast("list[TrustedHub]", list(for_org(models.TrustedHub, info)))
+
+
+def plan_import(info: Info, envelope: JSON) -> ImportPlan:
+    plan = vouch.plan_import(
+        cast("dict[str, Any]", envelope),
+        organization=organization_row(info.context.request.organization),
+    )
+    signed = plan.manifest
+    return ImportPlan(
+        hub=cast("TrustedHub", plan.hub),
+        service=signed.issuer.service,
+        organization=signed.issuer.organization,
+        signer=plan.signer,
+        created_at=signed.created_at,
+        digest=signed.digest(),
+        entries=[
+            ImportPlanEntry(
+                digest=entry.digest,
+                state=ImportState(entry.state),
+                kind=LineageNodeKind(entry.kind) if entry.kind else None,
+                name=entry.name,
+                held=[strawberry.ID(key) for key in entry.held],
+            )
+            for entry in plan.entries
+        ],
+    )

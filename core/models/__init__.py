@@ -102,7 +102,7 @@ from .table_dataset import (
     ColumnSummary,
     TableDataset,
 )
-from .vouch import LineageExport
+from .vouch import LineageExport, TrustedHub
 
 __all__ = [
     "ColumnSummary",
@@ -163,6 +163,7 @@ __all__ = [
     "AcquisitionWindow",
     "DerivationConflict",
     "LineageExport",
+    "TrustedHub",
     "Instrument",
     "Part",
     "Setup",
