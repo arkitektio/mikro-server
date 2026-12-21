@@ -1353,6 +1353,11 @@ class Mutation:
         resolver=mutations.untrust_hub,
         description="Stop believing a hub",
     )
+    commit_import = mutation(
+        roles=[CURATOR],
+        resolver=mutations.commit_import,
+        description="Take in a signed bundle: check it against the trusted hubs, then make each node this organization does not hold from the stores uploaded for it, attached to what it was made from. A node already held by its bytes is attached to, never made twice. A node made must come out with the digest that was signed, or nothing is imported. For now only single-level array datasets are made; the rest is reported as skipped",
+    )
     export_lineage = mutation(
         roles=[CURATOR],
         resolver=mutations.export_lineage,

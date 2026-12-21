@@ -34,6 +34,12 @@ query P($envelope: JSON!) {
 }
 """
 
+COMMIT = """
+mutation C($input: CommitImportInput!) {
+  commitImport(input: $input) { bundle { digest } entries { digest outcome node name reason } }
+}
+"""
+
 EXPORT = """
 mutation E($input: ExportLineageInput!) {
   exportLineage(input: $input) { sequence digest previous keyid envelope keys }
@@ -165,6 +171,41 @@ async def test_an_export_names_parents_by_digest_and_opens_with_the_instance_key
     held = {entry["digest"]: entry for entry in plan["entries"]}
     assert held[nodes[f"dataset:{mask}"]["digest"]]["held"] == [f"dataset:{mask}"]
     assert held[nodes[f"dataset:{source}"]["digest"]]["state"] == "HELD"
+
+    # Gone here, the mask is made again from its bytes, under the source held here, and
+    # comes out with the digest that was signed. A second import makes nothing.
+    await models.ArrayDataset.objects.filter(pk=mask).adelete()
+    store = await ZarrStore.objects.aget(key="mask")
+    signed_mask = nodes[f"dataset:{mask}"]["digest"]
+    commit = {
+        "input": {
+            "envelope": exported["envelope"],
+            "stores": [
+                {"payload": f"sha256-manifest:{store.digest}", "store": str(store.pk)}
+            ],
+        }
+    }
+    with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
+        taken = await schema.execute(COMMIT, context_value=ctx, variable_values=commit)
+        twice = await schema.execute(COMMIT, context_value=ctx, variable_values=commit)
+    assert not taken.errors, taken.errors
+    assert not twice.errors, twice.errors
+    assert taken.data is not None
+    assert twice.data is not None
+    outcomes = {e["digest"]: e for e in taken.data["commitImport"]["entries"]}
+    assert outcomes[signed_mask]["outcome"] == "CREATED", outcomes
+    assert outcomes[nodes[f"dataset:{source}"]["digest"]]["outcome"] == "HELD"
+    remade = outcomes[signed_mask]["node"]
+    again_held = {e["digest"]: e for e in twice.data["commitImport"]["entries"]}
+    assert again_held[signed_mask] == {**outcomes[signed_mask], "outcome": "HELD"}
+    reread = await schema.execute(
+        MANIFEST,
+        context_value=ctx,
+        variable_values={"roots": [{"kind": "DATASET", "id": remade.split(":")[1]}]},
+    )
+    assert reread.data is not None
+    digests = {n["key"]: n["digest"] for n in reread.data["lineageManifest"]["nodes"]}
+    assert digests[remade] == signed_mask
 
     # The chain, and a cut: the source goes out as a stub.
     assert again["previous"] == exported["digest"]

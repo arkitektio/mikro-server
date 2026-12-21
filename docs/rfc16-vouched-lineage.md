@@ -4,10 +4,14 @@
 
 - Released: Phase 0 (arkitekt-datalayer 4.1.0); the statement, manifest and envelope format
   (`arkitekt_spec.vouch`, arkitekt-spec 14.12).
-- Built: `lineageManifest` and `exportLineage` for datasets, tables, sparse data, scalars,
-  meshes, networks, fixtures and files (`core/logic/vouch.py`, `LineageExport`).
-- Not built: import, entities and events, drawing collections, full bundles and OME-Zarr, the
-  coord's key statements, device signatures, reproduction.
+- Released (mikro-server 17.3, 17.4): `lineageManifest` and `exportLineage` for datasets,
+  tables, sparse data, scalars, meshes, networks, fixtures and files (`core/logic/vouch.py`,
+  `LineageExport`); `trustHub` and `planImport`.
+- Built: `commitImport` for single-level array datasets made from nothing or from other array
+  datasets (`LineageImport`, `Attestation`).
+- Not built: import of the other kinds and of pyramids, entities and events, drawing
+  collections, full bundles and OME-Zarr, the coord's key statements, device signatures,
+  reproduction, `vouchedBy`.
 
 Export a lineage tree with a signature from this instance. Import someone else's tree, check
 it, and hang it under the data it was made from. A row brought in this way says who vouched
@@ -203,6 +207,14 @@ in another format and they stay verifiable.
    - attaches parents to local rows by **byte digest of the store**, not by node digest: two
      labs' rows for one image never have the same node digest. The same source file's digest
      is the fallback. Independently converted copies whose bytes differ do not match.
+
+As built, the client drives it: it reads the plan, uploads the bytes of what is NEW through
+the ordinary upload (which hashes them), and calls `commitImport(envelope, stores)` naming
+which store holds which payload digest. The server checks each store's own digest against the
+payload, replays the creation from the signed statement, and then states the new node again:
+it must come out with the signed digest (parents named by the bundle's digests, the signed
+task), or the whole import is rolled back. The import is not what made the data, so a later
+export of an imported node states the task its exporter signed, not the importing app.
 
 ```
 Attestation

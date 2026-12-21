@@ -141,3 +141,49 @@ class ImportPlan:
     entries: list[ImportPlanEntry] = strawberry.field(
         description="Every node it lists, parents first"
     )
+
+
+@kante.django_type(
+    models.LineageImport,
+    description="One signed bundle taken in: the envelope as it came, and whose key signed it",
+)
+class LineageImport(OrgScoped):
+    id: auto
+    digest: str = kante.django_field(description="The signed manifest's digest")
+    hub: TrustedHub | None = kante.django_field(
+        description="The trusted hub whose key signed it. Null once it is no longer trusted"
+    )
+    keyid: str = kante.django_field(description="The signing key, by thumbprint")
+    envelope: JSON = kante.django_field(description="The DSSE envelope, as it came")
+    created_at: datetime.datetime = kante.django_field(
+        description="When it was taken in"
+    )
+
+
+@strawberry.enum(description="What an import did with one node of a bundle")
+class ImportOutcome(str, Enum):
+    CREATED = "CREATED"
+    HELD = "HELD"
+    STUB = "STUB"
+    SKIPPED = "SKIPPED"
+
+
+@kante.type(description="One node of a bundle, after an import")
+class ImportedEntry:
+    digest: str = strawberry.field(description="Its digest, as signed")
+    outcome: ImportOutcome = strawberry.field(
+        description="CREATED: made here from the bytes supplied. HELD: a local node already had its bytes. STUB: named, not disclosed. SKIPPED: not made, `reason` says why"
+    )
+    node: strawberry.ID | None = strawberry.field(
+        description="(CREATED, HELD) The local node key"
+    )
+    name: str | None = strawberry.field(description="The name its exporter gave it")
+    reason: str | None = strawberry.field(description="(SKIPPED) Why it was not made")
+
+
+@kante.type(description="What an import made of a bundle, node by node")
+class ImportReport:
+    bundle: LineageImport = strawberry.field(description="The bundle, as recorded")
+    entries: list[ImportedEntry] = strawberry.field(
+        description="Every node it lists, in the bundle's order"
+    )

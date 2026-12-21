@@ -114,6 +114,7 @@ def manifest(
     facts = _facts(nodes)
     maps = _maps(edges.values())
     tasks = _tasks(nodes)
+    attested = _attested(nodes, organization)
     out: dict[tuple[str, int], ManifestNode] = {}
     for key in _parents_first(parents):
         node = nodes[key]
@@ -152,7 +153,7 @@ def manifest(
                     )
                     for edge in parents[key]
                 ),
-                task=_task(node, tasks),
+                task=attested[key] if key in attested else _task(node, tasks),
             )
             entry.statement = statement.statement()
             entry.digest = statement.digest()
@@ -309,6 +310,23 @@ def _task(
         action_hash=row.get("action_hash") or None,
         args_hash=row.get("args_hash") or None,
     )
+
+
+def _attested(
+    nodes: dict[tuple[str, int], walks.LineageNode], organization: "Organization"
+) -> dict[tuple[str, int], vouch.Task | None]:
+    """The task of every imported node, as its exporter signed it: the import is not what made it."""
+    rows = models.Attestation.objects.filter(
+        organization=organization,
+        kind=models.Attestation.INSTANCE_EXPORT,
+        node_pk__in={pk for _, pk in nodes},
+    ).values_list("node_kind", "node_pk", "statement")
+    out: dict[tuple[str, int], vouch.Task | None] = {}
+    for kind, pk, statement in rows:
+        if (kind, pk) in nodes:
+            task = (statement or {}).get("task")
+            out[(kind, pk)] = vouch.Task.model_validate(task) if task else None
+    return out
 
 
 #: A map whose FIELD part reads another array by its local id.
@@ -547,3 +565,55 @@ def _holders(payloads: set[str], organization: "Organization") -> dict[str, set[
             for part in parts:
                 note(kind, getattr(part, owner), part.store)
     return out
+
+
+class NotImportable(ValueError):
+    """One node of a bundle that cannot be made here: the message says why."""
+
+
+#: The map kinds an import can restate as a create input, with the parameter each carries.
+_RESTATED: dict[str, str | None] = {
+    "IDENTITY": None,
+    "SCALE": "scale",
+    "TRANSLATION": "translation",
+    "AFFINE": "affine",
+    "ROTATION": "affine",
+    "UNMAPPABLE": "reason",
+}
+
+
+def transform_input(stated: dict[str, Any] | None) -> dict[str, Any]:
+    """A signed map as the transform input that writes it again."""
+    if not stated:
+        return {"kind": "UNMAPPABLE"}
+    kind = stated.get("kind")
+    params = stated.get("params") or {}
+    if kind == "MAP_AXIS":
+        return {
+            "kind": kind,
+            "input_axes": stated.get("input_axes") or [],
+            "output_axes": stated.get("output_axes") or [],
+        }
+    if not isinstance(kind, str) or kind not in _RESTATED:
+        raise NotImportable(f"A {kind} map is not importable yet")
+    name = _RESTATED[kind]
+    if name is None or params.get(name) is None:
+        return {"kind": kind}
+    return {"kind": kind, name: params[name]}
+
+
+def restated(
+    local: ManifestNode, signed: vouch.Node, digests: dict[str, str]
+) -> str | None:
+    """A local node's digest as the bundle would spell it: parents by the bundle's digests, the signed task."""
+    if local.statement is None:
+        return None
+    statement = dict(local.statement)
+    statement["parents"] = [
+        {**parent, "digest": digests.get(parent["digest"], parent["digest"])}
+        for parent in statement.get("parents", [])
+    ]
+    statement.pop("task", None)
+    if signed.task is not None:
+        statement["task"] = signed.task.model_dump(exclude_none=True)
+    return vouch.Node.model_validate(statement).digest()
