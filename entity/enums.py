@@ -67,6 +67,15 @@ class BehaviourTypeChoices(models.TextChoices):
         "IDENTIFIABLE",
         "Each one is a person: the server names it by a pseudonym; who it is, only a custodian may store and see",
     )
+    BARCODED = (
+        "BARCODED",
+        "Labelled: each one carries a code of its own (a Data Matrix, a QR code), found by scanning it",
+    )
+
+
+class BarcodeSymbologyChoices(models.TextChoices):
+    DATA_MATRIX = "DATA_MATRIX", "Data Matrix (ECC 200): the smallest, for tubes"
+    QR = "QR", "QR code"
 
 
 #: What a behaviour different for each entity marks: the type of the column holding each one's own value.
@@ -172,7 +181,7 @@ class KindCategory(str, Enum):
 
 
 @strawberry.enum(
-    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP), EXPIRES (a day), RELATES, STORABLE (how kept), ORDERABLE (a vendor's offer), QUANTIFIED (each one's starting amount, drawn from by uses), IDENTIFIABLE (a person: named by pseudonym)"
+    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP), EXPIRES (a day), RELATES, STORABLE (how kept), ORDERABLE (a vendor's offer), QUANTIFIED (each one's starting amount, drawn from by uses), IDENTIFIABLE (a person: named by pseudonym), BARCODED (each carries a code on its label)"
 )
 class BehaviourType(str, Enum):
     FLUORESCES = "FLUORESCES"
@@ -185,6 +194,15 @@ class BehaviourType(str, Enum):
     ORDERABLE = "ORDERABLE"
     QUANTIFIED = "QUANTIFIED"
     IDENTIFIABLE = "IDENTIFIABLE"
+    BARCODED = "BARCODED"
+
+
+@strawberry.enum(
+    description="How a label's code is drawn: DATA_MATRIX (ECC 200, the smallest: tubes), QR"
+)
+class BarcodeSymbology(str, Enum):
+    DATA_MATRIX = "DATA_MATRIX"
+    QR = "QR"
 
 
 @strawberry.enum(

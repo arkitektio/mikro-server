@@ -23,6 +23,7 @@ from core.logic import frame_relation
 from core.scoping import for_org, get_for_org
 from entity import (
     ancestry,
+    barcodes,
     containment,
     enums,
     features,
@@ -138,6 +139,7 @@ STORABLE = enums.BehaviourTypeChoices.STORABLE.value
 ORDERABLE = enums.BehaviourTypeChoices.ORDERABLE.value
 IDENTIFIABLE = enums.BehaviourTypeChoices.IDENTIFIABLE.value
 QUANTIFIED = enums.BehaviourTypeChoices.QUANTIFIED.value
+BARCODED = enums.BehaviourTypeChoices.BARCODED.value
 #: What one tuple says, after (type, target, excitation, emission, expires on, column, relation, storage temperature, storage note, absorbance, stain vector).
 _OFFER = (None, None, None, None)
 
@@ -235,6 +237,12 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
         if spec.get("each"):
             raise ValueError(
                 f"Every {kind.key} is named alike: IDENTIFIABLE is the kind's, its template one"
+            )
+        return (type_, *(None,) * 10, *_OFFER)
+    if type_ == BARCODED:
+        if spec.get("each"):
+            raise ValueError(
+                f"Each {kind.key}'s own code is its reference; BARCODED says how every one is drawn"
             )
         return (type_, *(None,) * 10, *_OFFER)
     if type_ == ORDERABLE:
@@ -435,7 +443,12 @@ def _write_behaviours(
 ) -> list[int]:
     """What `_set_behaviours` writes; the kinds its new behaviours target."""
     wanted = {
-        (*_behaviour_key(info, kind, spec), _template_of(kind, spec)) for spec in specs
+        (
+            *_behaviour_key(info, kind, spec),
+            _template_of(kind, spec),
+            _symbology_of(spec),
+        )
+        for spec in specs
     }
     columns = [key[0] for key in wanted if key[5] is not None]
     if len(columns) != len(set(columns)):
@@ -459,6 +472,7 @@ def _write_behaviours(
             r.pack_size,
             r.order_url,
             r.pseudonym_template,
+            r.barcode_symbology,
         ): r
         for r in rows
     }
@@ -489,6 +503,12 @@ def _write_behaviours(
         )
     if len([k for k in wanted if k[0] == STORABLE]) > 1:
         raise ValueError(f"Say once how {kind.key} is kept")
+    drawn = {key for key in have if key[0] == BARCODED}
+    labels = {key for key in wanted if key[0] == BARCODED}
+    if len(labels) > 1 or (add and len(drawn | labels) > 1):
+        raise ValueError(
+            f"{kind.key} is labelled with one sort of code; change it with `updateEntityKind`"
+        )
     if add and set(columns) & {
         k[0] for k in have if k[5] is not None and k not in wanted
     }:
@@ -525,6 +545,7 @@ def _write_behaviours(
                 pack_size=pack,
                 order_url=url,
                 pseudonym_template=template,
+                barcode_symbology=symbology,
             )
             for (
                 t,
@@ -543,10 +564,19 @@ def _write_behaviours(
                 pack,
                 url,
                 template,
+                symbology,
             ) in wanted - set(have)
         ]
     )
     return [key[1] for key in wanted - set(have) if isinstance(key[1], int)]
+
+
+def _symbology_of(spec: dict) -> str | None:
+    if spec["type"] != BARCODED:
+        return None
+    return (
+        spec.get("barcode_symbology") or enums.BarcodeSymbologyChoices.DATA_MATRIX.value
+    )
 
 
 def _template_of(kind: models.EntityKind, spec: dict) -> str | None:
@@ -764,6 +794,7 @@ def create_entity(
     """A new entity, or the one already holding ``reference`` (whose kind must agree; given attributes fill, never overwrite).
 
     No name: the kind's next. An IDENTIFIABLE kind's are its pseudonyms, and a given one is refused.
+    No reference: a BARCODED kind's get a code of their own.
     """
     ctx = CreationContext.from_info(info)
     template = identities.template_of(kind)
@@ -789,6 +820,8 @@ def create_entity(
     )
     if reference is None:
         fields["name"] = _new_name(kind, name, template)
+        if barcodes.is_barcoded(kind):
+            fields["reference"] = barcodes.issue(ctx.organization.id)
         made = models.Entity.objects.create(**fields)
         if space is not None:
             frames.bind(made, space, main=True)
@@ -863,6 +896,18 @@ def set_reference(info: Info, entity: models.Entity, reference: str) -> models.E
     entity.reference, entity.reference_app = reference, app
     entity.save(update_fields=["reference", "reference_app"])
     return entity
+
+
+def issue_barcodes(entities: list[models.Entity]) -> None:
+    """Give each its code, one that has a reference keeping it: made before its kind was BARCODED."""
+    for entity in entities:
+        if not barcodes.is_barcoded(entity.kind):
+            raise ValueError(
+                f"'{entity.name}' is a {entity.kind.key}, which is not BARCODED"
+            )
+        if entity.reference is None:
+            entity.reference = barcodes.issue(entity.organization_id)
+            entity.save(update_fields=["reference"])
 
 
 def set_attributes(entity: models.Entity, given: dict) -> None:

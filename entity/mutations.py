@@ -201,9 +201,17 @@ class IdentifiableInput:
     )
 
 
+@strawberry.input(description="How the code on each one's label is drawn")
+class BarcodedInput:
+    symbology: enums.BarcodeSymbology = strawberry.field(
+        default=enums.BarcodeSymbology.DATA_MATRIX,
+        description="DATA_MATRIX (the smallest: tubes) or QR",
+    )
+
+
 @strawberry.input(
     one_of=True,
-    description="One thing a kind does: exactly one of fluoresces, stains, binds, bears, expires, relates, storable, orderable, identifiable (the same for every one of its entities), or each (different for each)",
+    description="One thing a kind does: exactly one of fluoresces, stains, binds, bears, expires, relates, storable, orderable, identifiable, barcoded (the same for every one of its entities), or each (different for each)",
 )
 class BehaviourInput:
     fluoresces: FluorescesInput | None = strawberry.UNSET
@@ -242,6 +250,10 @@ class BehaviourInput:
     identifiable: "IdentifiableInput | None" = strawberry.field(
         default=strawberry.UNSET,
         description="Each one is a person (a specimen kind, before its first entity): the server names it by this template",
+    )
+    barcoded: BarcodedInput | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="Each one carries a code on its label: a new one gets its own, unless made with a `reference`",
     )
 
 
@@ -286,9 +298,11 @@ def _behaviour(b: BehaviourInput) -> dict:
         }
     if b.identifiable:
         return {"type": "IDENTIFIABLE", "pseudonym_template": b.identifiable.template}
+    if b.barcoded:
+        return {"type": "BARCODED", "barcode_symbology": b.barcoded.symbology.value}
     if not b.each:
         raise ValueError(
-            "Say one thing it does: fluoresces, stains, binds, bears, expires, relates, storable, orderable, identifiable or each"
+            "Say one thing it does: fluoresces, stains, binds, bears, expires, relates, storable, orderable, identifiable, barcoded or each"
         )
     return {
         "type": b.each.type.value,
@@ -462,7 +476,7 @@ class CreateEntityInput:
     )
     reference: str | None = strawberry.field(
         default=None,
-        description="Get-or-create identity: a URI (`mgi:animal/4411`) is global per organization, a plain key your app's",
+        description="Get-or-create identity: a URI (`mgi:animal/4411`) is global per organization, a plain key your app's. None, of a BARCODED kind: a code of its own",
     )
     attributes: strawberry.scalars.JSON | None = strawberry.field(
         default=None,
@@ -580,6 +594,28 @@ def set_reference(info: Info, input: SetReferenceInput) -> types.Entity:
     with transaction.atomic():
         logic.set_reference(info, entity, input.reference)
     return cast(types.Entity, entity)
+
+
+@strawberry.input(
+    description="The entities whose labels are wanted: all of BARCODED kinds"
+)
+class IssueBarcodesInput:
+    entities: list[strawberry.ID]
+
+
+def issue_barcodes(info: Info, input: IssueBarcodesInput) -> list[types.Entity]:
+    entities = [get_for_org(models.Entity, info, pk=pk) for pk in input.entities]
+    with transaction.atomic():
+        # Read again, locked: two asking at once must be told the same code.
+        locked = {
+            entity.pk: entity
+            for entity in models.Entity.objects.select_for_update(of=("self",))
+            .select_related("kind")
+            .filter(pk__in=[entity.pk for entity in entities])
+            .order_by("pk")
+        }
+        logic.issue_barcodes(list(locked.values()))
+    return cast(list[types.Entity], [locked[entity.pk] for entity in entities])
 
 
 @strawberry.input(

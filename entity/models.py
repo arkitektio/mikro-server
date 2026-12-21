@@ -256,6 +256,12 @@ class KindBehaviour(Trashable):
         blank=True,
         help_text="IDENTIFIABLE: how its entities are named: `sub-{n:03}`, `{codename}`, `{reference}`",
     )
+    barcode_symbology = TextChoicesField(
+        choices_enum=enums.BarcodeSymbologyChoices,  # pyright: ignore[reportCallIssue]
+        null=True,
+        blank=True,
+        help_text="BARCODED: how the code on each one's label is drawn",
+    )
 
     @property
     def each(self) -> bool:
@@ -368,6 +374,15 @@ class KindBehaviour(Trashable):
                 condition=Q(type="IDENTIFIABLE", pseudonym_template__isnull=False)
                 | (~Q(type="IDENTIFIABLE") & Q(pseudonym_template__isnull=True)),
                 name="only_identifiable_names_by_template",
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    type="BARCODED",
+                    barcode_symbology__isnull=False,
+                    attribute__isnull=True,
+                )
+                | (~Q(type="BARCODED") & Q(barcode_symbology__isnull=True)),
+                name="only_barcoded_has_a_symbology",
             ),
             models.UniqueConstraint(
                 fields=[

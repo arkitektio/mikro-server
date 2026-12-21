@@ -1702,6 +1702,10 @@ class Mutation:
         resolver=entity_mutations.set_reference,
         description="Give an entity its code, once (a study code, never a patient number)",
     )
+    issue_barcodes = mutation(
+        resolver=entity_mutations.issue_barcodes,
+        description="Give entities of BARCODED kinds their codes, for their labels; one that has a reference keeps it",
+    )
     set_identity = mutation(
         scope=IDENTITIES,
         roles=[CUSTODIAN],

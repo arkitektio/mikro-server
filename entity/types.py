@@ -409,6 +409,10 @@ class KindBehaviour:
         default=None,
         description="IDENTIFIABLE: how the server names its entities (`sub-{n:03}`, `{codename}`)",
     )
+    barcode_symbology: enums.BarcodeSymbology | None = strawberry.field(
+        default=None,
+        description="BARCODED: how the code on each one's label is drawn; what it says is each one's `reference`, without its `barcode:`",
+    )
 
 
 @strawberry.type(description="What a kind or a protocol is drawn as: a LOGO blok")
@@ -551,6 +555,11 @@ class EntityKind(OrgScoped):
                 storage_conditions=_conditions(r.storage_temperature, r.storage_note),
                 offer=_offer(r),
                 pseudonym_template=r.pseudonym_template,
+                barcode_symbology=(
+                    enums.BarcodeSymbology(r.barcode_symbology)
+                    if r.barcode_symbology
+                    else None
+                ),
             )
             for r in rows.order_by("type", "target__key", "emission", "vendor")
         ]
