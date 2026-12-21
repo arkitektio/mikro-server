@@ -101,6 +101,7 @@ async def test_an_export_names_parents_by_digest_and_opens_with_the_instance_key
     parent = nodes[f"dataset:{mask}"]["statement"]["parents"][0]
     assert parent["digest"] == nodes[f"dataset:{source}"]["digest"]
     assert parent["edge"]["origin"] == "COMPUTED"
+    assert parent["edge"]["map"] == {"kind": "IDENTITY"}
     assert nodes[f"dataset:{mask}"]["statement"]["fields"]["key"] == "mask"
 
     key = await sync_to_async(OKPKey.generate_key)("Ed25519")

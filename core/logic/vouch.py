@@ -3,12 +3,13 @@
 Nothing is stored and nothing is signed here. A node's digest covers its parents' digests, so
 the walk always climbs to the roots, whatever is asked for downwards.
 
-Not in a statement yet: anchors and their metadata, coordinate systems and the maps on an
-edge, table columns. Drawing collections and shapes grow, so they wait for pinned revisions.
+Not in a statement yet: anchors and their metadata, placements (registrations), an edge
+that maps through another array, table columns. Drawing collections and shapes grow, so they wait for pinned revisions.
 """
 
 import dataclasses
 import datetime
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from arkitekt_datalayer.models import DatalayerStore
@@ -111,6 +112,7 @@ def manifest(
             parents[edge.child].append(edge)
 
     facts = _facts(nodes)
+    maps = _maps(edges.values())
     tasks = _tasks(nodes)
     out: dict[tuple[str, int], ManifestNode] = {}
     for key in _parents_first(parents):
@@ -128,6 +130,11 @@ def manifest(
         if node.kind not in IDENTIFIERS:
             entry.problems.append(f"A {node.kind} has no statement yet")
             continue
+        if any(maps.get(edge.via_id) is UNSTATABLE for edge in parents[key]):
+            entry.problems.append(
+                "It maps through an array, which has no statement yet"
+            )
+            continue
         owed = [edge.parent for edge in parents[key] if not out[edge.parent].digest]
         if owed or any(value is None for value in payloads.values()):
             if owed:
@@ -141,7 +148,7 @@ def manifest(
                 parents=tuple(
                     vouch.Parent(
                         digest=out[edge.parent].digest or "",
-                        edge=_edge(edge, nodes[edge.parent]),
+                        edge=_edge(edge, nodes[edge.parent], maps),
                     )
                     for edge in parents[key]
                 ),
@@ -304,15 +311,39 @@ def _task(
     )
 
 
-def _edge(edge: walks.LineageEdge, parent: walks.LineageNode) -> dict[str, Any]:
-    """What this step says: its kind, origin and role, and the part of the parent it read."""
+#: A map whose FIELD part reads another array by its local id.
+UNSTATABLE: dict[str, Any] = {}
+
+
+def _maps(edges: Iterable[walks.LineageEdge]) -> dict[int, dict[str, Any]]:
+    """The stored map of every derivation edge, by transformation id."""
+    ids = [edge.via_id for edge in edges if edge.via == walks.VIA_TRANSFORMATION]
+    rows = models.Transformation.objects.filter(pk__in=ids).values(
+        "id", "kind", "input_axes", "output_axes", "params", "parts", "steps"
+    )
+    out: dict[int, dict[str, Any]] = {}
+    for row in rows:
+        pk = row.pop("id")
+        if any(part.get("field") not in (None, "self") for part in row["parts"] or []):
+            out[pk] = UNSTATABLE
+        else:
+            out[pk] = {name: value for name, value in row.items() if value}
+    return out
+
+
+def _edge(
+    edge: walks.LineageEdge,
+    parent: walks.LineageNode,
+    maps: dict[int, dict[str, Any]],
+) -> dict[str, Any]:
+    """What this step says: its kind, origin and role, its map, and the part of the parent it read."""
     lens = next((lens for lens in parent.lenses if lens.pk == edge.source_lens), None)
     said = {
         "kind": edge.kind,
         "origin": edge.origin,
         "role": edge.role,
         "values": edge.value_relation,
-        "map": edge.transformation_kind,
+        "map": maps.get(edge.via_id) if edge.via == walks.VIA_TRANSFORMATION else None,
         "slices": lens.slices if lens is not None and not lens.whole else None,
     }
     return {name: value for name, value in said.items() if value is not None}
