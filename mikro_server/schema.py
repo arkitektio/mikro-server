@@ -84,6 +84,8 @@ from mikro_server.contract import (
 )
 from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
+from mrkit.inputs import step_union_types
+from mrkit.types import step_types
 from visualization import mutations as visualization_mutations
 from visualization import queries as visualization_queries
 
@@ -2441,6 +2443,8 @@ schema = Schema(
     types=[
         *interface_types,
         *element_union_types,
+        *step_types,
+        *step_union_types,
         *layer_render_node_types,
         *layer_types,
         *lens_types,
