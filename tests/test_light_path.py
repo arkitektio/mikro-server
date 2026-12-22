@@ -214,6 +214,40 @@ def test_depletion_is_no_diffraction_limit() -> None:
     assert path_ref(LightPathModel.model_validate(sent)) == path_ref(sted)
 
 
+def test_light_that_is_only_collected_has_no_resolution() -> None:
+    """A two-photon image: scanned, but the light does not go back through the scanner."""
+
+    def seen(*after: str) -> list:
+        way = ["laser", "scanner", "objective", "stage", *after]
+        path = LightPathModel.model_validate(
+            {
+                "elements": [
+                    {"id": "laser", "kind": "LASER"},
+                    {"id": "scanner", "kind": "SCANNER"},
+                    {
+                        "id": "objective",
+                        "kind": "OBJECTIVE",
+                        "nominal": {"numerical_aperture": 1.0},
+                    },
+                    {
+                        "id": "stage",
+                        "kind": "STAGE",
+                        "holds": {"id": "s", "kind": "SAMPLE"},
+                    },
+                    {"id": "pmt", "kind": "DETECTOR"},
+                ],
+                "edges": [
+                    {"source": a, "target": b}
+                    for a, b in zip(way, way[1:], strict=False)
+                ],
+            }
+        )
+        return imaging(path)[0].numerical_aperture
+
+    assert seen("objective", "scanner", "pmt")
+    assert not seen("objective", "pmt")
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_a_lifetime_runs_on_the_exciting_laser(

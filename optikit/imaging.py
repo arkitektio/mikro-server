@@ -173,6 +173,7 @@ def _emission(route: list[object]) -> float | None:
 def imaging(path: LightPathModel, pixel: float | None = None) -> list[ImagingModel]:
     """What each detector saw. `pixel` is the image's own pixel along x, at the sample."""
     detectors = [e for e in path.walk() if isinstance(e, (Camera, Detector))]
+    scans = any(isinstance(e, Scanner) for e in path.walk())
     results = []
     for detector in detectors:
         result = ImagingModel(detector.id)
@@ -212,7 +213,9 @@ def imaging(path: LightPathModel, pixel: float | None = None) -> list[ImagingMod
                 result.magnification.append(magnified)
         result.magnification = _trusted(result.magnification)
         result.pixel_at_sample = _trusted(at_sample)
-        if not route:
+        # Light that skips the scanner on its way back is only collected: the beam alone made
+        # the image, and the lens it was collected with says nothing about its detail.
+        if not route or (scans and not scanned):
             continue
 
         objective = next((e for e in route if isinstance(e, (Objective, Lens))), None)
