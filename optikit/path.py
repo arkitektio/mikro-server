@@ -19,6 +19,7 @@ from pydantic import (
     ConfigDict,
     Field,
     TypeAdapter,
+    field_validator,
     model_validator,
 )
 
@@ -404,14 +405,30 @@ class PathVia(str, Enum):
     REFLECTED = "REFLECTED"
 
 
+@strawberry.enum(
+    description="What light is for. EXCITATION: Makes the sample emit. DEPLETION: Switches emission off again around the spot, as in STED. EMISSION: Comes from the sample. ILLUMINATION: Is imaged itself, transmitted or reflected"
+)
+class LightRole(str, Enum):
+    EXCITATION = "EXCITATION"
+    DEPLETION = "DEPLETION"
+    EMISSION = "EMISSION"
+    ILLUMINATION = "ILLUMINATION"
+
+
 class PathEdgeModel(_Model):
     source: str
     target: str
+    roles: list[LightRole] = Field(default_factory=list)  # several where beams share it
     via: PathVia | None = None
     distance: quantities.Length | None = None
     focused: bool = False  # as far as focusing put it, instead of a distance
     medium: str | None = None
     field: quantities.Length | None = None  # how wide it lights the sample
+
+    @field_validator("roles")
+    @classmethod
+    def _each_once(cls, roles: list[LightRole]) -> list[LightRole]:
+        return [role for role in LightRole if role in roles]
 
     @model_validator(mode="after")
     def _one_distance(self) -> PathEdgeModel:

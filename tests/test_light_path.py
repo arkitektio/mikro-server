@@ -1,6 +1,7 @@
 """A light path as sent, and what an image, a part and a setup read from it."""
 
 import datetime
+import json
 
 import pytest
 from asgiref.sync import sync_to_async
@@ -8,6 +9,8 @@ from kante.context import HttpContext
 
 from core import enums, models
 from mikro_server.schema import schema
+from optikit.imaging import imaging
+from optikit.path import LightPathModel, path_ref
 from tests import seed
 
 AXES = [seed.axis("y", enums.AxisType.SPACE), seed.axis("x", enums.AxisType.SPACE)]
@@ -25,6 +28,7 @@ _ANCHOR = """
                     active { id nominal { magnification } }
                     holds { config { temperature } }
                 }
+                edges { source roles }
                 stated { kind x }
             }
             imaging {
@@ -101,7 +105,12 @@ def _path(exposure: str = "100 ms", x: str = "5 mm") -> dict:
             },
         ],
         "edges": [
-            {"source": "stage", "target": "nosepiece", "focused": True},
+            {
+                "source": "stage",
+                "target": "nosepiece",
+                "focused": True,
+                "roles": ["EMISSION"],
+            },
             {"source": "nosepiece", "target": "adapter"},
             {"source": "adapter", "target": "camera"},
         ],
@@ -129,6 +138,7 @@ async def test_a_light_path_reads_back_whole(
     assert elements["nosepiece"]["active"]["nominal"] == {"magnification": 10}
     assert elements["stage"]["config"]["position"]["x"]
     assert elements["stage"]["holds"]["config"]["temperature"]
+    assert {"source": "stage", "roles": ["EMISSION"]} in first["lightPath"]["edges"]
     (imaged,) = first["imaging"]
     assert {a["source"] for a in imaged["magnification"]} == {"PATH", "STATED"}
     assert [round(a["value"], 2) for a in imaged["magnification"]] == [7.0, 7.0]
@@ -156,6 +166,31 @@ async def test_a_light_path_reads_back_whole(
     elements = {e["id"]: e for e in second["lightPath"]["elements"]}
     assert elements["nosepiece"]["active"]["nominal"] == {"magnification": 20}
     assert second["imaging"][0]["contradicts"]
+
+
+def test_depletion_is_no_diffraction_limit() -> None:
+    """With a depletion beam, the diffraction-limited resolution is marked as incomplete."""
+    sent = _path()
+    del sent["stated"]
+    sent["elements"][2] = {
+        "id": "adapter",
+        "kind": "FILTER",
+        "nominal": {"bands": [{"min": "650 nm", "max": "700 nm"}]},
+    }
+    sent = json.loads(
+        json.dumps(sent).replace("numericalAperture", "numerical_aperture")
+    )
+    sent["elements"][3]["nominal"] = {"pixel_size": "7.3 um"}
+    plain = LightPathModel.model_validate(sent)
+    sent["elements"].append({"id": "sted", "kind": "LASER"})
+    shared = {"source": "sted", "target": "stage"}
+    sent["edges"].append({**shared, "roles": ["DEPLETION", "EXCITATION"]})
+    sted = LightPathModel.model_validate(sent)
+    assert not imaging(plain)[0].resolution[0].missing
+    assert imaging(sted)[0].resolution[0].missing
+
+    sent["edges"][-1]["roles"].reverse()
+    assert path_ref(LightPathModel.model_validate(sent)) == path_ref(sted)
 
 
 @pytest.mark.django_db(transaction=True)

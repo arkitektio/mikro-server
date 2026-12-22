@@ -11,6 +11,7 @@ from optikit.imaging import Derived, DerivedSource, ImagingModel
 from optikit.path import (
     CurveKind,
     LightPathModel,
+    LightRole,
     OpticsModel,
     PartScope,
     PathElementKind,
@@ -186,6 +187,7 @@ class LightPathElement:
 class LightPathEdge:
     source: strawberry.ID = strawberry.field(description="Where it came from")
     target: strawberry.ID = strawberry.field(description="Where it went")
+    roles: list[LightRole] = strawberry.field(description="What this light is for")
     via: PathVia | None = strawberry.field(description="How it left the source")
     distance: kanne_scalars.Length | None = strawberry.field(description="How far")
     focused: bool = strawberry.field(description="As far as focusing put it")

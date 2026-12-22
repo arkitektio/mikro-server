@@ -17,6 +17,7 @@ from optikit import models
 from optikit.path import (
     CurveKind,
     LightPathSent,
+    LightRole,
     PartScope,
     PathElementKind,
     PathVia,
@@ -397,6 +398,10 @@ class LightPathElementInput:
 class LightPathEdgeInput:
     source: strawberry.ID = strawberry.field(description="Where it came from")
     target: strawberry.ID = strawberry.field(description="Where it went")
+    roles: list[LightRole] = strawberry.field(
+        default_factory=list,
+        description="What this light is for; several where beams share the way",
+    )
     via: PathVia | None = strawberry.field(
         default=None, description="How it left the source"
     )

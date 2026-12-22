@@ -14,6 +14,7 @@ from optikit.path import (
     Filter,
     Lens,
     LightPathModel,
+    LightRole,
     Objective,
     Pinhole,
     Sample,
@@ -227,6 +228,8 @@ def imaging(path: LightPathModel, pixel: float | None = None) -> list[ImagingMod
         missing = ["the iris may have narrowed it"] if iris else []
         result.numerical_aperture = [Derived(aperture, DerivedSource.PATH, missing)]
         wavelength = _emission(route)
+        if any(LightRole.DEPLETION in edge.roles for edge in path.edges):
+            missing = [*missing, "depletion makes it finer than diffraction"]
         if wavelength:
             result.resolution = [
                 Derived(0.61 * wavelength / aperture, DerivedSource.PATH, missing)
