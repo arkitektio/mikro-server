@@ -104,11 +104,20 @@ class SourceConfig(_Model):
     power: quantities.Power | None = None
     intensity: Fraction | None = None
     repetition_rate: quantities.Frequency | None = None
+    pulse_width: quantities.Duration | None = None
+    pulse_delay: quantities.Duration | None = None  # against the clock gates count from
 
 
 class FilterConfig(_Model):
     band: SpectrumModel | None = None  # a tunable filter's
     transmission: Fraction | None = None
+
+
+class GateModel(_Model):
+    """When a detector counted, within each laser period."""
+
+    delay: quantities.Duration | None = None
+    width: quantities.Duration | None = None
 
 
 class DetectorConfig(_Model):
@@ -117,6 +126,9 @@ class DetectorConfig(_Model):
     offset: float | None = None
     voltage: quantities.ElectricPotential | None = None
     binning: Annotated[int, Field(ge=1)] | None = None
+    gate: GateModel | None = None
+    dead_time: quantities.Duration | None = None  # blind after each photon
+    time_resolution: quantities.Duration | None = None  # of a photon's arrival: FLIM
 
 
 class ScannerConfig(_Model):
@@ -406,19 +418,26 @@ class PathVia(str, Enum):
 
 
 @strawberry.enum(
-    description="What light is for. EXCITATION: Makes the sample emit. DEPLETION: Switches emission off again around the spot, as in STED. EMISSION: Comes from the sample. ILLUMINATION: Is imaged itself, transmitted or reflected"
+    description="What light is for. EXCITATION: Makes the sample emit; both beams of CARS or SRS. DEPLETION: Switches emission off again around the spot, as in STED. ACTIVATION: Switches fluorophores on to be excited: PALM, RESOLFT. MANIPULATION: Changes the sample instead of imaging it: bleaching, uncaging, optogenetics, ablation. EMISSION: Comes from the sample. ILLUMINATION: Is imaged itself, transmitted or reflected. REFERENCE: Interferes with the light from the sample: OCT, holography. FOCUS: Finds or holds the focus and is not in the image"
 )
 class LightRole(str, Enum):
     EXCITATION = "EXCITATION"
     DEPLETION = "DEPLETION"
+    ACTIVATION = "ACTIVATION"
+    MANIPULATION = "MANIPULATION"
     EMISSION = "EMISSION"
     ILLUMINATION = "ILLUMINATION"
+    REFERENCE = "REFERENCE"
+    FOCUS = "FOCUS"
 
 
 class PathEdgeModel(_Model):
     source: str
     target: str
     roles: list[LightRole] = Field(default_factory=list)  # several where beams share it
+    photons: Annotated[int, Field(ge=1)] | None = (
+        None  # absorbed at once: 2, two-photon
+    )
     via: PathVia | None = None
     distance: quantities.Length | None = None
     focused: bool = False  # as far as focusing put it, instead of a distance
@@ -471,6 +490,17 @@ class LightPathModel(_Model):
                 )
         return self
 
+    def sources(self) -> list[str]:
+        """The ids of its light sources, those that excite first."""
+        exciting = {e.source for e in self.edges if LightRole.EXCITATION in e.roles}
+        found = [
+            (top.id not in exciting, element.id)
+            for top in self.elements
+            for element in _held(top)
+            if isinstance(element, (Laser, Lamp))
+        ]
+        return [name for _, name in sorted(found, key=lambda one: one[0])]
+
     def walk(self) -> Iterator[Any]:
         """Every element, then what it holds."""
         stack: list[Any] = list(self.elements)
@@ -491,6 +521,13 @@ def held_by(element: Any) -> Any | None:  # noqa: ANN401 -- any member of Elemen
     if isinstance(element, Changer):
         return element.active
     return element.holds if isinstance(element, Stage) else None
+
+
+def _held(element: Any) -> Iterator[Any]:  # noqa: ANN401 -- as above
+    """An element, then what it holds, and what that holds."""
+    while element is not None:
+        yield element
+        element = held_by(element)
 
 
 def said(value: Any) -> Any:  # noqa: ANN401 -- a JSON-like tree

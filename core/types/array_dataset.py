@@ -2612,19 +2612,23 @@ def _resolve_laser_frequency(dataset: "models.ArrayDataset") -> int | None:
     """
     for spoke in models.OptikitState.objects.filter(anchor__dataset=dataset):
         state = spoke.state or {}
-        rates = [
-            {"repetition_rate": e.get("repetition_rate")}
-            for e in [
-                *state.get("elements", []),
-                *(state.get("path_config") or {}).values(),
-            ]
-        ]
-        frequency = phasor_logic.laser_frequency({"elements": rates})
-        if frequency is None and state.get("instrument"):
-            instrument = models.Instrument.objects.filter(
+        instrument = (
+            models.Instrument.objects.filter(
                 organization_id=dataset.organization_id, ref=state["instrument"]
             ).first()
-            frequency = instrument and phasor_logic.laser_frequency(instrument.graph)
+            if state.get("instrument")
+            else None
+        )
+        path = light_path_logic.read_path(instrument) if instrument else None
+        configs = state.get("path_config") or {}
+        if path is not None:
+            set_to = [configs.get(name) or {} for name in path.sources()]
+        else:
+            set_to = state.get("elements", [])
+        rates = [{"repetition_rate": e.get("repetition_rate")} for e in set_to]
+        frequency = phasor_logic.laser_frequency({"elements": rates})
+        if frequency is None and instrument is not None:
+            frequency = phasor_logic.laser_frequency(instrument.graph)
         if frequency is not None:
             return frequency
     return None

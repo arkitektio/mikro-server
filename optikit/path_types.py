@@ -84,6 +84,16 @@ class Nominal:
     )
 
 
+@strawberry.type(description="When a detector counted, within each laser period")
+class DetectorGate:
+    delay: kanne_scalars.Duration | None = strawberry.field(
+        default=None, description="When it opens"
+    )
+    width: kanne_scalars.Duration | None = strawberry.field(
+        default=None, description="How long it stays open"
+    )
+
+
 @strawberry.type(
     description="How an element was set; only the fields its kind has are ever filled"
 )
@@ -100,6 +110,13 @@ class ElementConfig:
     repetition_rate: kanne_scalars.Frequency | None = strawberry.field(
         default=None, description="Pulse repetition rate"
     )
+    pulse_width: kanne_scalars.Duration | None = strawberry.field(
+        default=None, description="How long each pulse is, e.g. '100 ps'"
+    )
+    pulse_delay: kanne_scalars.Duration | None = strawberry.field(
+        default=None,
+        description="When it fires, on the clock a detector's gate counts from",
+    )
     band: Spectrum | None = strawberry.field(
         default=None, description="What a tunable filter let through"
     )
@@ -115,6 +132,15 @@ class ElementConfig:
         default=None, description="Detector voltage"
     )
     binning: int | None = strawberry.field(default=None, description="Binning")
+    gate: DetectorGate | None = strawberry.field(
+        default=None, description="When it counted, within each laser period"
+    )
+    dead_time: kanne_scalars.Duration | None = strawberry.field(
+        default=None, description="How long it is blind after a photon"
+    )
+    time_resolution: kanne_scalars.Duration | None = strawberry.field(
+        default=None, description="How finely a photon's arrival was timed (FLIM)"
+    )
     zoom: float | None = strawberry.field(default=None, description="Scan zoom")
     dwell_time: kanne_scalars.Duration | None = strawberry.field(
         default=None, description="Pixel dwell time"
@@ -188,6 +214,9 @@ class LightPathEdge:
     source: strawberry.ID = strawberry.field(description="Where it came from")
     target: strawberry.ID = strawberry.field(description="Where it went")
     roles: list[LightRole] = strawberry.field(description="What this light is for")
+    photons: int | None = strawberry.field(
+        description="How many photons the sample absorbs at once: 2 for two-photon"
+    )
     via: PathVia | None = strawberry.field(description="How it left the source")
     distance: kanne_scalars.Length | None = strawberry.field(description="How far")
     focused: bool = strawberry.field(description="As far as focusing put it")

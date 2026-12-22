@@ -278,8 +278,18 @@ class NominalInput:
     )
 
 
+@strawberry.input(description="When a detector counted, within each laser period")
+class DetectorGateInput:
+    delay: kanne_scalars.Duration | None = strawberry.field(
+        default=None, description="When it opens"
+    )
+    width: kanne_scalars.Duration | None = strawberry.field(
+        default=None, description="How long it stays open"
+    )
+
+
 @strawberry.input(
-    description="How an element was set. Only the fields its kind has: LASER and LAMP wavelength/power/intensity/repetitionRate; FILTER band/transmission; DETECTOR and CCD exposure/gain/offset/voltage/binning; SCANNER zoom/dwellTime/averaging/bidirectional; OBJECTIVE focus/correctionCollar/iris; PINHOLE and APERTURE diameter; POLARIZER and WAVEPLATE angle; STAGE position; SAMPLE temperature/humidity/co2; CUSTOM settings"
+    description="How an element was set. Only the fields its kind has: LASER and LAMP wavelength/power/intensity/repetitionRate/pulseWidth/pulseDelay; FILTER band/transmission; DETECTOR and CCD exposure/gain/offset/voltage/binning/gate/deadTime/timeResolution; SCANNER zoom/dwellTime/averaging/bidirectional; OBJECTIVE focus/correctionCollar/iris; PINHOLE and APERTURE diameter; POLARIZER and WAVEPLATE angle; STAGE position; SAMPLE temperature/humidity/co2; CUSTOM settings"
 )
 class ElementConfigInput:
     wavelength: kanne_scalars.Length | None = strawberry.field(
@@ -293,6 +303,13 @@ class ElementConfigInput:
     )
     repetition_rate: kanne_scalars.Frequency | None = strawberry.field(
         default=None, description="Pulse repetition rate"
+    )
+    pulse_width: kanne_scalars.Duration | None = strawberry.field(
+        default=None, description="How long each pulse is, e.g. '100 ps'"
+    )
+    pulse_delay: kanne_scalars.Duration | None = strawberry.field(
+        default=None,
+        description="When it fires, on the clock a detector's gate counts from",
     )
     band: SpectrumInput | None = strawberry.field(
         default=None, description="What a tunable filter let through"
@@ -309,6 +326,15 @@ class ElementConfigInput:
         default=None, description="Detector voltage"
     )
     binning: int | None = strawberry.field(default=None, description="Binning")
+    gate: DetectorGateInput | None = strawberry.field(
+        default=None, description="When it counted, within each laser period"
+    )
+    dead_time: kanne_scalars.Duration | None = strawberry.field(
+        default=None, description="How long it is blind after a photon"
+    )
+    time_resolution: kanne_scalars.Duration | None = strawberry.field(
+        default=None, description="How finely a photon's arrival was timed (FLIM)"
+    )
     zoom: float | None = strawberry.field(default=None, description="Scan zoom")
     dwell_time: kanne_scalars.Duration | None = strawberry.field(
         default=None, description="Pixel dwell time"
@@ -401,6 +427,10 @@ class LightPathEdgeInput:
     roles: list[LightRole] = strawberry.field(
         default_factory=list,
         description="What this light is for; several where beams share the way",
+    )
+    photons: int | None = strawberry.field(
+        default=None,
+        description="How many photons the sample absorbs at once: 2 for two-photon",
     )
     via: PathVia | None = strawberry.field(
         default=None, description="How it left the source"

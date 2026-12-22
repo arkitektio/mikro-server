@@ -8,6 +8,8 @@ from asgiref.sync import sync_to_async
 from kante.context import HttpContext
 
 from core import enums, models
+from core.types.array_dataset import _resolve_laser_frequency
+from kanne_server.scalars import Frequency
 from mikro_server.schema import schema
 from optikit.imaging import imaging
 from optikit.path import LightPathModel, path_ref
@@ -24,11 +26,11 @@ _ANCHOR = """
             lightPath {
                 elements {
                     id kind nominal { magnification }
-                    config { exposure position { x } }
+                    config { exposure position { x } pulseWidth deadTime gate { delay width } }
                     active { id nominal { magnification } }
                     holds { config { temperature } }
                 }
-                edges { source roles }
+                edges { source roles photons }
                 stated { kind x }
             }
             imaging {
@@ -138,7 +140,8 @@ async def test_a_light_path_reads_back_whole(
     assert elements["nosepiece"]["active"]["nominal"] == {"magnification": 10}
     assert elements["stage"]["config"]["position"]["x"]
     assert elements["stage"]["holds"]["config"]["temperature"]
-    assert {"source": "stage", "roles": ["EMISSION"]} in first["lightPath"]["edges"]
+    edges = first["lightPath"]["edges"]
+    assert {"source": "stage", "roles": ["EMISSION"], "photons": None} in edges
     (imaged,) = first["imaging"]
     assert {a["source"] for a in imaged["magnification"]} == {"PATH", "STATED"}
     assert [round(a["value"], 2) for a in imaged["magnification"]] == [7.0, 7.0]
@@ -191,6 +194,52 @@ def test_depletion_is_no_diffraction_limit() -> None:
 
     sent["edges"][-1]["roles"].reverse()
     assert path_ref(LightPathModel.model_validate(sent)) == path_ref(sted)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_lifetime_runs_on_the_exciting_laser(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """Gated STED-FLIM: pulses and gate read back; the phasor's clock is not the depletion laser's."""
+    ctx = authenticated_context
+    dataset = await seed.create_array_dataset(ctx, "flim", axes=AXES, shapes=[[4, 4]])
+    gate = {"delay": "1 ns", "width": "6 ns"}
+
+    def laser(name: str, rate: str) -> dict:
+        config = {"repetitionRate": rate, "pulseWidth": "100 ps"}
+        return {"id": name, "kind": "LASER", "config": config}
+
+    path = {
+        "elements": [
+            laser("sted", "80 MHz"),
+            laser("excitation", "40 MHz"),
+            {"id": "sample", "kind": "SAMPLE"},
+            {
+                "id": "apd",
+                "kind": "DETECTOR",
+                "config": {"gate": gate, "deadTime": "23 ns"},
+            },
+        ],
+        "edges": [
+            {"source": "sted", "target": "sample", "roles": ["DEPLETION"]},
+            {
+                "source": "excitation",
+                "target": "sample",
+                "roles": ["EXCITATION"],
+                "photons": 2,
+            },
+            {"source": "sample", "target": "apd", "roles": ["EMISSION"]},
+        ],
+    }
+    data = await _run(ctx, _ANCHOR, {"dataset": str(dataset.pk), "path": path})
+    read = data["createCoordinateAnchor"]["microscope"]["lightPath"]
+    elements = {e["id"]: e["config"] for e in read["elements"]}
+    assert elements["apd"]["gate"] == gate and elements["apd"]["deadTime"]
+    assert elements["excitation"]["pulseWidth"]
+    assert [edge["photons"] for edge in read["edges"]] == [None, 2, None]
+    rate = await sync_to_async(_resolve_laser_frequency)(dataset)
+    assert rate == 40_000_000 * Frequency.scale
 
 
 @pytest.mark.django_db(transaction=True)
