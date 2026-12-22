@@ -86,6 +86,7 @@ from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
 from mrkit.inputs import hardware_union_types, step_union_types
 from mrkit.types import hardware_types, step_types
+from optikit.path_unions import light_path_union_types
 from visualization import mutations as visualization_mutations
 from visualization import queries as visualization_queries
 
@@ -2465,6 +2466,7 @@ schema = Schema(
         *element_union_types,
         *step_types,
         *step_union_types,
+        *light_path_union_types,
         *hardware_types,
         *hardware_union_types,
         *layer_render_node_types,

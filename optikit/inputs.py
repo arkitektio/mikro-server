@@ -350,7 +350,7 @@ class ElementConfigInput:
 
 
 @strawberry.input(
-    description="One thing the light met. A turret, wheel or slider is a CHANGER, with the element it had in the beam as `active`; the stage is a STAGE that `holds` the sample. Alternatives that were not in the beam are left out"
+    description='One thing the light met. A turret, wheel or slider is a CHANGER, with the element it had in the beam as `active`; the stage is a STAGE that `holds` the sample. Alternatives that were not in the beam are left out. The member inputs annotated `@unionElementOf(union: "LightPathElementInput")` say which fields each kind reads'
 )
 class LightPathElementInput:
     id: strawberry.ID = strawberry.field(description="Unique within the path")
@@ -416,7 +416,7 @@ class LightPathEdgeInput:
 
 
 @strawberry.input(
-    description="A value the machine states and the path can be calculated to: kept beside the calculation, never as fact"
+    description='A value the machine states and the path can be calculated to: kept beside the calculation, never as fact. The member inputs annotated `@unionElementOf(union: "StatedValueInput")` say which fields each kind reads'
 )
 class StatedValueInput:
     kind: StatedKind = strawberry.field(
@@ -477,7 +477,7 @@ class CurvePointInput:
 
 
 @strawberry.input(
-    description="Something over wavelength. Only the fields its kind has: BANDS bands; LONG_PASS and SHORT_PASS edge; TABLE points"
+    description='Something over wavelength. Only the fields its kind has: BANDS bands; LONG_PASS and SHORT_PASS edge; TABLE points. The member inputs annotated `@unionElementOf(union: "OpticalCurveInput")` say the same'
 )
 class OpticalCurveInput:
     kind: CurveKind = strawberry.field(description="How the curve is given")
