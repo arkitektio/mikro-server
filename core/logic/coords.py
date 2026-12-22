@@ -83,15 +83,16 @@ _PHASOR_TYPES: frozenset[str] = frozenset(
 # happily propagate: seconds and metres compose into the same matrix. Types absent
 # from this map (CHANNEL, COORDINATE, DISPLACEMENT) index into something with no
 # agreed dimension, so any parseable unit is allowed. A spectrum is read as wavelength,
-# wavenumber (Raman shift) or photon energy.
+# wavenumber (Raman shift), photon energy or frequency (Brillouin shift).
 _LENGTH = {"[length]": 1}
 _TIME = {"[time]": 1}
 _WAVENUMBER = {"[length]": -1}
 _ENERGY = {"[length]": 2, "[mass]": 1, "[time]": -2}
+_FREQUENCY = {"[time]": -1}
 _UNIT_DIMENSIONS_BY_TYPE: dict[str, tuple[dict[str, int], ...]] = {
     enums.AxisTypeChoices.TIME.value: (_TIME,),
     enums.AxisTypeChoices.MICROTIME.value: (_TIME,),
-    enums.AxisTypeChoices.SPECTRUM.value: (_LENGTH, _WAVENUMBER, _ENERGY),
+    enums.AxisTypeChoices.SPECTRUM.value: (_LENGTH, _WAVENUMBER, _ENERGY, _FREQUENCY),
     enums.AxisTypeChoices.SPACE.value: (_LENGTH,),
 }
 

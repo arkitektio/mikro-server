@@ -87,8 +87,8 @@ MIXED = [_spectrum("w1"), _spectrum("w2")]
 async def test_a_spectrum_is_wavelength_wavenumber_or_energy(
     authenticated_context: HttpContext,
 ) -> None:
-    """A Raman shift (1/cm) and a photon energy (eV) are spectra too; seconds are not."""
-    for unit in ("nanometer", "1/cm", "eV"):
+    """A Raman shift (1/cm), a photon energy (eV) and a Brillouin shift (GHz) are spectra too; seconds are not."""
+    for unit in ("nanometer", "1/cm", "eV", "GHz"):
         ok = await _space(
             authenticated_context, f"spectrum {unit}", [_spectrum("s", unit=unit)]
         )
