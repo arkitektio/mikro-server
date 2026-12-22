@@ -573,6 +573,15 @@ class AcquisitionMetadata(models.Model):
         CoordinateAnchor, related_name="acquisition_metadata", on_delete=models.CASCADE
     )
     metadata = models.JSONField(default=dict)
+    format = models.CharField(
+        max_length=200, null=True, blank=True, help_text="e.g. 'leica-lif', 'dicom'"
+    )
+    app = models.CharField(
+        max_length=1000, null=True, blank=True, help_text="The app that read it"
+    )
+    release = models.CharField(
+        max_length=200, null=True, blank=True, help_text="Its release"
+    )
 
 
 class OmeMetadata(models.Model):
@@ -810,6 +819,23 @@ class Setup(models.Model):
     )
 
 
+class SetupPart(models.Model):
+    """A part of a setup, for a time: a dataset taken with it then was taken on the setup."""
+
+    if TYPE_CHECKING:
+        setup_id: int
+        part_id: int
+
+    setup = models.ForeignKey(Setup, on_delete=models.CASCADE, related_name="parts")
+    part = models.ForeignKey("Part", on_delete=models.CASCADE, related_name="setups")
+    since = models.DateTimeField(
+        null=True, blank=True, help_text="From when. Null: always"
+    )
+    until = models.DateTimeField(
+        null=True, blank=True, help_text="Up to when. Null: still there"
+    )
+
+
 class SetupFrame(models.Model):
     """A setup's own frame: its stage, its scanner bore. Holds whatever was mounted."""
 
@@ -924,11 +950,12 @@ class Instrument(models.Model):
 
 
 class Part(models.Model):
-    """One piece of hardware, by the key its converter gave it: the same key is the same part.
+    """What one piece of hardware is, by the key the app that saw it gave it.
 
-    The key is issued outside the server -- `leica:article:11506353` names a lens type,
-    `leica:serial:1L0030` one detector -- so the server holds no identity rules. A part
-    merged into another (`alias`) keeps its key, and lookups follow it to the one it joined.
+    Only an app can promise its keys are unique, so a part is an app's: `leica:serial:1L0030`
+    of the lif-converter and of another app are two. What it holds is true wherever it is
+    used; where it sat and how it was set is the light path's. A part merged into another
+    (`alias`) keeps its key, and lookups follow it to the one it joined.
     """
 
     id: int
@@ -945,9 +972,21 @@ class Part(models.Model):
         max_length=1000,
         help_text="Its identity, namespaced by who issued the identifier, e.g. 'leica:article:11506353'",
     )
+    app = models.CharField(
+        max_length=1000,
+        default="",
+        blank=True,
+        help_text="The app whose key it is. Empty: keyed before apps were recorded",
+    )
+    scope = models.CharField(
+        max_length=20,
+        default="",
+        blank=True,
+        help_text="UNIT (one piece), PRODUCT (a model) or SCHEMATIC (a design). Empty: not recorded",
+    )
     kind = models.CharField(
         max_length=100,
-        help_text="The element kind it was first seen as, e.g. OBJECTIVE",
+        help_text="The element kind it is, e.g. OBJECTIVE; BODY or SCHEMATIC for a whole microscope",
     )
     label = models.CharField(
         max_length=1000, help_text="The label of the element it was first seen as"
@@ -969,16 +1008,60 @@ class Part(models.Model):
         blank=True,
         help_text="The instruments with an element keyed as this part",
     )
+    nominal = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="What it is sold as: engraved magnification, nominal wavelength",
+    )
+    optics = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="What a simulation needs: surfaces and curves",
+    )
+    asset = models.CharField(
+        max_length=71,
+        null=True,
+        blank=True,
+        help_text="What it looks like: a kulisse model by content",
+    )
+    asset_pose = models.JSONField(
+        null=True, blank=True, help_text="The model's frame in the part's"
+    )
+    view = models.TextField(
+        null=True,
+        blank=True,
+        help_text="A display-only blok drawing it from an element's values",
+    )
+    files = models.ManyToManyField(
+        "core.File",
+        related_name="parts",
+        blank=True,
+        help_text="Its drawings, STEP files and datasheets",
+    )
+    release = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="The newest release of its app that described it",
+    )
+    pinned = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="The fields a person entered, which its app no longer writes",
+    )
     created_at = models.DateTimeField(
         auto_now_add=True, help_text="When this part was first seen"
     )
+
+    provenance = ProvenanceField()
 
     class Meta:
         """Meta options for the part."""
 
         constraints = [
             models.UniqueConstraint(
-                fields=["organization", "key"], name="unique_part_key_per_org"
+                fields=["organization", "app", "scope", "key"],
+                name="unique_part_key_per_app",
             )
         ]
 

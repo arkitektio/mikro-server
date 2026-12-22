@@ -25,6 +25,7 @@ from core.logic import file_link as file_link_logic
 from core.logic import frame_relation as frame_relation_logic
 from core.logic import graph as graph_logic
 from core.logic import instrument as instrument_logic
+from core.logic import light_path as light_path_logic
 from core.logic import lineage as lineage_logic
 from core.logic import phasor as phasor_logic
 from core.logic import regions as regions_logic
@@ -80,12 +81,22 @@ from devicekit.models import DeviceGraphModel
 from devicekit.types import DeviceGraph
 from embeddings.strawberry import Embedding, embedding_of
 from kanne_server import scalars as kanne_scalars
-from lightpath.objects.models import LightpathGraphModel
-from lightpath.objects.types import LightpathGraph
+from lightpath.objects.models import LightpathGraphModel, Pose3DModel
+from lightpath.objects.types import LightpathGraph, Pose3D
 from mrkit.hardware import MrHardwareModel, device_graph
 from mrkit.models import MrStateModel
 from mrkit.types import MrHardware, MrStateGraph
+from optikit import path_types
+from optikit.flat import flat_state
 from optikit.models import OptikitStateModel, engaged_path
+from optikit.path import (
+    NOMINAL_BY_KIND,
+    Changer,
+    LightPathModel,
+    OpticsModel,
+    PartScope,
+)
+from optikit.path_types import Imaging, LightPath, Nominal, PartOptics, SeenSlot
 from optikit.types import OptikitStateGraph
 from rigkit.models import RigStateModel
 from rigkit.types import RigStateGraph
@@ -99,7 +110,7 @@ if TYPE_CHECKING:
     from core.types.file_link import FileLink
 
     # Same reason: `core.types.folder` imports this module for the layer/scene types.
-    from core.types.folder import Folder
+    from core.types.folder import File, Folder
     from core.types.sparse_dataset import SparseDataset
     from core.types.table_dataset import ColumnSummary, TableDataset
 
@@ -684,6 +695,20 @@ def _named_instrument(
     )
 
 
+def _path_of(spoke: models.OptikitState) -> LightPathModel | None:
+    """The light path a state was recorded as, read once per spoke. Null: an instrument graph."""
+    state = OptikitStateModel(**(spoke.state or {}))
+    if state.path_config is None or state.instrument is None:
+        return None
+    if not hasattr(spoke, "_light_path_cache"):
+        instrument = models.Instrument.objects.filter(
+            organization_id=spoke.anchor.organization_id, ref=state.instrument
+        ).first()
+        path = instrument and light_path_logic.read_path(instrument, state)
+        spoke._light_path_cache = path  # pyright: ignore[reportAttributeAccessIssue]
+    return spoke._light_path_cache  # pyright: ignore[reportAttributeAccessIssue]
+
+
 @kante.django_type(
     models.OptikitState,
     pagination=True,
@@ -700,7 +725,9 @@ class OptikitState:
     )
     def state(self, root: models.OptikitState, info: Info) -> OptikitStateModel:
         """The recorded microscope state."""
-        return OptikitStateModel(**root.state)
+        state = OptikitStateModel(**root.state)
+        path = _path_of(root)
+        return state if path is None else flat_state(path, state)
 
     @kante.django_field(
         description="The instrument the state names, null when it names none",
@@ -716,17 +743,57 @@ class OptikitState:
         graphql_type=LightpathGraph | None,
     )
     def path(self, root: models.OptikitState, info: Info) -> LightpathGraphModel | None:
-        state = OptikitStateModel(**root.state)
-        if state.instrument is None:
-            return None
-        instrument = (
-            for_org(models.Instrument, info)
-            .filter(ref=state.instrument, modality=enums.InstrumentModality.OPTICAL)
-            .first()
-        )
+        instrument = _named_instrument(root, info, enums.InstrumentModality.OPTICAL)
         if instrument is None:
             return None
-        return engaged_path(LightpathGraphModel(**instrument.graph), state)
+        path = _path_of(root)
+        if path is not None:
+            return light_path_logic.graph_of(instrument, path)
+        return engaged_path(
+            LightpathGraphModel(**instrument.graph), OptikitStateModel(**root.state)
+        )
+
+    @kante.django_field(
+        description="What the light went through, and how each piece was set, complete with what its parts are sold as. Null for a state on an instrument graph: `path` and `state` hold that one",
+        graphql_type=LightPath | None,
+    )
+    def light_path(self, root: models.OptikitState, info: Info) -> LightPath | None:
+        path = _path_of(root)
+        return None if path is None else path_types.light_path(path)
+
+    @kante.django_field(
+        description="What each detector saw -- magnification, pixel at the sample, resolution -- calculated from the light path, the machine's statements and the image's own scale. Empty without a `lightPath`",
+        graphql_type=list[Imaging],
+    )
+    def imaging(self, root: models.OptikitState, info: Info) -> list[Imaging]:
+        path = _path_of(root)
+        if path is None:
+            return []
+        results = light_path_logic.imaged(root.anchor.dataset, path)
+        return [path_types.imaging(result) for result in results]
+
+    @kante.django_field(
+        description="What this changer had in the beam in other images of the same microscope, which its path must name by a UNIT identifier. Seen, not installed",
+        graphql_type=list[SeenSlot],
+    )
+    def alternatives(
+        self, root: models.OptikitState, info: Info, changer: strawberry.ID
+    ) -> list[SeenSlot]:
+        path = _path_of(root)
+        instrument = _named_instrument(root, info, enums.InstrumentModality.OPTICAL)
+        if path is None or instrument is None:
+            return []
+        here = next((e for e in path.walk() if e.id == changer), None)
+        if not isinstance(here, Changer):
+            raise ValueError(f"The light path has no changer {changer!r}")
+        return [
+            SeenSlot(
+                slot=seen.slot,
+                active=path_types.element(seen.active) if seen.active else None,
+                dataset_count=count,
+            )
+            for seen, count in light_path_logic.alternatives(instrument, here)
+        ]
 
 
 @kante.django_type(
@@ -875,7 +942,17 @@ class Instrument(OrgScoped):
     def graph(self, root: models.Instrument, info: Info) -> LightpathGraphModel:
         if root.modality != enums.InstrumentModality.OPTICAL.value:
             return LightpathGraphModel()
+        if light_path_logic.is_path(root):
+            return light_path_logic.graph_of(root)
         return LightpathGraphModel(**root.graph)
+
+    @kante.django_field(
+        description="What the light goes through, where it was stored as a light path; how it was set is each state's. Null otherwise",
+        graphql_type=LightPath | None,
+    )
+    def light_path(self, root: models.Instrument, info: Info) -> LightPath | None:
+        path = light_path_logic.read_path(root)
+        return None if path is None else path_types.light_path(path)
 
     @kante.django_field(
         description="Its components, connections and groups. Null when OPTICAL",
@@ -945,7 +1022,11 @@ class Instrument(OrgScoped):
     def assets(
         self, root: models.Instrument, info: Info
     ) -> list[datalayer_models.KulisseStore]:
-        refs = {e.get("asset") for e in root.graph.get("elements", [])} - {None}
+        if light_path_logic.is_path(root):
+            parts = light_path_logic.parts_of(root).values()
+            refs = {light_path_logic.standing(part).asset for part in parts} - {None}
+        else:
+            refs = {e.get("asset") for e in root.graph.get("elements", [])} - {None}
         if not refs:
             return []
         stores = for_org(datalayer_models.KulisseStore, info)
@@ -961,7 +1042,7 @@ class Instrument(OrgScoped):
     filters=filters.PartFilter,
     ordering=order.PartOrder,
     pagination=True,
-    description="One piece of hardware -- a lens type, one detector, a laser, a microscope stand -- by the key the converter that saw it gave it (`leica:article:11506353`, `leica:serial:1L0030`). The same key in any instrument is the same part; parts found to be one are merged, keys and instruments untouched",
+    description="What one piece of hardware is -- a lens type, one detector, a laser, a microscope stand -- by the key the app that saw it gave it. The same `app`, `scope` and `key` in any instrument is the same part. It holds what is true wherever it is used; where it sat and how it was set is a light path's. Parts found to be one are merged, keys and instruments untouched",
 )
 class Part(OrgScoped):
     """One piece of hardware, by its key."""
@@ -971,7 +1052,28 @@ class Part(OrgScoped):
         description="Its identity, namespaced by who issued the identifier"
     )
     kind: str = kante.django_field(
-        description="The element kind it was first seen as, e.g. OBJECTIVE"
+        description="The element kind it is, e.g. OBJECTIVE; BODY or SCHEMATIC for a whole microscope"
+    )
+    app: str = kante.django_field(
+        description="The app that keys and describes it. Empty for one keyed before apps were recorded"
+    )
+    release: str | None = kante.django_field(
+        description="The newest release of its app that described it"
+    )
+    pinned: list[str] = kante.django_field(
+        description="The fields a person entered (`updatePart`), e.g. 'nominal.magnification': its app no longer writes them"
+    )
+    asset: str | None = kante.django_field(
+        description="What it looks like: an uploaded model's ref (`sha256:<hex>`)"
+    )
+    view: str | None = kante.django_field(
+        description="A display-only blok (BSX) that draws it, given its element"
+    )
+    files: list[Annotated["File", strawberry.lazy("core.types.folder")]] = (
+        kante.django_field(description="Its drawings, STEP files and datasheets")
+    )
+    provenance_entries: list[ProvenanceEntry] = kante.django_field(
+        description="Who said what of it, and when"
     )
     label: str = kante.django_field(
         description="The label of the element it was first seen as"
@@ -985,6 +1087,37 @@ class Part(OrgScoped):
     alias: Optional["Part"] = kante.django_field(
         description="The part it was merged into; null when it stands for itself"
     )
+
+    @kante.django_field(
+        description="How much its key names. Null for one keyed before scopes were recorded"
+    )
+    def scope(self, info: Info) -> PartScope | None:
+        return PartScope(self.scope) if self.scope else None
+
+    @kante.django_field(
+        description="What it is sold as. Null when nobody said, or its kind has no such values",
+        graphql_type=Nominal | None,
+    )
+    def nominal(self, root: models.Part, info: Info) -> Nominal | None:
+        member = NOMINAL_BY_KIND.get(root.kind)
+        if member is None or not root.nominal:
+            return None
+        return path_types.nominal(member.model_validate(root.nominal))
+
+    @kante.django_field(
+        description="What a simulation needs: its surfaces and curves. Null when nobody said",
+        graphql_type=PartOptics | None,
+    )
+    def optics(self, root: models.Part, info: Info) -> PartOptics | None:
+        if not root.optics:
+            return None
+        return path_types.optics(OpticsModel.model_validate(root.optics))
+
+    @kante.django_field(
+        description="The model's frame in the part's", graphql_type=Pose3D | None
+    )
+    def asset_pose(self, root: models.Part, info: Info) -> Pose3DModel | None:
+        return Pose3DModel(**root.asset_pose) if root.asset_pose else None
 
     @kante.django_field(description="The parts merged into this one")
     def aliases(self, info: Info) -> list["Part"]:
@@ -1071,11 +1204,26 @@ class SetupBlock(OrgScoped):
 
 
 @kante.django_type(
+    models.SetupPart,
+    description="A part of a setup, for a time: a dataset taken with it then was taken on the setup",
+)
+class SetupPart:
+    id: auto
+    part: Part = kante.django_field(description="The part")
+    since: datetime.datetime | None = kante.django_field(
+        description="From when. Null: always"
+    )
+    until: datetime.datetime | None = kante.django_field(
+        description="Up to when. Null: still there"
+    )
+
+
+@kante.django_type(
     models.Setup,
     filters=filters.SetupFilter,
     ordering=order.SetupOrder,
     pagination=True,
-    description="Instruments that are revisions of one physical setup -- an upgraded scanner, a swapped objective, a new headstage -- grouped by hand. A label over content: no instrument's ref changes",
+    description="One physical setup, by the `parts` it has or had (`setSetupParts`), and by instruments grouped in it by hand (`revisions`). A label over content: no instrument's ref changes",
 )
 class Setup(OrgScoped):
     """Instruments that are revisions of one physical setup."""
@@ -1128,7 +1276,7 @@ class Setup(OrgScoped):
         )
 
     @kante.django_field(
-        description="The array datasets acquired on any of its revisions. Newest first",
+        description="The array datasets acquired on any of its revisions, or with any of its parts while it was there. Newest first",
         graphql_type=list[ArrayDataset],
     )
     def datasets(
@@ -1157,6 +1305,26 @@ class Setup(OrgScoped):
             for_org(models.ArrayDataset, info)
             .filter(instrument_logic.setup_datasets(root))
             .count()
+        )
+
+    @kante.django_field(
+        description="Its parts, each with the time it was there",
+        graphql_type=list[SetupPart],
+    )
+    def parts(self, root: models.Setup, info: Info) -> list[models.SetupPart]:
+        return light_path_logic.setup_parts(root)
+
+    @kante.django_field(
+        description="The array datasets taken with one of its parts that do not say when, so they may be from before or after it was there. Not in `datasets`. Newest first",
+        graphql_type=list[ArrayDataset],
+    )
+    def undated_datasets(
+        self, root: models.Setup, info: Info
+    ) -> list[models.ArrayDataset]:
+        return list(
+            for_org(models.ArrayDataset, info)
+            .filter(instrument_logic.undated_datasets(root))
+            .order_by("-created_at", "-id")
         )
 
 
@@ -1371,7 +1539,8 @@ class CoordinateAnchor:
     )
     # Declared below this type, hence the forward reference.
     ome_metadata: Optional["OmeMetadata"] = kante.django_field(
-        description="The OME image metadata recorded at this coordinate"
+        description="The OME image metadata recorded at this coordinate",
+        deprecation_reason="Read `acquisitionMetadata` for what the source said, and `microscope` for the microscope",
     )
     acquisition_metadata: Optional["AcquisitionMetadata"] = kante.django_field(
         description="What the source format said at this coordinate (a DICOM header, a BIDS sidecar, an ABF header), as it said it"
@@ -1434,6 +1603,12 @@ class AcquisitionMetadata:
     def metadata(self, info: Info) -> scalars.Any:
         """The acquisition metadata."""
         return self.metadata
+
+    format: str | None = kante.django_field(
+        description="The format it was read from, e.g. 'leica-lif'"
+    )
+    app: str | None = kante.django_field(description="The app that read it")
+    release: str | None = kante.django_field(description="That app's release")
 
 
 @kante.django_type(
@@ -2439,7 +2614,10 @@ def _resolve_laser_frequency(dataset: "models.ArrayDataset") -> int | None:
         state = spoke.state or {}
         rates = [
             {"repetition_rate": e.get("repetition_rate")}
-            for e in state.get("elements", [])
+            for e in [
+                *state.get("elements", []),
+                *(state.get("path_config") or {}).values(),
+            ]
         ]
         frequency = phasor_logic.laser_frequency({"elements": rates})
         if frequency is None and state.get("instrument"):

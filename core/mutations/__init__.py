@@ -69,13 +69,16 @@ from .instrument import (
     ensure_device_instrument,
     ensure_instrument,
     ensure_mr_instrument,
+    ensure_part,
     merge_parts,
     merge_setups,
     set_instrument_setup,
     set_setup_hours,
+    set_setup_parts,
     unbind_setup_frame,
     unmerge_part,
     update_instrument,
+    update_part,
     update_setup,
 )
 from .layer import (

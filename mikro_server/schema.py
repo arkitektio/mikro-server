@@ -2050,6 +2050,18 @@ class Mutation:
         resolver=mutations.set_instrument_setup,
         description="Put an instrument in a setup as a revision, move it to another, or take it out. Its ref stays",
     )
+    ensure_part = mutation(
+        resolver=mutations.ensure_part,
+        description="Describe a part as the calling app knows it: makes it, or updates the fields sent. An older release than the one that last described it changes nothing, nor does any release change what a person entered",
+    )
+    update_part = mutation(
+        resolver=mutations.update_part,
+        description="Describe a part as a person knows it: the fields sent win over its app from then on. `unpin` hands them back",
+    )
+    set_setup_parts = mutation(
+        resolver=mutations.set_setup_parts,
+        description="Say which parts a setup has or had, and when: every dataset taken with one while it was there is the setup's",
+    )
     merge_parts = mutation(
         resolver=mutations.merge_parts,
         description="Merge parts found to be one piece of hardware: they become aliases of one, and every lookup follows. Keys, instruments and refs stay",

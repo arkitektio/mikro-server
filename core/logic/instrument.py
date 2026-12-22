@@ -9,6 +9,7 @@ from django.db import transaction
 from django.db.models import Max, Min, Q, QuerySet
 
 from core import enums, models
+from core.logic import light_path as light_path_logic
 from devicekit.models import (
     DeviceGraphModel,
     InstrumentStateModel,
@@ -62,6 +63,8 @@ def index_parts(instrument: models.Instrument, graph: LightpathGraphModel) -> No
         kind = element.kind.value
         part, _ = models.Part.objects.get_or_create(
             organization_id=instrument.organization_id,
+            app="",
+            scope="",
             key=element.part_key,
             defaults={
                 "kind": kind,
@@ -160,18 +163,23 @@ def _stored(organization: Organization, modality: Modality, ref: str) -> dict:
     return instrument.graph
 
 
-def instrument_graph(organization: Organization, ref: str) -> LightpathGraphModel:
-    """The optical instrument a state names; it must have been stored first."""
-    return LightpathGraphModel(**_stored(organization, Modality.OPTICAL, ref))
-
-
 def resolve_state(
     organization: Organization,
     state: OptikitStateInputModel,
     creator: AbstractBaseUser | None = None,
 ) -> OptikitStateModel:
     """The state to store: its instrument stored and named by ref, its entries checked."""
-    data = state.model_dump(exclude={"instrument_graph"})
+    data = state.model_dump(exclude={"instrument_graph", "light_path"})
+    if state.light_path is not None:
+        instrument, configs = light_path_logic.store_path(
+            organization, state.light_path, creator
+        )
+        data |= {
+            "instrument": instrument.ref,
+            "path_config": configs,
+            "stated": state.light_path.stated,
+        }
+        return OptikitStateModel(**data)
     if state.instrument_graph is not None:
         data["instrument"] = ensure_instrument(
             organization, state.instrument_graph.to_graph(), creator
@@ -179,7 +187,15 @@ def resolve_state(
     resolved = OptikitStateModel(**data)
     if resolved.instrument is None:
         return resolved
-    return resolved.against(instrument_graph(organization, resolved.instrument))
+    graph = _stored(organization, Modality.OPTICAL, resolved.instrument)
+    if light_path_logic.KEY in graph:
+        if resolved.elements or resolved.beams:
+            raise ValueError(
+                f"Instrument {resolved.instrument} is a light path: send the state's `lightPath`, with each element's `config` on it."
+            )
+        light_path_logic.checked(graph, resolved)
+        return resolved
+    return resolved.against(LightpathGraphModel(**graph))
 
 
 S = TypeVar("S", bound=InstrumentStateModel)
@@ -219,30 +235,49 @@ def acquired_dataset_ids(instrument: models.Instrument) -> QuerySet:
 
 
 def setups_of_datasets(dataset_ids: list[int], organization_id: int) -> set[int]:
-    """The setups whose revisions a state at an anchor of these datasets names."""
-    refs: set[str] = set()
+    """The setups a state at an anchor of these datasets names, by revision or by part."""
+    refs: dict[tuple[int, datetime | None], set[str]] = {}
     for spoke in STATE_BY_MODALITY.values():
-        refs.update(
-            ref
-            for ref in spoke.objects.filter(
-                anchor__organization_id=organization_id,
-                anchor__dataset_id__in=dataset_ids,
-            ).values_list("state__instrument", flat=True)
-            if ref
+        rows = spoke.objects.filter(
+            anchor__organization_id=organization_id,
+            anchor__dataset_id__in=dataset_ids,
+        ).values_list(
+            "anchor__dataset_id",
+            "anchor__dataset__acquisition_start",
+            "state__instrument",
         )
-    return set(
+        for dataset, taken, ref in rows:
+            if ref:
+                refs.setdefault((dataset, taken), set()).add(ref)
+    setups = set(
         models.Instrument.objects.filter(
-            organization_id=organization_id, ref__in=refs, setup__isnull=False
+            organization_id=organization_id,
+            ref__in=set().union(*refs.values()),
+            setup__isnull=False,
         ).values_list("setup_id", flat=True)
     )
+    for (_, taken), named in refs.items():
+        setups |= light_path_logic.part_setups(named, taken, organization_id)
+    return setups
 
 
 def setup_datasets(setup: models.Setup) -> Q:
-    """The array datasets acquired on any revision of this setup."""
+    """The array datasets acquired on any revision of this setup, or with a part while it was there."""
     q = Q(pk__in=[])
     for instrument in setup.instruments.all():
         q |= Q(id__in=acquired_dataset_ids(instrument))
+    for held in light_path_logic.setup_parts(setup):
+        q |= light_path_logic.taken_with(held) & light_path_logic.in_time(held)
     return q
+
+
+def undated_datasets(setup: models.Setup) -> Q:
+    """Taken with one of its parts, but nobody says when: they may be another setup's."""
+    q = Q(pk__in=[])
+    for held in light_path_logic.setup_parts(setup):
+        if held.since is not None or held.until is not None:
+            q |= light_path_logic.taken_with(held)
+    return q & Q(acquisition_start__isnull=True) & ~setup_datasets(setup)
 
 
 def in_use(instrument: models.Instrument) -> tuple[datetime | None, datetime | None]:

@@ -29,6 +29,7 @@ from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
 from core.logic import instrument as instrument_logic
+from core.logic import light_path as light_path_logic
 from core.logic import scene as scene_logic
 from core.mutations._generic import (
     assert_app_may_judge,
@@ -81,6 +82,7 @@ class AcquisitionMetadataInputModel(BaseModel):
     metadata_string: str = Field(
         ..., description="The acquisition metadata as a JSON string"
     )
+    format: str | None = None
 
 
 @kante.pydantic_input(
@@ -90,6 +92,10 @@ class AcquisitionMetadataInputModel(BaseModel):
 class AcquisitionMetadataInput:
     metadata_string: str = strawberry.field(
         description="The acquisition metadata as a JSON string. Must be a JSON object"
+    )
+    format: str | None = strawberry.field(
+        default=None,
+        description="The format it was read from, e.g. 'leica-lif', 'nikon-nd2', 'dicom'",
     )
 
 
@@ -398,7 +404,7 @@ class CoordinateAnchorInput:
     )
     microscope: OptikitStateInput | None = strawberry.field(
         default=None,
-        description="Optional recorded microscope (Optikit) state at this coordinate: the instrument it was taken on (by ref, or inline to be stored by its content), how its elements were set -- engaged, powers, exposures, angles -- and stage, focus and environment. The light path at this coordinate is the instrument's engaged part",
+        description="Optional recorded microscope (Optikit) state at this coordinate: the instrument it was taken on (by ref, or inline to be stored by its content), how its elements were set -- engaged, powers, exposures, angles -- and stage, focus and environment. Or, where only what the light went through is known, its `lightPath`",
     )
     rig: RigStateInput | None = strawberry.field(
         default=None,
@@ -418,7 +424,7 @@ class CoordinateAnchorInput:
     )
     ome_metadata: OmeMetadataInput | None = strawberry.field(
         default=None,
-        description="Optional OME metadata to associate with the coordinate anchor, which can provide additional context about the axes being anchored to",
+        description="Deprecated: send the source's own header as `acquisitionMetadata`, and what it says of the microscope as `microscope`",
     )
     value_histogram: ValueHistogramInput | None = strawberry.field(
         default=None,
@@ -1135,6 +1141,7 @@ def _write_anchor_spokes(
     input: CoordinateAnchorInputModel,
     *,
     axis_specs: list | None = None,
+    imported: bool = False,
 ) -> None:
     """Write every spoke the input states onto ``anchor``, replacing one already there.
 
@@ -1143,7 +1150,8 @@ def _write_anchor_spokes(
     one-to-one spoke is ``update_or_create``: a later statement replaces the earlier one,
     which is what the phasor writers already do and what "attach after the fact" needs to be
     idempotent. ``axis_specs`` is only needed for the phasor spokes, which an array has and a
-    table does not.
+    table does not. ``imported``: another hub's anchor, so this request's app did not read
+    its source.
     """
     if anchor.dataset_id is None:
         offending = [
@@ -1195,13 +1203,17 @@ def _write_anchor_spokes(
         )
 
     if input.acquisition_metadata:
+        app, release = (None, None) if imported else light_path_logic.caller()
         models.AcquisitionMetadata.objects.update_or_create(
             anchor=anchor,
             defaults={
                 "metadata": _parse_json_object(
                     input.acquisition_metadata.metadata_string,
                     "anchor.acquisitionMetadata.metadataString",
-                )
+                ),
+                "format": input.acquisition_metadata.format,
+                "app": app or None,
+                "release": release,
             },
         )
 

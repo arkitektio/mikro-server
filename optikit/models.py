@@ -12,7 +12,10 @@ settings (:class:`devicekit.models.SettingModel`).
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, model_validator
+from collections.abc import Callable
+from typing import Any
+
+from pydantic import BaseModel, Field, model_serializer, model_validator
 
 from devicekit.models import DeviceStateModel, SettingModel
 from kanne_server import quantities
@@ -24,6 +27,7 @@ from lightpath.objects.models import (
     Pose3DModel,
     SpectrumModel,
 )
+from optikit.path import StageStateModel, Stated
 
 __all__ = [
     "ChannelSpectrumModel",
@@ -35,14 +39,6 @@ __all__ = [
     "SettingModel",
     "StageStateModel",
 ]
-
-
-class StageStateModel(BaseModel):
-    """Where the stage was, per axis, as physical lengths."""
-
-    x: quantities.Length | None = None
-    y: quantities.Length | None = None
-    z: quantities.Length | None = None
 
 
 class ElementStateModel(BaseModel):
@@ -144,6 +140,21 @@ class OptikitStateModel(BaseModel):
     scan: ScanStateModel | None = None
     channel: ChannelSpectrumModel | None = None
     devices: list[DeviceStateModel] = Field(default_factory=list)
+    # Only when the instrument is a light path: its elements' settings, by element id.
+    path_config: dict[str, dict[str, Any]] | None = None
+    stated: list[Stated] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _without_an_unused_path(
+        self, dump: Callable[[Any], dict[str, Any]]
+    ) -> dict[str, Any]:
+        # A state on an instrument graph dumps as it always did, or signed ones would differ.
+        data = dump(self)
+        if data.get("path_config") is None:
+            data.pop("path_config", None)
+        if not data.get("stated"):
+            data.pop("stated", None)
+        return data
 
     @model_validator(mode="after")
     def _names_its_instrument(self) -> OptikitStateModel:

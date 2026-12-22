@@ -14,6 +14,7 @@ from core.creation import CreationContext
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import derivation_key, vouch
 from core.logic import instrument as instrument_logic
+from core.logic import light_path as light_path_logic
 from core.logic import lineage as walks
 from core.logic.organization import organization_row, user_row
 from core.queries.vouch import roots_of
@@ -372,11 +373,15 @@ class _Import:
         try:
             modality = enums.InstrumentModality(fields["modality"])
             if modality == enums.InstrumentModality.OPTICAL:
-                instrument = instrument_logic.ensure_instrument(
-                    organization,
-                    LightpathGraphModel(**fields["graph"]),
-                    creator,
-                )
+                graph = fields["graph"]
+                if light_path_logic.KEY in graph:
+                    instrument = light_path_logic.import_content(
+                        organization, graph, creator
+                    )
+                else:
+                    instrument = instrument_logic.ensure_instrument(
+                        organization, LightpathGraphModel(**graph), creator
+                    )
             else:
                 instrument = instrument_logic.ensure_device_instrument(
                     organization,
@@ -418,7 +423,9 @@ class _Import:
         try:
             model = CoordinateAnchorInputModel.model_validate(said)
             anchor = _get_or_create_anchor(dataset, model.axis_anchors)
-            _write_anchor_spokes(anchor, model, axis_specs=dataset.axis_specs)
+            _write_anchor_spokes(
+                anchor, model, axis_specs=dataset.axis_specs, imported=True
+            )
         except ValueError as error:
             raise vouch.NotImportable(f"It cannot be made here: {error}") from error
         for name in vouch.STATES:

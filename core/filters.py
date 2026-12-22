@@ -2095,6 +2095,10 @@ class PartFilter(IdsFilterMixin):
     def kinds(self, info: Info, value: list[str], prefix: str) -> Q:
         return Q(**{f"{prefix}kind__in": value})
 
+    @kante.filter_field(description="Only parts these apps key and describe")
+    def apps(self, info: Info, value: list[str], prefix: str) -> Q:
+        return Q(**{f"{prefix}app__in": value})
+
     @kante.filter_field(
         description="True: only parts that stand for themselves; false: only those merged into another"
     )
