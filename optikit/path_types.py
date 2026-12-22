@@ -42,6 +42,10 @@ class Nominal:
     wavelength: kanne_scalars.Length | None = strawberry.field(
         default=None, description="A source's line, e.g. '488 nm'"
     )
+    bandwidth: kanne_scalars.Length | None = strawberry.field(
+        default=None,
+        description="How broad a source is: the full width at half maximum",
+    )
     tunable: Spectrum | None = strawberry.field(
         default=None, description="The range a source can be tuned over"
     )
@@ -80,7 +84,22 @@ class Nominal:
     width: int | None = strawberry.field(default=None, description="Pixels across")
     height: int | None = strawberry.field(default=None, description="Pixels down")
     retardance: float | None = strawberry.field(
-        default=None, description="Retardance in waves"
+        default=None,
+        description="Retardance in waves: a waveplate's, or a phase ring's",
+    )
+    vortex_charge: int | None = strawberry.field(
+        default=None,
+        description="Turns of phase a vortex plate adds around the axis: 1 makes a doughnut beam",
+    )
+    line_spacing: kanne_scalars.Length | None = strawberry.field(
+        default=None, description="From one line of a grating to the next"
+    )
+    free_spectral_range: kanne_scalars.Frequency | None = strawberry.field(
+        default=None, description="After how much an etalon's spectrum repeats"
+    )
+    elements: int | None = strawberry.field(
+        default=None,
+        description="How many detectors are read as this one: 32 for an Airyscan",
     )
 
 
@@ -164,8 +183,24 @@ class ElementConfig:
     diameter: kanne_scalars.Length | None = strawberry.field(
         default=None, description="Pinhole or aperture diameter"
     )
+    inner_diameter: kanne_scalars.Length | None = strawberry.field(
+        default=None,
+        description="Up to where a ring stop blocks the light: dark field, phase contrast",
+    )
     angle: kanne_scalars.Angle | None = strawberry.field(
-        default=None, description="Rotation of a polarizer or waveplate"
+        default=None,
+        description="Rotation of a polarizer or waveplate, or of a modulator's stripes",
+    )
+    period: kanne_scalars.Length | None = strawberry.field(
+        default=None,
+        description="From one stripe of a modulator to the next, at the sample",
+    )
+    phase: kanne_scalars.Angle | None = strawberry.field(
+        default=None,
+        description="How far a modulator's stripes are shifted; 360 deg is one period",
+    )
+    frequency: kanne_scalars.Frequency | None = strawberry.field(
+        default=None, description="How fast a modulator switches the beam"
     )
     position: StageState | None = strawberry.field(
         default=None, description="Where the stage was, as it reads"
@@ -223,6 +258,12 @@ class LightPathEdge:
     medium: str | None = strawberry.field(description="What it went through")
     field: kanne_scalars.Length | None = strawberry.field(
         description="How wide it lights the sample"
+    )
+    thickness: kanne_scalars.Length | None = strawberry.field(
+        description="How thick a sheet it lights the sample with"
+    )
+    incidence: kanne_scalars.Angle | None = strawberry.field(
+        description="At what angle to the optical axis it arrived, in `medium`"
     )
 
 

@@ -50,6 +50,24 @@ _ANCHOR = """
     }
 """
 
+_SHAPED = """
+    mutation Shaped($dataset: ID!, $path: LightPathInput!) {
+        createCoordinateAnchor(input: { dataset: $dataset, anchor: {
+            axisAnchors: [], microscope: { lightPath: $path }
+        }}) { microscope {
+            lightPath {
+                elements {
+                    id
+                    nominal { bandwidth elements freeSpectralRange }
+                    config { innerDiameter period angle phase }
+                }
+                edges { roles thickness incidence }
+            }
+            state { elements { element settings { name number } } }
+        } }
+    }
+"""
+
 _UPDATE = """
     mutation Update($id: ID!) {
         updatePart(input: { id: $id, nominal: { magnification: 20 } }) { pinned }
@@ -271,3 +289,53 @@ async def test_a_setup_has_a_part_for_a_time(
         "datasets": [{"id": ids["after"]}],
         "undatedDatasets": [{"id": ids["undated"]}],
     }
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_shaped_and_scattered_light_reads_back(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """A ring stop, stripes, a sheet from the side and scattered light, as they were sent."""
+    ctx = authenticated_context
+    dataset = await seed.create_array_dataset(ctx, "shaped", axes=AXES, shapes=[[4, 4]])
+    ring = {"diameter": "12 mm", "innerDiameter": "9 mm"}
+    stripes = {"period": "220 nm", "angle": "60 deg", "phase": "72 deg"}
+    lit = {"thickness": "4 um", "incidence": "90 deg"}
+    path = {
+        "elements": [
+            {
+                "id": "lamp",
+                "kind": "LAMP",
+                "nominal": {"wavelength": "530 nm", "bandwidth": "40 nm"},
+            },
+            {"id": "stop", "kind": "APERTURE", "config": ring},
+            {"id": "slm", "kind": "MODULATOR", "config": stripes},
+            {"id": "sample", "kind": "SAMPLE"},
+            {
+                "id": "vipa",
+                "kind": "DISPERSER",
+                "nominal": {"freeSpectralRange": "30 GHz"},
+            },
+            {"id": "array", "kind": "DETECTOR", "nominal": {"elements": 32}},
+        ],
+        "edges": [
+            {"source": "lamp", "target": "stop"},
+            {"source": "stop", "target": "slm"},
+            {"source": "slm", "target": "sample", **lit},
+            {"source": "sample", "target": "vipa", "roles": ["SCATTER"]},
+            {"source": "vipa", "target": "array", "roles": ["SCATTER"]},
+        ],
+    }
+    data = await _run(ctx, _SHAPED, {"dataset": str(dataset.pk), "path": path})
+    read = data["createCoordinateAnchor"]["microscope"]["lightPath"]
+    elements = {e["id"]: e for e in read["elements"]}
+    assert elements["stop"]["config"]["innerDiameter"]
+    assert all(elements["slm"]["config"][name] for name in stripes)
+    assert elements["array"]["nominal"]["elements"] == 32
+    assert elements["vipa"]["nominal"]["freeSpectralRange"]
+    assert elements["lamp"]["nominal"]["bandwidth"]
+    assert read["edges"][2]["thickness"] and read["edges"][2]["incidence"]
+    assert read["edges"][3]["roles"] == ["SCATTER"]
+    state = data["createCoordinateAnchor"]["microscope"]["state"]
+    assert not any(e["settings"] for e in state["elements"])  # no length without a unit

@@ -60,6 +60,7 @@ class IdentifierModel(_Model):
 
 class SourceNominal(_Model):
     wavelength: quantities.Length | None = None
+    bandwidth: quantities.Length | None = None  # full width at half maximum
     tunable: SpectrumModel | None = None
     lamp_type: str | None = None
 
@@ -92,8 +93,22 @@ class CameraNominal(_Model):
     height: int | None = None
 
 
+class DetectorNominal(_Model):
+    elements: Annotated[int, Field(ge=1)] | None = None  # 32: an Airyscan
+
+
 class WaveplateNominal(_Model):
     retardance: float | None = None  # waves
+
+
+class ModulatorNominal(_Model):
+    retardance: float | None = None  # waves: a phase ring's
+    vortex_charge: int | None = None  # turns of phase around the axis: a doughnut beam
+
+
+class DisperserNominal(_Model):
+    line_spacing: quantities.Length | None = None  # a grating's
+    free_spectral_range: quantities.Frequency | None = None  # an etalon's
 
 
 # ---- Config: how it was set ----
@@ -146,6 +161,26 @@ class ObjectiveConfig(_Model):
 
 class ApertureConfig(_Model):
     diameter: quantities.Length | None = None
+    inner_diameter: quantities.Length | None = None  # blocked up to here: a ring
+
+    @model_validator(mode="after")
+    def _is_a_ring(self) -> ApertureConfig:
+        if (
+            self.diameter
+            and self.inner_diameter
+            and self.inner_diameter >= self.diameter
+        ):
+            raise ValueError(
+                "An aperture's `innerDiameter` is smaller than its `diameter`."
+            )
+        return self
+
+
+class ModulatorConfig(_Model):
+    period: quantities.Length | None = None  # of its stripes, at the sample
+    angle: quantities.Angle | None = None  # which way they run
+    phase: quantities.Angle | None = None  # how far they are shifted: 360 deg, a period
+    frequency: quantities.Frequency | None = None  # how fast it switches the beam
 
 
 class RotationConfig(_Model):
@@ -195,6 +230,8 @@ class PathElementKind(str, Enum):
     APERTURE = "APERTURE"
     POLARIZER = "POLARIZER"
     WAVEPLATE = "WAVEPLATE"
+    MODULATOR = "MODULATOR"
+    DISPERSER = "DISPERSER"
     DETECTOR = "DETECTOR"
     CCD = "CCD"
     SAMPLE = "SAMPLE"
@@ -276,10 +313,27 @@ class Waveplate(_Element):
     config: RotationConfig | None = None
 
 
+class Modulator(_Element):
+    """Shapes a beam's phase or intensity, in space or time: a grating that projects stripes,
+    an SLM, a vortex plate, a phase ring, an acousto-optic modulator."""
+
+    kind: Literal[PathElementKind.MODULATOR] = PathElementKind.MODULATOR
+    nominal: ModulatorNominal | None = None
+    config: ModulatorConfig | None = None
+
+
+class Disperser(_Element):
+    """Spreads light by its wavelength: a prism, a spectrometer's grating, a VIPA."""
+
+    kind: Literal[PathElementKind.DISPERSER] = PathElementKind.DISPERSER
+    nominal: DisperserNominal | None = None
+
+
 class Detector(_Element):
-    """A point detector: a PMT, a HyD."""
+    """A point detector: a PMT, a HyD, or a small array read as one."""
 
     kind: Literal[PathElementKind.DETECTOR] = PathElementKind.DETECTOR
+    nominal: DetectorNominal | None = None
     config: DetectorConfig | None = None
 
 
@@ -338,6 +392,8 @@ Element = Annotated[
     | Aperture
     | Polarizer
     | Waveplate
+    | Modulator
+    | Disperser
     | Detector
     | Camera
     | Sample
@@ -356,6 +412,9 @@ NOMINAL_BY_KIND: dict[str, type[_Model]] = {
     PathElementKind.BEAM_SPLITTER.value: SplitterNominal,
     PathElementKind.FILTER.value: FilterNominal,
     PathElementKind.WAVEPLATE.value: WaveplateNominal,
+    PathElementKind.MODULATOR.value: ModulatorNominal,
+    PathElementKind.DISPERSER.value: DisperserNominal,
+    PathElementKind.DETECTOR.value: DetectorNominal,
     PathElementKind.CCD.value: CameraNominal,
 }
 
@@ -418,7 +477,7 @@ class PathVia(str, Enum):
 
 
 @strawberry.enum(
-    description="What light is for. EXCITATION: Makes the sample emit; both beams of CARS or SRS. DEPLETION: Switches emission off again around the spot, as in STED. ACTIVATION: Switches fluorophores on to be excited: PALM, RESOLFT. MANIPULATION: Changes the sample instead of imaging it: bleaching, uncaging, optogenetics, ablation. EMISSION: Comes from the sample. ILLUMINATION: Is imaged itself, transmitted or reflected. REFERENCE: Interferes with the light from the sample: OCT, holography. FOCUS: Finds or holds the focus and is not in the image"
+    description="What light is for. EXCITATION: Makes the sample emit; both beams of CARS or SRS. DEPLETION: Switches emission off again around the spot, as in STED. ACTIVATION: Switches fluorophores on to be excited: PALM, RESOLFT. MANIPULATION: Changes the sample instead of imaging it: bleaching, uncaging, optogenetics, ablation. EMISSION: Comes from the sample, at a wavelength of its own. SCATTER: Was sent another way by the sample: dark field, iSCAT, Brillouin. ILLUMINATION: Is imaged itself, transmitted or reflected. REFERENCE: Interferes with the light from the sample: OCT, holography, iSCAT. FOCUS: Finds or holds the focus and is not in the image"
 )
 class LightRole(str, Enum):
     EXCITATION = "EXCITATION"
@@ -426,6 +485,7 @@ class LightRole(str, Enum):
     ACTIVATION = "ACTIVATION"
     MANIPULATION = "MANIPULATION"
     EMISSION = "EMISSION"
+    SCATTER = "SCATTER"
     ILLUMINATION = "ILLUMINATION"
     REFERENCE = "REFERENCE"
     FOCUS = "FOCUS"
@@ -443,6 +503,8 @@ class PathEdgeModel(_Model):
     focused: bool = False  # as far as focusing put it, instead of a distance
     medium: str | None = None
     field: quantities.Length | None = None  # how wide it lights the sample
+    thickness: quantities.Length | None = None  # and how thick: a light sheet
+    incidence: quantities.Angle | None = None  # off the optical axis, in `medium`
 
     @field_validator("roles")
     @classmethod
