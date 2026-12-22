@@ -18,7 +18,7 @@ client, [`mikro`](https://github.com/arkitektio/mikro).
 | `File`, `Folder` | Uploaded files and the folders data is put in. |
 | `Instrument` | A microscope's optics, stored once by content: every element, alternatives included. An `OptikitState` names it and says how it was set. |
 | `OmeMetadata`, `ChannelLabel` | How an image was acquired. |
-| `OptikitState`, `RigState`, `MrState`, `CtState`, `AcquisitionMetadata` | The instrument's recorded state (microscope, ephys rig, MRI or CT scanner) and the source file's own header. |
+| `OptikitState`, `RigState`, `MrState`, `CtState`, `EmState`, `AcquisitionMetadata` | The instrument's recorded state (microscope, ephys rig, MRI or CT scanner, electron microscope) and the source file's own header. |
 
 Everything belongs to an organization, and every read is scoped to the caller's. Folders,
 array datasets and table datasets are embedded for semantic search.

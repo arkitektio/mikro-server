@@ -40,6 +40,8 @@ from core.mutations._generic import (
 from core.scoping import get_for_org
 from ctkit.inputs import CtStateInput
 from ctkit.models import CtStateInputModel, CtStateModel
+from emkit.inputs import EmStateInput
+from emkit.models import EmStateInputModel, EmStateModel
 from mrkit.inputs import MrStateInput
 from mrkit.models import MrStateInputModel, MrStateModel
 from optikit.inputs import OptikitStateInput, OptikitStateInputModel
@@ -382,6 +384,7 @@ class CoordinateAnchorInputModel(BaseModel):
     rig: RigStateInputModel | None = None
     mr: MrStateInputModel | None = None
     ct: CtStateInputModel | None = None
+    em: EmStateInputModel | None = None
     ome_metadata: OmeMetadataInputModel | None = None
     acquisition_metadata: AcquisitionMetadataInputModel | None = None
     value_histogram: ValueHistogramInputModel | None = None
@@ -417,6 +420,10 @@ class CoordinateAnchorInput:
     ct: CtStateInput | None = strawberry.field(
         default=None,
         description="Optional recorded CT scanner state: tube voltage and current, exposure, pitch, reconstruction kernel and per-device settings at this coordinate. Pin it to a channel for one energy of a dual-energy scan",
+    )
+    em: EmStateInput | None = strawberry.field(
+        default=None,
+        description="Optional recorded electron microscope state: voltage, dose, defocus, detector, stage tilt and per-device settings at this coordinate. Pin it to a tilt of a series, or to a channel for one detector",
     )
     acquisition_metadata: AcquisitionMetadataInput | None = strawberry.field(
         default=None,
@@ -1200,6 +1207,14 @@ def _write_anchor_spokes(
         )
         models.CtState.objects.update_or_create(
             anchor=anchor, defaults={"state": ct.model_dump()}
+        )
+
+    if input.em:
+        em = instrument_logic.resolve_device_state(
+            anchor.organization, enums.InstrumentModality.EM, input.em, EmStateModel
+        )
+        models.EmState.objects.update_or_create(
+            anchor=anchor, defaults={"state": em.model_dump()}
         )
 
     if input.acquisition_metadata:

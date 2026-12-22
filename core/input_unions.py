@@ -20,7 +20,8 @@ convention settles.
 """
 
 from collections.abc import Callable
-from typing import Any, TypeVar
+from types import NoneType
+from typing import Any, TypeVar, Union, get_args
 
 import strawberry
 from pydantic import BaseModel, ValidationError
@@ -57,6 +58,62 @@ def union_memberships(
         unionElementOf(union=union, discriminator=discriminator, key=key)
         for union in unions
     ]
+
+
+def input_reading(
+    flat: Any,  # noqa: ANN401 -- a strawberry input
+    model: type[BaseModel],
+    name: str,
+    description: str,
+    typed: dict[str, Any] | None = None,
+    without: frozenset[str] = frozenset(),
+    **member: Any,  # noqa: ANN401 -- the directives of a union's member
+) -> type:
+    """The part of a flat input one strict model reads; `typed` narrows a field further.
+
+    Which fields it has, and which it needs, is read off the model; types and descriptions
+    off the flat input. ``without`` names fields the model inherits and refuses.
+    """
+    annotations: dict[str, Any] = {}
+    spec: dict[str, Any] = {"__module__": flat.__module__}
+    declared = {f.python_name: f for f in flat.__strawberry_definition__.fields}
+    for key, field in model.model_fields.items():
+        if key in without:
+            continue
+        annotation = (typed or {}).get(key, flat.__annotations__[key])
+        told: dict[str, Any] = {"description": declared[key].description}
+        if field.is_required():
+            given = [a for a in get_args(annotation) if a is not NoneType]
+            if NoneType in get_args(annotation):
+                annotation = Union[tuple(given)]  # noqa: UP007 -- built, not written
+        elif declared[key].default_factory is list:
+            told["default_factory"] = list
+        else:
+            told["default"] = declared[key].default
+        annotations[key], spec[key] = annotation, strawberry.field(**told)
+    cls = type(name, (), {**spec, "__annotations__": annotations})
+    return strawberry.input(cls, name=name, description=description, **member)
+
+
+def union_member_input(
+    union: str,
+    flat: Any,  # noqa: ANN401 -- a strawberry input
+    model: type[BaseModel],
+    name: str,
+    kind: str,
+    typed: dict[str, Any] | None = None,
+    without: frozenset[str] = frozenset(),
+) -> type:
+    """One member of a flat union input, published so a client gets a tagged union."""
+    return input_reading(
+        flat,
+        model,
+        name,
+        f"The fields {kind} reads. Published for codegen; the wire type is the flat {union}",
+        typed,
+        without,
+        directives=union_memberships(union, key=kind),
+    )
 
 
 def parse_union_member(

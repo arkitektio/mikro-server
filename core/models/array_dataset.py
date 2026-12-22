@@ -566,6 +566,22 @@ class CtState(models.Model):
         ]
 
 
+class EmState(models.Model):
+    """1:1 Spoke (Hardware Truth): the electron microscope -- see :mod:`emkit`."""
+
+    anchor = models.OneToOneField(
+        CoordinateAnchor, related_name="em", on_delete=models.CASCADE
+    )
+    state = models.JSONField(default=dict)
+
+    class Meta:
+        indexes = [
+            models.Index(
+                KeyTransform("instrument", "state"), name="em_state_instrument"
+            )
+        ]
+
+
 class AcquisitionMetadata(models.Model):
     """1:1 Spoke (File Truth): what the source format said (DICOM, BIDS, ABF), kept as it said it."""
 
@@ -888,7 +904,7 @@ class SetupBlock(models.Model):
 class Instrument(models.Model):
     """An instrument, stored once by content.
 
-    OPTICAL is a light path (:mod:`lightpath`); MR, CT and RIG are component graphs
+    OPTICAL is a light path (:mod:`lightpath`); MR, CT, EM and RIG are component graphs
     (:mod:`devicekit`). Content is immutable: changed hardware is a new instrument. ``name``
     is a label, not content. A state of its modality names it by ``ref``.
     """
@@ -909,10 +925,10 @@ class Instrument(models.Model):
         max_length=20,
         choices=enums.InstrumentModalityChoices.choices,
         default=enums.InstrumentModalityChoices.OPTICAL,
-        help_text="OPTICAL (a light path), MR, CT or RIG (a component graph)",
+        help_text="OPTICAL (a light path), MR, CT, EM or RIG (a component graph)",
     )
     graph = models.JSONField(
-        help_text="Its light path, or for MR, CT and RIG its components, connections and groups"
+        help_text="Its light path, or for MR, CT, EM and RIG its components, connections and groups"
     )
     name = models.CharField(
         max_length=1000,
@@ -1718,7 +1734,7 @@ class WindowedLens(models.Model):
         """Narrow a container's anchors to the ones inside every window: global along an axis, or in its range."""
         return (
             anchors_in_windows(anchors, self.windows_list)
-            .select_related("microscope", "rig", "mr", "ct")
+            .select_related("microscope", "rig", "mr", "ct", "em")
             .prefetch_related("ome_metadata", "value_histogram")
         )
 
@@ -1889,9 +1905,9 @@ class ArrayLens(Lens):
             qs = qs.filter(axis_is_global | axis_in_range)
 
         # OPTIMIZATION: prefetch/select the spokes to prevent N+1 database death
-        return qs.select_related("microscope", "rig", "mr", "ct").prefetch_related(
-            "ome_metadata", "value_histogram"
-        )
+        return qs.select_related(
+            "microscope", "rig", "mr", "ct", "em"
+        ).prefetch_related("ome_metadata", "value_histogram")
 
 
 class LensCut(models.Model):

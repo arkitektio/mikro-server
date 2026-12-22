@@ -1771,6 +1771,7 @@ ANCHOR_SPOKE_MODELS: dict[enums.AnchorSpoke, type[Model]] = {
     enums.AnchorSpoke.RIG: models.RigState,
     enums.AnchorSpoke.MR: models.MrState,
     enums.AnchorSpoke.CT: models.CtState,
+    enums.AnchorSpoke.EM: models.EmState,
     enums.AnchorSpoke.ACQUISITION_WINDOW: models.AcquisitionWindow,
     enums.AnchorSpoke.ACQUISITION_METADATA: models.AcquisitionMetadata,
     enums.AnchorSpoke.OME_METADATA: models.OmeMetadata,

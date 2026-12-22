@@ -50,6 +50,8 @@ from core.types.coords import transformation_types
 from core.types.layers import layer_types
 from core.types.lenses import lens_types
 from embeddings.strawberry import scalar_map as embedding_scalars
+from emkit.inputs import hardware_union_types as em_hardware_union_types
+from emkit.types import hardware_types as em_hardware_types
 from entity import archive_mutations as entity_archive
 from entity import design_mutations as entity_design
 from entity import feature_options as entity_feature_options
@@ -1281,7 +1283,7 @@ class Mutation:
     create_coordinate_anchor = mutation(
         resolver=mutations.create_coordinate_anchor,
         description=(
-            "Attach metadata spokes to an array, table or sparse dataset after ingest: a microscope, rig, MRI or CT scanner state, OME or acquisition metadata, a value histogram, a channel label or a light path, "
+            "Attach metadata spokes to an array, table or sparse dataset after ingest: a microscope, rig, MRI or CT scanner or electron microscope state, OME or acquisition metadata, a value histogram, a channel label or a light path, "
             "pinned to some of its coordinates. Get-or-create on (container, coordinates): a second call at the same coordinates adds its spokes to the one anchor, and a spoke "
             "stated twice is replaced"
         ),
@@ -2025,11 +2027,15 @@ class Mutation:
     )
     ensure_device_instrument = mutation(
         resolver=mutations.ensure_device_instrument,
-        description="Store an MR, CT or rig instrument -- its components, wiring and groups -- by its content: the existing one when the same hardware was stored before. Name it from an mr, ct or rig state by its `ref`",
+        description="Store an MR, CT, EM or rig instrument -- its components, wiring and groups -- by its content: the existing one when the same hardware was stored before. Name it from an mr, ct, em or rig state by its `ref`",
     )
     ensure_mr_instrument = mutation(
         resolver=mutations.ensure_mr_instrument,
         description="Store an MR scanner in typed parts -- magnet, gradients, coils, or CUSTOM -- by its content: the existing one when the same hardware was stored before. Name it from an mr state by its `ref`, and its parts from the pulse train's steps",
+    )
+    ensure_em_instrument = mutation(
+        resolver=mutations.ensure_em_instrument,
+        description="Store an electron microscope in typed parts -- source, lenses, apertures, energy filter, detectors, stage, or CUSTOM -- by its content: the existing one when the same hardware was stored before. Name it from an em state by its `ref`",
     )
     create_setup = mutation(
         resolver=mutations.create_setup,
@@ -2469,6 +2475,8 @@ schema = Schema(
         *light_path_union_types,
         *hardware_types,
         *hardware_union_types,
+        *em_hardware_types,
+        *em_hardware_union_types,
         *layer_render_node_types,
         *layer_types,
         *lens_types,

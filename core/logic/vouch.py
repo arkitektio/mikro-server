@@ -83,6 +83,7 @@ SPOKES: dict[str, tuple[type["Model"], Callable[[Any], Any], Callable[[Any], Any
     "rig": (models.RigState, lambda row: row.state, _as_given),
     "mr": (models.MrState, lambda row: row.state, _as_given),
     "ct": (models.CtState, lambda row: row.state, _as_given),
+    "em": (models.EmState, lambda row: row.state, _as_given),
     "acquisition_metadata": (
         models.AcquisitionMetadata,
         lambda row: row.metadata,
@@ -107,7 +108,7 @@ SPOKES: dict[str, tuple[type["Model"], Callable[[Any], Any], Callable[[Any], Any
 }
 
 #: The spokes whose state may name an instrument by ref.
-STATES = ("microscope", "rig", "mr", "ct")
+STATES = ("microscope", "rig", "mr", "ct", "em")
 
 #: Kinds whose bytes hang off child rows: (child model, its FK to the node, what names a child).
 PARTS: dict[str, tuple[type["Model"], str, str]] = {

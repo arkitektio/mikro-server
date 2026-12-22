@@ -5,59 +5,12 @@ strict model in `optikit.path`; types and descriptions off the flat input it bel
 """
 
 from types import NoneType
-from typing import Any, Union, get_args
+from typing import Any, get_args
 
-import strawberry
 from pydantic import BaseModel
 
-from core.input_unions import union_memberships
+from core.input_unions import input_reading, union_member_input
 from optikit import inputs, path
-
-
-def _reads(
-    flat: Any,  # noqa: ANN401 -- a strawberry input
-    model: type[BaseModel],
-    name: str,
-    description: str,
-    typed: dict[str, Any] | None = None,
-    **member: Any,  # noqa: ANN401 -- the directives of a union's member
-) -> type:
-    """The part of a flat input one strict model reads; `typed` narrows a field further."""
-    annotations: dict[str, Any] = {}
-    spec: dict[str, Any] = {"__module__": flat.__module__}
-    declared = {f.python_name: f for f in flat.__strawberry_definition__.fields}
-    for key, field in model.model_fields.items():
-        annotation = (typed or {}).get(key, flat.__annotations__[key])
-        told: dict[str, Any] = {"description": declared[key].description}
-        if field.is_required():
-            given = [a for a in get_args(annotation) if a is not NoneType]
-            if NoneType in get_args(annotation):
-                annotation = Union[tuple(given)]  # noqa: UP007 -- built, not written
-        elif declared[key].default_factory is list:
-            told["default_factory"] = list
-        else:
-            told["default"] = declared[key].default
-        annotations[key], spec[key] = annotation, strawberry.field(**told)
-    cls = type(name, (), {**spec, "__annotations__": annotations})
-    return strawberry.input(cls, name=name, description=description, **member)
-
-
-def _member(
-    union: str,
-    flat: Any,  # noqa: ANN401 -- a strawberry input
-    model: type[BaseModel],
-    name: str,
-    kind: str,
-    typed: dict[str, Any] | None = None,
-) -> type:
-    return _reads(
-        flat,
-        model,
-        name,
-        f"The fields {kind} reads. Published for codegen; the wire type is the flat {union}",
-        typed,
-        directives=union_memberships(union, key=kind),
-    )
 
 
 def _elements() -> list[type]:
@@ -81,7 +34,7 @@ def _elements() -> list[type]:
                 if a is not NoneType
             ]
             if own not in parts:
-                parts[own] = _reads(
+                parts[own] = input_reading(
                     flat,
                     own,
                     f"{own.__name__}Input",
@@ -90,7 +43,7 @@ def _elements() -> list[type]:
             typed[field] = parts[own] | None
         if "holds" in model.model_fields:
             typed["holds"] = made["SAMPLE"] | None
-        made[kind] = _member(
+        made[kind] = union_member_input(
             "LightPathElementInput",
             inputs.LightPathElementInput,
             model,
@@ -105,7 +58,7 @@ def _elements() -> list[type]:
 light_path_union_types: list[type] = [
     *_elements(),
     *(
-        _member(
+        union_member_input(
             "StatedValueInput",
             inputs.StatedValueInput,
             model,
@@ -115,7 +68,9 @@ light_path_union_types: list[type] = [
         for model in (path.StatedPixelSize, path.StatedPinhole)
     ),
     *(
-        _member("OpticalCurveInput", inputs.OpticalCurveInput, model, name, kind.value)
+        union_member_input(
+            "OpticalCurveInput", inputs.OpticalCurveInput, model, name, kind.value
+        )
         for model, name, kind in (
             (path.BandCurve, "BandCurveInput", path.CurveKind.BANDS),
             (path.EdgeCurve, "LongPassCurveInput", path.CurveKind.LONG_PASS),

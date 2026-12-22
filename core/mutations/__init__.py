@@ -67,6 +67,7 @@ from .instrument import (
     delete_setup,
     delete_setup_block,
     ensure_device_instrument,
+    ensure_em_instrument,
     ensure_instrument,
     ensure_mr_instrument,
     ensure_part,

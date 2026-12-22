@@ -4,11 +4,37 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from kanne_server import quantities, scalars
+
+
+def measuring(example: str) -> BeforeValidator:
+    """Refuses a quantity that is no ``example``: 45 mT/m is a gradient strength, 45 mT is not."""
+    dimension = scalars.generic_quantity_struct(example)["dimension"]
+
+    def check(value: Any) -> Any:  # noqa: ANN401 -- whatever the quantity's own parser takes
+        if value is not None:
+            given = (
+                value
+                if isinstance(value, dict)
+                else scalars.generic_quantity_struct(value)
+            )
+            if given["dimension"] != dimension:
+                raise ValueError(
+                    f"Expected a quantity like {example!r}, but {value!r} is {given['dimension']}."
+                )
+        return value
+
+    return BeforeValidator(check)
 
 
 class SettingModel(BaseModel):

@@ -12,10 +12,15 @@ from enum import Enum
 from typing import Annotated, Any, Literal
 
 import strawberry
-from pydantic import BeforeValidator, ConfigDict, Discriminator, Field, model_validator
+from pydantic import ConfigDict, Discriminator, Field, model_validator
 
-from devicekit.models import ComponentModel, DeviceGraphModel, SettingModel
-from kanne_server import quantities, scalars
+from devicekit.models import (
+    ComponentModel,
+    DeviceGraphModel,
+    SettingModel,
+    measuring,
+)
+from kanne_server import quantities
 from mrkit.nucleus import Nucleus
 from mrkit.train import StepKind
 
@@ -41,28 +46,8 @@ class CoilType(str, Enum):
     EXTREMITY = "EXTREMITY"
 
 
-def _measuring(example: str) -> BeforeValidator:
-    """Refuses a quantity that is no ``example``: 45 mT/m is a gradient strength, 45 mT is not."""
-    dimension = scalars.generic_quantity_struct(example)["dimension"]
-
-    def check(value: Any) -> Any:  # noqa: ANN401 -- whatever the quantity's own parser takes
-        if value is not None:
-            given = (
-                value
-                if isinstance(value, dict)
-                else scalars.generic_quantity_struct(value)
-            )
-            if given["dimension"] != dimension:
-                raise ValueError(
-                    f"Expected a quantity like {example!r}, but {value!r} is {given['dimension']}."
-                )
-        return value
-
-    return BeforeValidator(check)
-
-
-GradientAmplitude = Annotated[quantities.GenericQuantity | None, _measuring("45 mT/m")]
-SlewRate = Annotated[quantities.GenericQuantity | None, _measuring("200 T/m/s")]
+GradientAmplitude = Annotated[quantities.GenericQuantity | None, measuring("45 mT/m")]
+SlewRate = Annotated[quantities.GenericQuantity | None, measuring("200 T/m/s")]
 
 
 class HardwareBaseModel(ComponentModel):

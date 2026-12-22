@@ -80,6 +80,10 @@ from ctkit.types import CtStateGraph
 from devicekit.models import DeviceGraphModel
 from devicekit.types import DeviceGraph
 from embeddings.strawberry import Embedding, embedding_of
+from emkit.hardware import EmHardwareModel
+from emkit.hardware import device_graph as em_device_graph
+from emkit.models import EmStateModel
+from emkit.types import EmHardware, EmStateGraph
 from kanne_server import scalars as kanne_scalars
 from lightpath.objects.models import LightpathGraphModel, Pose3DModel
 from lightpath.objects.types import LightpathGraph, Pose3D
@@ -680,7 +684,11 @@ class DataArray(OrgScoped):
 
 
 def _named_instrument(
-    spoke: models.OptikitState | models.RigState | models.MrState | models.CtState,
+    spoke: models.OptikitState
+    | models.RigState
+    | models.MrState
+    | models.CtState
+    | models.EmState,
     info: Info,
     modality: enums.InstrumentModality,
 ) -> models.Instrument | None:
@@ -875,6 +883,39 @@ class CtState:
 
 
 @kante.django_type(
+    models.EmState,
+    pagination=True,
+    description="The hardware truth: the recorded electron microscope state pinned to a coordinate anchor",
+)
+class EmState:
+    """The hardware truth: the recorded electron microscope state pinned to a coordinate anchor"""
+
+    id: auto
+
+    @kante.django_field(
+        description="The recorded microscope state: voltage, dose, lenses, detection and stage as quantities, everything else as per-device named settings",
+        graphql_type=EmStateGraph,
+    )
+    def state(self, root: models.EmState, info: Info) -> EmStateModel:
+        """The recorded microscope state."""
+        return EmStateModel(**root.state)
+
+    @kante.django_field(
+        description="The electrons' wavelength at the specimen, calculated from the voltages. Null when none is stated",
+        graphql_type=kanne_scalars.GenericQuantity | None,
+    )
+    def wavelength(self, root: models.EmState, info: Info) -> str | None:
+        return EmStateModel(**root.state).wavelength()
+
+    @kante.django_field(
+        description="The instrument the state names, null when it names none",
+        graphql_type=Optional["Instrument"],
+    )
+    def instrument(self, root: models.EmState, info: Info) -> models.Instrument | None:
+        return _named_instrument(root, info, enums.InstrumentModality.EM)
+
+
+@kante.django_type(
     models.ValueHistogram,
     pagination=True,
     description="The distribution of pixel values pinned to a coordinate anchor, including histogram bins, min/max and percentile limits",
@@ -896,7 +937,7 @@ class ValueHistogram:
     filters=filters.InstrumentFilter,
     ordering=order.InstrumentOrder,
     pagination=True,
-    description="An instrument, stored once by content. OPTICAL: a microscope's light path, every element (alternatives included), the edges light can take and the groups of which one is engaged (`graph`). MR, CT, RIG: a scanner's or rig's components, their wiring and groups (`deviceGraph`). The content is immutable, the name is a label; a state of its modality names it by `ref` and says how it was set",
+    description="An instrument, stored once by content. OPTICAL: a microscope's light path, every element (alternatives included), the edges light can take and the groups of which one is engaged (`graph`). MR, CT, EM, RIG: a scanner's, electron microscope's or rig's components, their wiring and groups (`deviceGraph`). The content is immutable, the name is a label; a state of its modality names it by `ref` and says how it was set",
 )
 class Instrument(OrgScoped):
     """An instrument, stored once by content."""
@@ -906,7 +947,7 @@ class Instrument(OrgScoped):
         description="`sha256:` of its canonical JSON: the same hardware always gets the same ref"
     )
     modality: enums.InstrumentModality = kante.django_field(
-        description="OPTICAL (a light path, `graph`), or MR, CT, RIG (components, `deviceGraph`)"
+        description="OPTICAL (a light path, `graph`), or MR, CT, EM, RIG (components, `deviceGraph`)"
     )
     name: str | None = kante.django_field(
         description="What the facility calls it (`updateInstrument`). Not part of its content"
@@ -976,6 +1017,18 @@ class Instrument(OrgScoped):
             return None
         graph = device_graph(root.graph)
         return graph if isinstance(graph, MrHardwareModel) else None
+
+    @kante.django_field(
+        description="(EM) Its typed parts: source, lenses, apertures, energy filter, detectors, stage. Null when it was stored in free-form parts, which `deviceGraph` holds",
+        graphql_type=EmHardware | None,
+    )
+    def em_hardware(
+        self, root: models.Instrument, info: Info
+    ) -> EmHardwareModel | None:
+        if root.modality != enums.InstrumentModality.EM.value:
+            return None
+        graph = em_device_graph(root.graph)
+        return graph if isinstance(graph, EmHardwareModel) else None
 
     @kante.django_field(
         description="The array datasets acquired on it: a state of its modality at one of their anchors names it. Newest first",
@@ -1487,7 +1540,7 @@ class PhasorCalibration:
     filters=filters.CoordinateAnchorFilter,
     pagination=True,
     description=(
-        "The axis-agnostic hub that pins metadata spokes (microscope, rig, MRI and CT scanner state, OME and acquisition metadata, value histograms, channel labels, light paths, phasor distributions and calibrations) to "
+        "The axis-agnostic hub that pins metadata spokes (microscope, rig, MRI and CT scanner and electron microscope state, OME and acquisition metadata, value histograms, channel labels, light paths, phasor distributions and calibrations) to "
         "specific coordinates of an array, table or sparse dataset. Exactly one of `dataset`, `table` and `sparse` is set"
     ),
 )
@@ -1520,6 +1573,9 @@ class CoordinateAnchor:
     )
     ct: CtState | None = kante.django_field(
         description="The CT scanner state recorded at this coordinate"
+    )
+    em: EmState | None = kante.django_field(
+        description="The electron microscope state recorded at this coordinate"
     )
     value_histogram: ValueHistogram | None
     channel_label: ChannelLabel | None = kante.django_field(

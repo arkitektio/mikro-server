@@ -1643,11 +1643,12 @@ class InstrumentModalityChoices(TextChoices):
     OPTICAL = "OPTICAL", "Optical (a light path)"
     MR = "MR", "MR scanner"
     CT = "CT", "CT scanner"
+    EM = "EM", "Electron microscope"
     RIG = "RIG", "Electrophysiology rig"
 
 
 @strawberry.enum(
-    description="What an instrument images or records with: OPTICAL is a light path (optikit states name it), MR, CT and RIG are component graphs (mr, ct and rig states name them)"
+    description="What an instrument images or records with: OPTICAL is a light path (optikit states name it), MR, CT, EM and RIG are component graphs (mr, ct, em and rig states name them)"
 )
 class InstrumentModality(str, Enum):
     """What an instrument images or records with."""
@@ -1655,6 +1656,7 @@ class InstrumentModality(str, Enum):
     OPTICAL = "OPTICAL"
     MR = "MR"
     CT = "CT"
+    EM = "EM"
     RIG = "RIG"
 
 
@@ -1668,6 +1670,7 @@ class AnchorSpoke(str, Enum):
     RIG = "RIG"
     MR = "MR"
     CT = "CT"
+    EM = "EM"
     ACQUISITION_WINDOW = "ACQUISITION_WINDOW"
     ACQUISITION_METADATA = "ACQUISITION_METADATA"
     OME_METADATA = "OME_METADATA"

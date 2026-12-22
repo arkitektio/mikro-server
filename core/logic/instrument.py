@@ -15,6 +15,7 @@ from devicekit.models import (
     InstrumentStateModel,
     device_instrument_ref,
 )
+from emkit import hardware as em_hardware
 from lightpath.objects.models import LightpathGraphModel, instrument_ref
 from mrkit import hardware as mr_hardware
 from optikit.inputs import OptikitStateInputModel
@@ -27,6 +28,7 @@ STATE_BY_MODALITY = {
     Modality.OPTICAL: models.OptikitState,
     Modality.MR: models.MrState,
     Modality.CT: models.CtState,
+    Modality.EM: models.EmState,
     Modality.RIG: models.RigState,
 }
 
@@ -124,7 +126,7 @@ def ensure_device_instrument(
     graph: DeviceGraphModel,
     creator: AbstractBaseUser | None = None,
 ) -> models.Instrument:
-    """The stored MR, CT or rig instrument with this content: the existing one, or a new one."""
+    """The stored MR, CT, EM or rig instrument with this content: the existing one, or a new one."""
     if modality == Modality.OPTICAL:
         raise ValueError(
             "An optical instrument is a light path: store it with `ensureInstrument`."
@@ -145,6 +147,8 @@ def device_graph(modality: Modality, graph: dict) -> DeviceGraphModel:
     """A stored graph as its modality's own model: typed parts where the kit has them."""
     if modality == Modality.MR:
         return mr_hardware.device_graph(graph)
+    if modality == Modality.EM:
+        return em_hardware.device_graph(graph)
     return DeviceGraphModel(**graph)
 
 
@@ -208,7 +212,7 @@ def resolve_device_state(
     stored: type[S],
     creator: AbstractBaseUser | None = None,
 ) -> S:
-    """An MR, CT or rig state to store: its instrument stored and named by ref, its components checked."""
+    """An MR, CT, EM or rig state to store: its instrument stored and named by ref, its components checked."""
     data = state.model_dump(exclude={"instrument_graph", "hardware"})
     inline = getattr(state, "hardware", None) or getattr(
         state, "instrument_graph", None

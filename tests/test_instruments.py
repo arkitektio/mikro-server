@@ -525,3 +525,92 @@ async def test_typed_mr_hardware_reads_back_and_refuses_what_a_part_cannot_do(
         (await attach(parts=unlike), "Expected a quantity like"),
     ):
         assert refused.errors and said in refused.errors[0].message, refused.errors
+
+
+_EM_STATE = """
+    mutation Attach($input: CreateCoordinateAnchorInput!) {
+        createCoordinateAnchor(input: $input) { em {
+            wavelength
+            state { mode dose detection { signal component innerAngle } }
+            instrument { ref modality emHardware { components {
+                __typename id
+                ... on EmSource { emitter energySpread }
+                ... on EmDetector { detectorType }
+                ... on EmCustomComponent { customKind }
+            } } }
+        } }
+    }
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_typed_em_hardware_reads_back_and_refuses_a_beam_that_cannot_be(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """The wavelength follows from the voltages, and a detection names a detector."""
+    ctx = authenticated_context
+    dataset = await seed.create_array_dataset(ctx, "tilts")
+    gun = {
+        "id": "gun",
+        "kind": "SOURCE",
+        "emitter": "COLD_FIELD",
+        "energySpread": "0.3 eV",
+    }
+    parts = [
+        gun,
+        {"id": "haadf", "kind": "DETECTOR", "detectorType": "SCINTILLATOR"},
+        {"id": "gis", "kind": "CUSTOM", "customKind": "gas injector"},
+    ]
+
+    async def attach(parts: list = parts, **state: object) -> ExecutionResult:
+        em = {
+            "mode": "STEM",
+            "accelerationVoltage": "300 kV",
+            "dose": "40 e/angstrom**2",
+            "detection": {
+                "signal": "HIGH_ANGLE_DARK_FIELD",
+                "component": "haadf",
+                "innerAngle": "60 mrad",
+            },
+            "hardware": {"components": parts},
+            **state,
+        }
+        return await schema.execute(
+            _EM_STATE,
+            context_value=ctx,
+            variable_values={
+                "input": {
+                    "dataset": str(dataset.pk),
+                    "anchor": {"axisAnchors": [], "em": em},
+                }
+            },
+        )
+
+    kept = await attach()
+    assert not kept.errors, kept.errors
+    assert kept.data is not None
+    em = kept.data["createCoordinateAnchor"]["em"]
+    assert em["wavelength"] == "1.969 pm"
+    assert em["state"]["detection"]["component"] == "haadf"
+    typed = {p["id"]: p for p in em["instrument"]["emHardware"]["components"]}
+    assert typed["gun"]["__typename"] == "EmSource"
+    assert typed["gun"]["emitter"] == "COLD_FIELD"
+    assert typed["gis"]["customKind"] == "gas injector"
+
+    # Same parts in another unit and order: the same microscope, and it finds its dataset.
+    again = await attach(parts=[*parts[1:], {**gun, "energySpread": "300 meV"}])
+    assert again.data is not None, again.errors
+    ref = again.data["createCoordinateAnchor"]["em"]["instrument"]["ref"]
+    assert ref == em["instrument"]["ref"]
+    stored = await models.Instrument.objects.aget(ref=ref)
+    taken = instrument_logic.acquired_dataset_ids(stored)
+    assert await taken.aget() == {"anchor__dataset_id": dataset.pk}
+
+    for refused, said in (
+        (await attach(detection={"component": "gun"}), "is a SOURCE and no DETECTOR"),
+        (await attach(stageBias="-300 kV"), "stops the beam"),
+        (await attach(mode="TEM", dwellTime="2 us"), "dwells nowhere"),
+        (await attach(dose="40 V"), "Expected a quantity like"),
+    ):
+        assert refused.errors and said in refused.errors[0].message, refused.errors

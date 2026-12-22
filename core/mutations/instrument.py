@@ -20,6 +20,7 @@ from core.mutations._generic import make_delete
 from core.scoping import get_for_org
 from devicekit.inputs import ComponentGroupInput, ComponentInput, ConnectionInput
 from devicekit.models import DeviceGraphModel
+from emkit.inputs import EmHardwareInput
 from lightpath.inputs.types import InstrumentInput, Pose3DInput
 from lightpath.objects.models import AssetRef, Pose3DModel
 from mrkit.inputs import MrHardwareInput
@@ -46,13 +47,13 @@ class DeviceInstrumentInputModel(DeviceGraphModel):
 
 @kante.pydantic_input(
     DeviceInstrumentInputModel,
-    description="An MR, CT or rig instrument: its components, their wiring and its groups. Stored once by its content; an mr, ct or rig state names it and says how it was set",
+    description="An MR, CT, EM or rig instrument: its components, their wiring and its groups. Stored once by its content; an mr, ct, em or rig state names it and says how it was set",
 )
 class DeviceInstrumentInput:
-    """An MR, CT or rig instrument."""
+    """An MR, CT, EM or rig instrument."""
 
     modality: enums.InstrumentModality = strawberry.field(
-        description="MR, CT or RIG. OPTICAL instruments are light paths: `ensureInstrument`"
+        description="MR, CT, EM or RIG. OPTICAL instruments are light paths: `ensureInstrument`"
     )
     components: list[ComponentInput] = strawberry.field(
         description="Every component, alternatives included. Keep to the hardware's identity -- per-series facts (software version, the coil used) belong in the state, or every series makes a new instrument"
@@ -69,7 +70,7 @@ class DeviceInstrumentInput:
 def ensure_device_instrument(
     info: Info, input: DeviceInstrumentInput
 ) -> types.Instrument:
-    """The stored MR, CT or rig instrument with this content."""
+    """The stored MR, CT, EM or rig instrument with this content."""
     ctx = CreationContext.from_info(info)
     model = input.to_pydantic()
     graph = DeviceGraphModel(**model.model_dump(exclude={"modality"}))
@@ -92,6 +93,20 @@ def ensure_mr_instrument(info: Info, input: MrHardwareInput) -> types.Instrument
         instrument_logic.ensure_device_instrument(
             organization_row(ctx.organization),
             enums.InstrumentModality.MR,
+            input.to_pydantic(),
+            user_row(ctx.user),
+        ),
+    )
+
+
+def ensure_em_instrument(info: Info, input: EmHardwareInput) -> types.Instrument:
+    """The stored electron microscope with these typed parts."""
+    ctx = CreationContext.from_info(info)
+    return cast(
+        types.Instrument,
+        instrument_logic.ensure_device_instrument(
+            organization_row(ctx.organization),
+            enums.InstrumentModality.EM,
             input.to_pydantic(),
             user_row(ctx.user),
         ),
