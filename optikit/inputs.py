@@ -20,6 +20,7 @@ from optikit.path import (
     LightRole,
     PartScope,
     PathElementKind,
+    PathElementSubkind,
     PathVia,
     StatedBasis,
     StatedKind,
@@ -230,7 +231,7 @@ class PartIdentifierInput:
 
 
 @strawberry.input(
-    description="What a piece is sold as. Only the fields its kind has: LASER and LAMP wavelength/bandwidth/tunable/lampType; LENS focalLength/numericalAperture/magnification; OBJECTIVE magnification/designTubeLength/numericalAperture/immersion/workingDistance; FILTER bands; BEAM_SPLITTER reflects; WAVEPLATE retardance; MODULATOR retardance/vortexCharge; DISPERSER lineSpacing/freeSpectralRange; DETECTOR elements; CCD pixelSize/width/height"
+    description="What a piece is sold as. Only the fields its kind has: LASER and LAMP wavelength/bandwidth/tunable/lampType; LENS focalLength/numericalAperture/magnification; OBJECTIVE magnification/designTubeLength/numericalAperture/immersion/workingDistance; FILTER bands; BEAM_SPLITTER reflects; WAVEPLATE retardance; PHASE_PLATE retardance/vortexCharge; DISPERSER lineSpacing/freeSpectralRange; DETECTOR elements; CCD pixelSize/width/height"
 )
 class NominalInput:
     wavelength: kanne_scalars.Length | None = strawberry.field(
@@ -434,6 +435,9 @@ class LightPathElementInput:
     )
     config: ElementConfigInput | None = strawberry.field(
         default=None, description="How it was set"
+    )
+    subkind: PathElementSubkind | None = strawberry.field(
+        default=None, description="(MODULATOR) What sort of it; null when not stated"
     )
     custom_kind: str | None = strawberry.field(
         default=None, description="(CUSTOM) What it is"

@@ -101,7 +101,7 @@ class WaveplateNominal(_Model):
     retardance: float | None = None  # waves
 
 
-class ModulatorNominal(_Model):
+class PhasePlateNominal(_Model):
     retardance: float | None = None  # waves: a phase ring's
     vortex_charge: int | None = None  # turns of phase around the axis: a doughnut beam
 
@@ -230,6 +230,7 @@ class PathElementKind(str, Enum):
     APERTURE = "APERTURE"
     POLARIZER = "POLARIZER"
     WAVEPLATE = "WAVEPLATE"
+    PHASE_PLATE = "PHASE_PLATE"
     MODULATOR = "MODULATOR"
     DISPERSER = "DISPERSER"
     DETECTOR = "DETECTOR"
@@ -238,6 +239,18 @@ class PathElementKind(str, Enum):
     STAGE = "STAGE"
     CHANGER = "CHANGER"
     CUSTOM = "CUSTOM"
+
+
+@strawberry.enum(
+    description="What sort of its kind an element is. A MODULATOR's: SLM: A spatial light modulator, which shapes phase or polarization by pixel. DMD: A digital micromirror device, which switches light by pixel. DEFORMABLE_MIRROR: Bends the wavefront, as adaptive optics do. AOM: Acousto-optic: switches, dims or shifts a beam. EOM: Electro-optic: turns phase or polarization fast, a Pockels cell. GRATING: Projects stripes, as in structured illumination"
+)
+class PathElementSubkind(str, Enum):
+    SLM = "SLM"
+    DMD = "DMD"
+    DEFORMABLE_MIRROR = "DEFORMABLE_MIRROR"
+    AOM = "AOM"
+    EOM = "EOM"
+    GRATING = "GRATING"
 
 
 class _Element(_Model):
@@ -313,12 +326,18 @@ class Waveplate(_Element):
     config: RotationConfig | None = None
 
 
+class PhasePlate(_Element):
+    """Glass that shifts part of the light's phase, always the same: a phase ring, a vortex plate."""
+
+    kind: Literal[PathElementKind.PHASE_PLATE] = PathElementKind.PHASE_PLATE
+    nominal: PhasePlateNominal | None = None
+
+
 class Modulator(_Element):
-    """Shapes a beam's phase or intensity, in space or time: a grating that projects stripes,
-    an SLM, a vortex plate, a phase ring, an acousto-optic modulator."""
+    """A device that shapes a beam as it is told to, in space or time."""
 
     kind: Literal[PathElementKind.MODULATOR] = PathElementKind.MODULATOR
-    nominal: ModulatorNominal | None = None
+    subkind: PathElementSubkind | None = None  # None: not stated
     config: ModulatorConfig | None = None
 
 
@@ -392,6 +411,7 @@ Element = Annotated[
     | Aperture
     | Polarizer
     | Waveplate
+    | PhasePlate
     | Modulator
     | Disperser
     | Detector
@@ -412,7 +432,7 @@ NOMINAL_BY_KIND: dict[str, type[_Model]] = {
     PathElementKind.BEAM_SPLITTER.value: SplitterNominal,
     PathElementKind.FILTER.value: FilterNominal,
     PathElementKind.WAVEPLATE.value: WaveplateNominal,
-    PathElementKind.MODULATOR.value: ModulatorNominal,
+    PathElementKind.PHASE_PLATE.value: PhasePlateNominal,
     PathElementKind.DISPERSER.value: DisperserNominal,
     PathElementKind.DETECTOR.value: DetectorNominal,
     PathElementKind.CCD.value: CameraNominal,

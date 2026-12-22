@@ -86,7 +86,10 @@ def _kind(element: Any) -> tuple[ElementKind, dict[str, Any]]:  # noqa: ANN401 -
         return ElementKind.CCD, {"pixel_size": said.get("pixel_size")}
     if kind == "CUSTOM":
         return ElementKind.CUSTOM, {"custom_kind": element.custom_kind}
-    if kind in ("SCANNER", "STAGE", "CHANGER", "MODULATOR", "DISPERSER"):
+    if kind == "MODULATOR":
+        subkind = element.subkind
+        return ElementKind.CUSTOM, {"custom_kind": (subkind or element.kind).lower()}
+    if kind in ("SCANNER", "STAGE", "CHANGER", "PHASE_PLATE", "DISPERSER"):
         return ElementKind.CUSTOM, {"custom_kind": kind.lower()}
     return ElementKind(kind), {}
 

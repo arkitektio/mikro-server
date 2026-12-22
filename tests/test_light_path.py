@@ -58,7 +58,8 @@ _SHAPED = """
             lightPath {
                 elements {
                     id
-                    nominal { bandwidth elements freeSpectralRange }
+                    subkind
+                    nominal { bandwidth elements freeSpectralRange vortexCharge }
                     config { innerDiameter period angle phase }
                 }
                 edges { roles thickness incidence }
@@ -344,7 +345,17 @@ async def test_shaped_and_scattered_light_reads_back(
                 "nominal": {"wavelength": "530 nm", "bandwidth": "40 nm"},
             },
             {"id": "stop", "kind": "APERTURE", "config": ring},
-            {"id": "slm", "kind": "MODULATOR", "config": stripes},
+            {
+                "id": "slm",
+                "kind": "MODULATOR",
+                "subkind": "SLM",
+                "config": stripes,
+            },
+            {
+                "id": "vortex",
+                "kind": "PHASE_PLATE",
+                "nominal": {"vortexCharge": 1},
+            },
             {"id": "sample", "kind": "SAMPLE"},
             {
                 "id": "vipa",
@@ -356,7 +367,8 @@ async def test_shaped_and_scattered_light_reads_back(
         "edges": [
             {"source": "lamp", "target": "stop"},
             {"source": "stop", "target": "slm"},
-            {"source": "slm", "target": "sample", **lit},
+            {"source": "slm", "target": "vortex"},
+            {"source": "vortex", "target": "sample", **lit},
             {"source": "sample", "target": "vipa", "roles": ["SCATTER"]},
             {"source": "vipa", "target": "array", "roles": ["SCATTER"]},
         ],
@@ -366,10 +378,12 @@ async def test_shaped_and_scattered_light_reads_back(
     elements = {e["id"]: e for e in read["elements"]}
     assert elements["stop"]["config"]["innerDiameter"]
     assert all(elements["slm"]["config"][name] for name in stripes)
+    assert elements["slm"]["subkind"] == "SLM"
+    assert elements["vortex"]["nominal"]["vortexCharge"] == 1
     assert elements["array"]["nominal"]["elements"] == 32
     assert elements["vipa"]["nominal"]["freeSpectralRange"]
     assert elements["lamp"]["nominal"]["bandwidth"]
-    assert read["edges"][2]["thickness"] and read["edges"][2]["incidence"]
-    assert read["edges"][3]["roles"] == ["SCATTER"]
+    assert read["edges"][3]["thickness"] and read["edges"][3]["incidence"]
+    assert read["edges"][4]["roles"] == ["SCATTER"]
     state = data["createCoordinateAnchor"]["microscope"]["state"]
     assert not any(e["settings"] for e in state["elements"])  # no length without a unit

@@ -15,6 +15,7 @@ from optikit.path import (
     OpticsModel,
     PartScope,
     PathElementKind,
+    PathElementSubkind,
     PathVia,
     StatedBasis,
     StatedKind,
@@ -233,6 +234,9 @@ class LightPathElement:
         description="What it is sold as: from its part, else as the file said"
     )
     config: ElementConfig | None = strawberry.field(description="How it was set")
+    subkind: PathElementSubkind | None = strawberry.field(
+        description="(MODULATOR) What sort of it; null when not stated"
+    )
     custom_kind: str | None = strawberry.field(description="(CUSTOM) What it is")
     slot: str | None = strawberry.field(description="(CHANGER) The slot it was at")
     active: "LightPathElement | None" = strawberry.field(
@@ -426,6 +430,7 @@ def element(member: Any) -> LightPathElement:  # noqa: ANN401 -- any member of E
         pose=member.pose,
         nominal=nominal(getattr(member, "nominal", None)),
         config=None if config is None else ElementConfig(**dict(config)),
+        subkind=getattr(member, "subkind", None),
         custom_kind=getattr(member, "custom_kind", None),
         slot=getattr(member, "slot", None),
         active=inner if changer else None,
