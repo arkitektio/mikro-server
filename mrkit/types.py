@@ -11,7 +11,7 @@ from devicekit.types import (
     Setting,
 )
 from kanne_server import scalars as kanne_scalars
-from mrkit import hardware, models, train
+from mrkit import hardware, models, recorded, train
 from mrkit.hardware import CoilType, HardwareKind
 from mrkit.models import AcquisitionKind, ScanningSequence
 from mrkit.nucleus import Nucleus
@@ -341,4 +341,110 @@ class MrStateGraph:
     )
     devices: list[DeviceState] = strawberry.field(
         default_factory=list, description="The recorded per-device states"
+    )
+
+
+# ---- What a dataset was recorded with ----
+
+
+@strawberry.type(
+    name="MrPlayedStep",
+    description="One step of the sequence: what was done to the spins. When and how strongly is a fact's",
+)
+class PlayedStep:
+    id: strawberry.ID = strawberry.field(description="Its id in the recording")
+    kind: StepKind = strawberry.field(description="What it does")
+    component: str | None = strawberry.field(
+        description="The part of the hardware that did it, by id"
+    )
+    inferred: bool = strawberry.field(
+        description="True when no header states it and it follows from what one does"
+    )
+    preparation: Preparation | None = strawberry.field(
+        description="Which preparation. Null for any other kind"
+    )
+    trajectory: Trajectory | None = strawberry.field(
+        description="A readout's path through k-space"
+    )
+    partial_fourier: bool | None = strawberry.field(
+        description="Whether a readout read only part of k-space. Null: not stated"
+    )
+    spoiling: Spoiling | None = strawberry.field(description="How a spoiler spoiled")
+
+
+@strawberry.type(
+    name="MrSequence",
+    description="What was played, once per repetition, and how the image was encoded",
+)
+class Sequence:
+    id: strawberry.ID = strawberry.field(description="Its id in the recording")
+    name: str | None = strawberry.field(description="As the scanner named it")
+    families: list[ScanningSequence] = strawberry.field(
+        description="The sequence families that apply"
+    )
+    acquisition: AcquisitionKind | None = strawberry.field(
+        description="Slice-by-slice or volume encoding"
+    )
+    phase_encoding: EncodingAxis | None = strawberry.field(
+        description="The axis phase encoding ran along"
+    )
+    slice_encoding: EncodingAxis | None = strawberry.field(
+        description="The axis slices were stacked along"
+    )
+    nucleus: Nucleus | None = strawberry.field(description="The nucleus imaged")
+    steady_state: SteadyState | None = strawberry.field(
+        description="Which magnetization was held in a steady state"
+    )
+    without: list[Preparation] = strawberry.field(
+        description="The preparations stated NOT to have been used"
+    )
+    steps: list[PlayedStep] = strawberry.field(
+        description="The steps, in the order they were played"
+    )
+
+
+@strawberry.type(description="The MR scanner, and the sequence it played")
+class MrRecording:
+    hardware: MrHardware | None = strawberry.field(
+        description="The scanner's parts. Null: not known"
+    )
+    sequence: Sequence | None = strawberry.field(
+        description="What it played. Null: not known"
+    )
+
+
+def _encoding(model: models.EncodingAxisModel | None) -> EncodingAxis | None:
+    return model and EncodingAxis(axis=model.axis, reversed=model.reversed)
+
+
+def mr_recording(model: recorded.MrRecordingModel) -> MrRecording:
+    """A recorded scanner and sequence, as GraphQL reads them."""
+    played = model.sequence
+    return MrRecording(
+        hardware=model.hardware and MrHardware.from_pydantic(model.hardware),  # pyright: ignore[reportAttributeAccessIssue]
+        sequence=played
+        and Sequence(
+            id=strawberry.ID(played.id),
+            name=played.name,
+            families=played.families,
+            acquisition=played.acquisition,
+            phase_encoding=_encoding(played.phase_encoding),
+            slice_encoding=_encoding(played.slice_encoding),
+            nucleus=played.nucleus,
+            steady_state=played.steady_state,
+            without=played.without,
+            steps=[
+                PlayedStep(
+                    id=strawberry.ID(step.id),
+                    kind=step.kind,
+                    component=step.component,
+                    inferred=step.inferred,
+                    preparation=getattr(step, "preparation", None),
+                    trajectory=getattr(step, "trajectory", None),
+                    partial_fourier=getattr(step, "partial_fourier", None),
+                    spoiling=getattr(step, "spoiling", None),
+                )
+                for step in played.steps
+            ],
+        ),
     )

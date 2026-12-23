@@ -96,6 +96,8 @@ def _without(
             both = [role for role in one.roles if role in other.roles]
             if one.roles and other.roles and not both:
                 continue
+            if one.source == other.target:
+                continue  # straight back to where it came from
             roles = both or one.roles or other.roles
             kept.append(
                 PathEdgeModel(
@@ -155,10 +157,11 @@ def _lit(
 
 def path_at(
     recorded: LightPathModel, settled: Mapping[str, Settled], detector: str | None
-) -> LightPathModel:
+) -> LightPathModel | None:
     """The light path of one position: what the light met, each piece as it was set.
 
     Where nothing says which way the light went, everything that could have been in it stays.
+    None: nothing was used there.
     """
     elements = [_set(element, settled) for element in recorded.elements]
     edges = list(recorded.edges)
@@ -176,6 +179,8 @@ def path_at(
             out.add(element.id)
             edges = _without(element.id, acting.kind, edges)
     elements = [element for element in elements if element.id not in out]
+    if not elements:
+        return None
     possible = LightPathModel(
         identifiers=recorded.identifiers, elements=elements, edges=edges
     )
@@ -191,6 +196,8 @@ def path_at(
     elif detector is not None:
         others = detectors(possible) - {detector}
         elements = [e for e in elements if _acting(e).id not in others]
+        if not elements:
+            return None
         kept = {element.id for element in elements}
         edges = [e for e in edges if e.source in kept and e.target in kept]
     there = {held.id for top in elements for held in _with_held(top)}

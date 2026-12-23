@@ -12,10 +12,18 @@ from core import models
 from core.inputs.coords import CoordinateInput, at_map
 from core.logic import facts as facts_logic
 from core.logic import light_path as light_path_logic
+from ctkit.types import CtRecording, ct_recording
+from emkit.types import EmRecording, em_recording
 from factkit import values
 from factkit.facts import FactKind
-from factkit.recorded import InstrumentKind
+from factkit.recorded import (
+    CtInstrument,
+    EmInstrument,
+    InstrumentKind,
+    MrInstrument,
+)
 from kanne_server import scalars
+from mrkit.types import MrRecording, mr_recording
 from optikit import path_types
 from optikit.path_types import Imaging, LightPath
 
@@ -266,11 +274,48 @@ class Recording:
         return list(self.parts.order_by("kind", "key"))
 
     @kante.django_field(
-        description="Every element the light could meet and every way it could go. No element says how it was set: `lightPathAt` does",
+        description="Every element the light could meet and every way it could go. No element says how it was set: `lightPathAt` does. Null when no light path recorded it",
         graphql_type=LightPath | None,
     )
     def light_path(self, root: models.Recording, info: Info) -> LightPath | None:
-        return path_types.light_path(facts_logic.recorded_path(root))
+        path = facts_logic.recorded_path(root)
+        return path and path_types.light_path(path)
+
+    @kante.django_field(
+        description="The MR scanner and the sequence it played. Null for any other instrument",
+        graphql_type=MrRecording | None,
+    )
+    def mr(self, root: models.Recording, info: Info) -> MrRecording | None:
+        instrument = facts_logic.instrument_of(root)
+        return (
+            mr_recording(instrument.mr)
+            if isinstance(instrument, MrInstrument)
+            else None
+        )
+
+    @kante.django_field(
+        description="The electron microscope. Null for any other instrument",
+        graphql_type=EmRecording | None,
+    )
+    def em(self, root: models.Recording, info: Info) -> EmRecording | None:
+        instrument = facts_logic.instrument_of(root)
+        return (
+            em_recording(instrument.em)
+            if isinstance(instrument, EmInstrument)
+            else None
+        )
+
+    @kante.django_field(
+        description="The CT scanner. Null for any other instrument",
+        graphql_type=CtRecording | None,
+    )
+    def ct(self, root: models.Recording, info: Info) -> CtRecording | None:
+        instrument = facts_logic.instrument_of(root)
+        return (
+            ct_recording(instrument.ct)
+            if isinstance(instrument, CtInstrument)
+            else None
+        )
 
     @kante.django_field(
         description=f"What the light met at one position, each element as it was set there: worked out from the facts. {_AT}, and is then not set",
@@ -279,7 +324,8 @@ class Recording:
     def light_path_at(
         self, root: models.Recording, info: Info, at: list[CoordinateInput]
     ) -> LightPath | None:
-        return path_types.light_path(facts_logic.lit_path(root, at_map(at) or {}))
+        path = facts_logic.lit_path(root, at_map(at) or {})
+        return path and path_types.light_path(path)
 
     @kante.django_field(
         description="What the detector saw at one position -- magnification, pixel at the sample, resolution -- calculated from `lightPathAt`",
@@ -289,6 +335,8 @@ class Recording:
         self, root: models.Recording, info: Info, at: list[CoordinateInput]
     ) -> list[Imaging]:
         path = facts_logic.lit_path(root, at_map(at) or {})
+        if path is None:
+            return []
         return [
             path_types.imaging(result)
             for result in light_path_logic.imaged(root.dataset, path)

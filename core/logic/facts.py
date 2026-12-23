@@ -1,6 +1,6 @@
 """What a dataset was recorded with, and what is true along its axes: stored once, read anywhere.
 
-The recording has the parts and every way the light could go. A fact has one part's settings,
+The recording has the parts: every way the light could go, or a scanner and what it played. A fact has one part's settings,
 each a value over the dataset's axes. What held at one position, and which way the light went
 there, is worked out on reading (:mod:`factkit.route`).
 """
@@ -16,7 +16,6 @@ from core.logic import light_path as light_path_logic
 from factkit.facts import (
     OF_THE_DATA,
     PARTLESS,
-    SLOT,
     VALUE,
     FactKind,
     Moment,
@@ -27,25 +26,49 @@ from factkit.facts import (
     read_values,
     settle,
 )
-from factkit.recorded import InstrumentKind
-from factkit.route import detectors, path_at
-from optikit.path import Changer, LightPathModel
+from factkit.recorded import (
+    Instrument,
+    InstrumentKind,
+    LightPathInstrument,
+    stored_instrument,
+)
+from factkit.route import path_at
+from optikit.path import LightPathModel
 
 if TYPE_CHECKING:
     from authentikate.models import Organization
 
 
-def _path(recording: models.Recording) -> LightPathModel:
-    return LightPathModel.model_validate(recording.content)
+def instrument_of(recording: models.Recording) -> Instrument:
+    """What a recording says the dataset was recorded with."""
+    return stored_instrument(recording.kind, recording.content)
 
 
 # ---- Storing ----
 
 
 def record(
-    organization: "Organization", dataset: models.ArrayDataset, path: LightPathModel
+    organization: "Organization", dataset: models.ArrayDataset, instrument: Instrument
 ) -> models.Recording:
     """Store what a dataset was recorded with: its parts and their connections."""
+    axes = dataset.extent
+    for axis in instrument.axes():
+        if axis not in axes:
+            raise ValueError(
+                f"`recordedWith` names axis {axis!r}, but '{dataset.name}' has {list(axes)}."
+            )
+    if isinstance(instrument, LightPathInstrument):
+        return _record_path(organization, dataset, instrument.light_path)
+    return models.Recording.objects.create(
+        dataset=dataset,
+        kind=instrument.held_as.value,
+        content=instrument.held.model_dump(mode="json", exclude_none=True),
+    )
+
+
+def _record_path(
+    organization: "Organization", dataset: models.ArrayDataset, path: LightPathModel
+) -> models.Recording:
     for element in path.walk():
         if getattr(element, "config", None) is not None:
             raise ValueError(
@@ -60,15 +83,6 @@ def record(
         )
         recording.parts.add(*parts)
     return recording
-
-
-def _choices(path: LightPathModel) -> dict[str, dict[str, frozenset[str]]]:
-    """The slots of each changer, by its id."""
-    return {
-        element.id: {SLOT: frozenset(slot.name for slot in element.slots)}
-        for element in path.walk()
-        if isinstance(element, Changer) and element.slots is not None
-    }
 
 
 def _look_up(
@@ -129,9 +143,9 @@ def state(
             raise ValueError(
                 f"Nobody said what '{dataset.name}' was recorded with: facts about parts are about those of its `recordedWith`."
             )
-        path = _path(recording)
-        kinds = {element.id: element.kind.value for element in path.walk()}
-        choices, seeing = _choices(path), detectors(path)
+        instrument = instrument_of(recording)
+        kinds = dict(instrument.named())
+        choices, seeing = instrument.choices(), instrument.listening()
 
     extent, stored = dataset.extent, []
     said: set[tuple[FactKind, str]] = set()
@@ -235,16 +249,24 @@ def moment_of(dataset: models.ArrayDataset, at: Mapping[str, int]) -> Moment | N
     return fact and moment_at(values_of(fact), position, dataset.extent)
 
 
-def recorded_path(recording: models.Recording) -> LightPathModel:
-    """Everything a dataset was recorded with, and what its parts are sold as."""
-    path, parts = _path(recording), light_path_logic.parts_of(recording)
+def recorded_path(recording: models.Recording) -> LightPathModel | None:
+    """Everything the light could meet, and what it is sold as. None: no light path recorded it."""
+    instrument = instrument_of(recording)
+    if not isinstance(instrument, LightPathInstrument):
+        return None
+    path, parts = instrument.light_path, light_path_logic.parts_of(recording)
     for element in path.walk():
         light_path_logic.fill(element, parts)
     return path
 
 
-def lit_path(recording: models.Recording, at: Mapping[str, int]) -> LightPathModel:
+def lit_path(
+    recording: models.Recording, at: Mapping[str, int]
+) -> LightPathModel | None:
     """What the light met at one position, each piece as it was set there."""
+    path = recorded_path(recording)
+    if path is None:
+        return None
     settled = settled_at(recording.dataset, at)
     seen_by = settled.pop("", Settled()).value
-    return path_at(recorded_path(recording), settled, seen_by)
+    return path_at(path, settled, seen_by)

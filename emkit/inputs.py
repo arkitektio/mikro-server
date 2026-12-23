@@ -13,7 +13,7 @@ from devicekit.inputs import (
     DeviceStateInput,
     SettingInput,
 )
-from emkit import hardware, models
+from emkit import hardware, models, recorded
 from emkit.hardware import (
     Aberration,
     DetectorType,
@@ -356,4 +356,41 @@ class EmStateInput:
     )
     devices: list[DeviceStateInput] = strawberry.field(
         default_factory=list, description="The recorded per-device states"
+    )
+
+
+# ---- What a dataset was recorded with ----
+
+
+@pydantic.input(
+    recorded.EmSpecimenModel,
+    name="EmSpecimenInput",
+    description="What was imaged. Its dose, temperature and section thickness are an EM_SPECIMEN fact's",
+)
+class SpecimenInput:
+    id: strawberry.ID = strawberry.field(
+        description="Its id in the recording, e.g. 'specimen'. A fact names it by this"
+    )
+    label: str | None = strawberry.field(default=None, description="A display label")
+    sectioning: RemovalMethod | None = strawberry.field(
+        default=None,
+        description="How a volume's sections were taken. Left out: not a volume, or not known",
+    )
+
+
+@prose_errors
+@pydantic.input(
+    recorded.EmRecordingModel,
+    name="EmRecordingInput",
+    description="The electron microscope a dataset was recorded with. How it was set -- voltage, defocus, tilt, which aperture was in -- is in `facts`",
+)
+class EmRecordingInput:
+    hardware: EmHardwareInput = strawberry.field(
+        description="Its parts, in the order the beam meets them"
+    )
+    mode: Mode | None = strawberry.field(
+        default=None, description="How the beam met the specimen"
+    )
+    specimen: SpecimenInput | None = strawberry.field(
+        default=None, description="What was imaged"
     )

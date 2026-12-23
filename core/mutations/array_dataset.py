@@ -47,7 +47,7 @@ from emkit.inputs import EmStateInput
 from emkit.models import EmStateInputModel, EmStateModel
 from factkit.facts import OF_THE_DATA
 from factkit.inputs import FactInput, RecordedWithInput
-from factkit.recorded import FactSent, LightPathInstrument, RecordedWithSent
+from factkit.recorded import FactSent, Instrument, RecordedWithSent
 from mrkit.inputs import MrStateInput
 from mrkit.models import MrStateInputModel, MrStateModel
 from optikit.inputs import OptikitStateInput, OptikitStateInputModel
@@ -859,7 +859,7 @@ def _create_array_dataset(
     key: str = derivation_key.ROOT,
     source_files: list | None = None,
     source_compression: enums.SourceCompression | None = None,
-    recorded_with: LightPathInstrument | None = None,
+    recorded_with: Instrument | None = None,
     facts: list[Any] | None = None,
     origin: str = enums.OriginChoices.COMPUTED.value,
 ) -> types.ArrayDataset:
@@ -996,7 +996,7 @@ def _create_array_dataset(
     )
 
     if recorded_with is not None:
-        facts_logic.record(dataset.organization, dataset, recorded_with.light_path)
+        facts_logic.record(dataset.organization, dataset, recorded_with)
 
     # One derivation for all that is stated, not one per fact or spoke (core.derived).
     with derived.deferred():
@@ -1661,7 +1661,7 @@ def state_facts(info: Info, input: StateFactsInput) -> types.ArrayDataset:
                 f"What '{dataset.name}' was recorded with is already said. Its settings can be corrected with `facts`."
             )
         facts_logic.assert_acquired(dataset)
-        facts_logic.record(organization, dataset, model.recorded_with.light_path)
+        facts_logic.record(organization, dataset, model.recorded_with)
     facts_logic.state(organization, dataset, model.facts)
     return dataset  # pyright: ignore[reportReturnType]
 

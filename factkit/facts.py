@@ -24,6 +24,7 @@ from pydantic import (
     model_validator,
 )
 
+from emkit.models import Signal
 from factkit.values import (
     Checked,
     ConstantValue,
@@ -37,7 +38,7 @@ from kanne_server import scalars
 
 
 @strawberry.enum(
-    description="What a fact is about. LABEL: What the data at each position is called, a channel's stain for one. ACQUIRED: When each position was acquired. RECORDED_BY: Which detector recorded each position. Any other: A part of that kind, and how it was set"
+    description="What a fact is about. LABEL: What the data at each position is called, a channel's stain for one. ACQUIRED: When each position was acquired. RECORDED_BY: Which detector, or receiving coil, recorded each position. Any other: A part of that kind, and how it was set. Those of an MR scanner, an electron microscope and a CT scanner begin with MR_, EM_ and CT_"
 )
 class FactKind(str, Enum):
     LABEL = "LABEL"
@@ -64,6 +65,32 @@ class FactKind(str, Enum):
     STAGE = "STAGE"
     CHANGER = "CHANGER"
     CUSTOM = "CUSTOM"
+    MR_SEQUENCE = "MR_SEQUENCE"
+    MR_PREPARE = "MR_PREPARE"
+    MR_EXCITE = "MR_EXCITE"
+    MR_REFOCUS = "MR_REFOCUS"
+    MR_DIFFUSE = "MR_DIFFUSE"
+    MR_READ = "MR_READ"
+    MR_SPOIL = "MR_SPOIL"
+    MR_COIL = "MR_COIL"
+    EM_MICROSCOPE = "EM_MICROSCOPE"
+    EM_SOURCE = "EM_SOURCE"
+    EM_LENS = "EM_LENS"
+    EM_APERTURE = "EM_APERTURE"
+    EM_CORRECTOR = "EM_CORRECTOR"
+    EM_MONOCHROMATOR = "EM_MONOCHROMATOR"
+    EM_ENERGY_FILTER = "EM_ENERGY_FILTER"
+    EM_PHASE_PLATE = "EM_PHASE_PLATE"
+    EM_DETECTOR = "EM_DETECTOR"
+    EM_STAGE = "EM_STAGE"
+    EM_ION_COLUMN = "EM_ION_COLUMN"
+    EM_SPECIMEN = "EM_SPECIMEN"
+    CT_SCANNER = "CT_SCANNER"
+    CT_TUBE = "CT_TUBE"
+    CT_FILTER = "CT_FILTER"
+    CT_GANTRY = "CT_GANTRY"
+    CT_TABLE = "CT_TABLE"
+    CT_RECONSTRUCTION = "CT_RECONSTRUCTION"
 
 
 @dataclass(frozen=True)
@@ -88,6 +115,10 @@ def _number(
 ) -> Setting:
     takes = Takes(number=not whole, whole=whole, least=least, most=most, above=above)
     return Setting(takes, config)
+
+
+def _like(example: str) -> Setting:
+    return Setting(Takes(like=example))
 
 
 _FLAG = Takes(flag=True)
@@ -121,7 +152,7 @@ _APERTURE = {
 }
 _ROTATION = {"angle": _quantity(_ANGLE, "angle")}
 
-#: The settings of each kind of part, besides `in_beam`.
+#: The settings of each kind of a light path's elements, besides `in_beam`.
 _OWN: dict[FactKind, dict[str, Setting]] = {
     FactKind.LASER: _SOURCE,
     FactKind.LAMP: _SOURCE,
@@ -172,11 +203,127 @@ _OWN: dict[FactKind, dict[str, Setting]] = {
 
 #: Kinds that are where the light goes to, and are never taken out of it.
 _ALWAYS_THERE = (FactKind.SAMPLE, FactKind.STAGE)
+_IN_BEAM = {IN_BEAM: Setting(_FLAG)}
+
+#: When a step was, and for how long. Times count from the first excitation.
+_STEP = {"at": _quantity(_TIME), "duration": _quantity(_TIME)}
+_FLIP = {"flip_angle": _quantity(_ANGLE)}
+
+#: What was played, and the coils. Magnet and gradients are what they are.
+_MR: dict[FactKind, dict[str, Setting]] = {
+    FactKind.MR_SEQUENCE: {
+        "repetition_time": _quantity(_TIME),
+        "imaging_frequency": _quantity(scalars.Frequency),
+        "averages": _number(above=0),
+        "in_plane_acceleration": _number(above=0),
+        "multiband_factor": _number(whole=True, least=1),
+    },
+    FactKind.MR_PREPARE: {**_STEP, **_FLIP},
+    FactKind.MR_EXCITE: {**_STEP, **_FLIP, "thickness": _quantity(_LENGTH)},
+    FactKind.MR_REFOCUS: {**_STEP, **_FLIP},
+    FactKind.MR_DIFFUSE: {
+        **_STEP,
+        "b_value": _like("1000 s/mm**2"),
+        **{f"direction_{axis}": _number(least=-1, most=1) for axis in ("x", "y", "z")},
+        "gradient_duration": _quantity(_TIME),
+        "gradient_separation": _quantity(_TIME),
+    },
+    FactKind.MR_READ: {
+        **_STEP,
+        "pixel_bandwidth": _quantity(scalars.Frequency),
+        "echo_train_length": _number(whole=True, least=1),
+        "partial_fourier_fraction": _number(least=0.5, most=1),
+    },
+    FactKind.MR_SPOIL: _STEP,
+    FactKind.MR_COIL: {"used": Setting(_FLAG)},
+}
+
+_BEAM = {
+    "voltage": _quantity(scalars.ElectricPotential),
+    "current": _quantity(scalars.ElectricCurrent),
+}
+_EM: dict[FactKind, dict[str, Setting]] = {
+    FactKind.EM_MICROSCOPE: {"pressure": _quantity(scalars.Pressure)},
+    FactKind.EM_SOURCE: _BEAM,
+    FactKind.EM_LENS: {
+        "defocus": _quantity(_LENGTH),
+        "working_distance": _quantity(_LENGTH),
+        "convergence_angle": _quantity(_ANGLE),
+        "magnification": _number(above=0),
+        "camera_length": _quantity(_LENGTH),
+    },
+    FactKind.EM_APERTURE: _IN_BEAM,
+    FactKind.EM_CORRECTOR: _IN_BEAM,
+    FactKind.EM_MONOCHROMATOR: _IN_BEAM,
+    FactKind.EM_ENERGY_FILTER: {
+        **_IN_BEAM,
+        "energy_loss": _quantity(scalars.Energy),
+        "energy_width": _quantity(scalars.Energy),
+    },
+    FactKind.EM_PHASE_PLATE: _IN_BEAM,
+    FactKind.EM_DETECTOR: {
+        "signal": Setting(Takes(text=True, choices=frozenset(s.value for s in Signal))),
+        "inner_angle": _quantity(_ANGLE),
+        "outer_angle": _quantity(_ANGLE),
+        "exposure": _quantity(_TIME),
+        "dwell_time": _quantity(_TIME),
+        "frames": _number(whole=True, least=1),
+        "counting": Setting(_FLAG),
+    },
+    FactKind.EM_STAGE: {
+        **{axis: _quantity(_LENGTH) for axis in ("x", "y", "z")},
+        **{turn: _quantity(_ANGLE) for turn in ("tilt", "second_tilt", "rotation")},
+        "bias": _quantity(scalars.ElectricPotential),
+    },
+    FactKind.EM_ION_COLUMN: _BEAM,
+    FactKind.EM_SPECIMEN: {
+        "temperature": _quantity(scalars.Temperature),
+        "dose": _like("40 e/angstrom**2"),
+        "dose_rate": _like("5 e/angstrom**2/s"),
+        "section_thickness": _quantity(_LENGTH),
+    },
+}
+
+_CT: dict[FactKind, dict[str, Setting]] = {
+    FactKind.CT_SCANNER: {"dose_index": _like("12 mGy")},
+    FactKind.CT_TUBE: {
+        **_BEAM,
+        "exposure": _quantity(_TIME),
+        "charge": _quantity(scalars.ElectricCharge),
+        "focal_spot": _quantity(_LENGTH),
+    },
+    FactKind.CT_FILTER: _IN_BEAM,
+    FactKind.CT_GANTRY: {
+        "angle": _quantity(_ANGLE),
+        "tilt": _quantity(_ANGLE),
+        "source_to_detector": _quantity(_LENGTH),
+        "source_to_isocenter": _quantity(_LENGTH),
+    },
+    FactKind.CT_TABLE: {"pitch": _number()},
+    FactKind.CT_RECONSTRUCTION: {
+        "kernel": Setting(Takes(text=True)),
+        "slice_thickness": _quantity(_LENGTH),
+        "projections": _number(whole=True, least=1),
+    },
+}
 
 SETTINGS: dict[FactKind, dict[str, Setting]] = {
-    kind: own if kind in _ALWAYS_THERE else {IN_BEAM: Setting(_FLAG), **own}
-    for kind, own in _OWN.items()
+    **{
+        kind: own if kind in _ALWAYS_THERE else {**_IN_BEAM, **own}
+        for kind, own in _OWN.items()
+    },
+    **_MR,
+    **_EM,
+    **_CT,
 }
+#: Kinds that take settings under the vendor's own names: a part no kind fits, and a
+#: machine or its sequence as a whole.
+VENDOR_NAMED = (
+    FactKind.CUSTOM,
+    FactKind.MR_SEQUENCE,
+    FactKind.EM_MICROSCOPE,
+    FactKind.CT_SCANNER,
+)
 #: The only setting of a RECORDED_BY and of a LABEL.
 VALUE = "value"
 _NAME = Setting(Takes(text=True))
@@ -220,14 +367,14 @@ def _member(kind: FactKind) -> type[_Fact]:
         "part": (str, Field(min_length=1)),
         **{name: (Optional[FactValue], None) for name in SETTINGS[kind]},  # noqa: UP045 -- a checker cannot `|` an alias
     }
-    if kind is FactKind.CUSTOM:
+    if kind in VENDOR_NAMED:
         fields["settings"] = (list[NamedSetting], Field(default_factory=list))
     named = "Camera" if kind is FactKind.CCD else kind.value.title().replace("_", "")
     return create_model(f"{named}Settings", __base__=_Fact, **fields)
 
 
 class RecordedBy(_Fact):
-    """Which detector recorded each position, by its id in the light path."""
+    """Which detector recorded each position, by its id in the recording."""
 
     kind: Literal[FactKind.RECORDED_BY] = FactKind.RECORDED_BY
     value: FactValue
@@ -312,6 +459,15 @@ def check(
     return done
 
 
+#: Settings of which the first is always the smaller.
+_SMALLER = (
+    ("band_min", "band_max"),
+    ("inner_diameter", "diameter"),
+    ("inner_angle", "outer_angle"),
+    ("source_to_isocenter", "source_to_detector"),
+)
+
+
 def _pairs(fact: Any, done: Mapping[str, Checked]) -> None:  # noqa: ANN401 -- as above
     """Settings that only mean something together."""
     lasting = done.get(LASTING)
@@ -321,7 +477,7 @@ def _pairs(fact: Any, done: Mapping[str, Checked]) -> None:  # noqa: ANN401 -- a
         raise ValueError(
             f"The band of {_about(fact)} needs both `band_min` and `band_max`."
         )
-    for low, high in (("band_min", "band_max"), ("inner_diameter", "diameter")):
+    for low, high in _SMALLER:
         if low not in done or high not in done:
             continue
         one, other = done[low].bounds, done[high].bounds

@@ -49,6 +49,8 @@ from core.types.auth import Trash
 from core.types.coords import transformation_types
 from core.types.layers import layer_types
 from core.types.lenses import lens_types
+from ctkit.inputs import hardware_union_types as ct_hardware_union_types
+from ctkit.types import hardware_types as ct_hardware_types
 from embeddings.strawberry import scalar_map as embedding_scalars
 from emkit.inputs import hardware_union_types as em_hardware_union_types
 from emkit.types import hardware_types as em_hardware_types
@@ -87,7 +89,11 @@ from mikro_server.contract import (
 )
 from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
-from mrkit.inputs import hardware_union_types, step_union_types
+from mrkit.inputs import (
+    hardware_union_types,
+    played_union_types,
+    step_union_types,
+)
 from mrkit.types import hardware_types, step_types
 from optikit.path_unions import light_path_union_types
 from visualization import mutations as visualization_mutations
@@ -2483,6 +2489,9 @@ schema = Schema(
         *hardware_union_types,
         *em_hardware_types,
         *em_hardware_union_types,
+        *ct_hardware_types,
+        *ct_hardware_union_types,
+        *played_union_types,
         *layer_render_node_types,
         *layer_types,
         *lens_types,

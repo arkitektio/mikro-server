@@ -1,31 +1,171 @@
-"""What a dataset was recorded with: a union of the instruments we know how to describe."""
+"""What a dataset was recorded with: a union of the instruments we know how to describe.
 
+Whatever the instrument, a fact is about one of its parts by id. :class:`Instrument` is all the
+rest of facts knows of it: what each id is, what a setting may name, what can have recorded a
+position, and which of the dataset's axes it names.
+"""
+
+from abc import ABC, abstractmethod
+from collections.abc import Iterable, Iterator
 from enum import Enum
-from typing import Annotated, Literal
+from typing import Annotated, Any, ClassVar, Literal
 
 import strawberry
-from pydantic import BaseModel, BeforeValidator, ConfigDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
-from factkit.facts import Fact
-from optikit.path import LightPathModel, said
+from ctkit.recorded import CtRecordingModel
+from emkit.recorded import EmRecordingModel
+from factkit.facts import SLOT, Fact
+from factkit.route import detectors
+from mrkit.recorded import MrRecordingModel
+from optikit.path import Changer, LightPathModel, said
 
 
 @strawberry.enum(
-    description="What sort of instrument recorded a dataset. LIGHT_PATH: A microscope, as what its light went through"
+    description="What sort of instrument recorded a dataset. LIGHT_PATH: A microscope, as what its light went through. MR: A magnetic resonance scanner and the sequence it played. EM: An electron microscope. CT: An X-ray computed tomography scanner"
 )
 class InstrumentKind(str, Enum):
     LIGHT_PATH = "LIGHT_PATH"
+    MR = "MR"
+    EM = "EM"
+    CT = "CT"
 
 
-class LightPathInstrument(BaseModel):
-    """A microscope. A second kind of instrument makes this the member of a union."""
+class Instrument(BaseModel, ABC):
+    """A member of the union: a `kind`, and the one field holding the instrument."""
 
     model_config = ConfigDict(extra="forbid")
+
+    #: The field that holds it.
+    holder: ClassVar[str]
+
+    @property
+    def held(self) -> Any:  # noqa: ANN401 -- each member's own model
+        """The instrument itself."""
+        return getattr(self, self.holder)
+
+    @property
+    def held_as(self) -> InstrumentKind:
+        """Its kind."""
+        return next(k for k, m in INSTRUMENT_MEMBERS.items() if isinstance(self, m))
+
+    @abstractmethod
+    def named(self) -> Iterable[tuple[str, str]]:
+        """Every id a fact can be about, and the fact kind it is."""
+
+    @abstractmethod
+    def listening(self) -> frozenset[str]:
+        """The parts that can have recorded a position."""
+
+    def axes(self) -> Iterable[str]:
+        """The axes of the dataset it names."""
+        return ()
+
+    def choices(self) -> dict[str, dict[str, frozenset[str]]]:
+        """What a part's setting may name, by the part's id and the setting."""
+        return {}
+
+    @model_validator(mode="after")
+    def _ids_are_unique(self) -> "Instrument":
+        ids = [part for part, _ in self.named()]
+        twice = sorted({part for part in ids if ids.count(part) > 1})
+        if twice:
+            raise ValueError(f"A fact names a part by its id, but {twice} repeat.")
+        return self
+
+
+class LightPathInstrument(Instrument):
+    """A microscope."""
+
+    holder = "light_path"
 
     kind: Literal[InstrumentKind.LIGHT_PATH] = InstrumentKind.LIGHT_PATH
     light_path: LightPathModel
 
+    def named(self) -> Iterator[tuple[str, str]]:
+        """Every element, the ones a changer holds included."""
+        for element in self.light_path.walk():
+            yield element.id, element.kind.value
+
+    def listening(self) -> frozenset[str]:
+        """The detectors."""
+        return detectors(self.light_path)
+
+    def choices(self) -> dict[str, dict[str, frozenset[str]]]:
+        """The slots of each changer."""
+        return {
+            element.id: {SLOT: frozenset(slot.name for slot in element.slots)}
+            for element in self.light_path.walk()
+            if isinstance(element, Changer) and element.slots is not None
+        }
+
+
+#: A part no kind fits is the same kind of fact on every instrument.
+_CUSTOM = "CUSTOM"
+
+
+class _Machine(Instrument):
+    """An instrument whose fact kinds are its parts' kinds, prefixed by its own."""
+
+    def named(self) -> Iterator[tuple[str, str]]:
+        prefix = self.holder.upper()
+        for part, kind in self.held.named():
+            name = getattr(kind, "value", kind)
+            yield part, name if name == _CUSTOM else f"{prefix}_{name}"
+
+    def listening(self) -> frozenset[str]:
+        return frozenset(self.held.listening())
+
+    def axes(self) -> Iterable[str]:
+        return self.held.axes()
+
+
+class MrInstrument(_Machine):
+    """An MR scanner and the sequence it played."""
+
+    holder = "mr"
+
+    kind: Literal[InstrumentKind.MR] = InstrumentKind.MR
+    mr: MrRecordingModel
+
+
+class EmInstrument(_Machine):
+    """An electron microscope."""
+
+    holder = "em"
+
+    kind: Literal[InstrumentKind.EM] = InstrumentKind.EM
+    em: EmRecordingModel
+
+
+class CtInstrument(_Machine):
+    """A CT scanner."""
+
+    holder = "ct"
+
+    kind: Literal[InstrumentKind.CT] = InstrumentKind.CT
+    ct: CtRecordingModel
+
+
+#: Each kind's strict member, by its kind.
+INSTRUMENT_MEMBERS: dict[InstrumentKind, type[Instrument]] = {
+    InstrumentKind.LIGHT_PATH: LightPathInstrument,
+    InstrumentKind.MR: MrInstrument,
+    InstrumentKind.EM: EmInstrument,
+    InstrumentKind.CT: CtInstrument,
+}
+
+
+def stored_instrument(kind: str, content: Any) -> Instrument:  # noqa: ANN401 -- stored JSON
+    """The member a recording was stored as."""
+    member = INSTRUMENT_MEMBERS[InstrumentKind(kind)]
+    return member.model_validate({"kind": kind, member.holder: content})
+
 
 #: As sent: flat GraphQL inputs, read into the strict members.
-RecordedWithSent = Annotated[LightPathInstrument, BeforeValidator(said)]
+RecordedWith = Annotated[
+    LightPathInstrument | MrInstrument | EmInstrument | CtInstrument,
+    Field(discriminator="kind"),
+]
+RecordedWithSent = Annotated[RecordedWith, BeforeValidator(said)]
 FactSent = Annotated[Fact, BeforeValidator(said)]

@@ -23,6 +23,7 @@ from kanne_server.scalars import (
     generic_quantity_string,
     generic_quantity_struct,
     get_registry,
+    parse_generic_quantity,
 )
 
 #: More than this is an array: it belongs in a dataset, named by a LOOKUP.
@@ -90,6 +91,8 @@ class Takes:
     """What a setting is given as."""
 
     quantity: type[PintQuantity] | None = None
+    #: Or what a quantity of no scalar of its own looks like: '1000 s/mm**2' for a b-value.
+    like: str | None = None
     number: bool = False
     whole: bool = False
     text: bool = False
@@ -104,6 +107,8 @@ class Takes:
         """What it takes, for a message."""
         if self.quantity is not None:
             return f"a quantity in a unit like {self.quantity.reference_unit}"
+        if self.like is not None:
+            return f"a quantity like {self.like!r}"
         if self.text:
             return "a text"
         if self.flag:
@@ -134,6 +139,8 @@ class Takes:
                 return float(parse(said))
             except Exception as error:
                 raise ValueError(f"takes {self.says()}, not {said!r}") from error
+        if self.like is not None:
+            return self._in_base_units(said)
         if scalar.unit not in (None, "dimensionless"):
             raise ValueError(f"takes {self.says()}, not {said!r}")
         if self.whole and not float(scalar.number).is_integer():
@@ -145,6 +152,12 @@ class Takes:
         if self.most is not None and scalar.number > self.most:
             raise ValueError(f"is at most {self.most:g}, not {scalar.number:g}")
         return float(scalar.number)
+
+    def _in_base_units(self, said: object) -> float:
+        given, wanted = parse_generic_quantity(said), parse_generic_quantity(self.like)
+        if given.dimensionality != wanted.dimensionality:
+            raise ValueError(f"takes {self.says()}, not {said!r}")
+        return float(given.to_base_units().magnitude)
 
 
 @dataclass(frozen=True)

@@ -10,8 +10,11 @@ import strawberry
 
 from core.input_unions import union_member_input
 from core.inputs import SliceInput
-from factkit.facts import FACT_MEMBERS, SETTINGS, FactKind
-from factkit.recorded import InstrumentKind, LightPathInstrument
+from ctkit.inputs import CtRecordingInput
+from emkit.inputs import EmRecordingInput
+from emkit.models import Signal
+from factkit.facts import FACT_MEMBERS, SETTINGS, VENDOR_NAMED, FactKind
+from factkit.recorded import INSTRUMENT_MEMBERS, InstrumentKind
 from factkit.values import (
     ConstantValue,
     FactValueKind,
@@ -23,6 +26,7 @@ from factkit.values import (
     SumValue,
 )
 from kanne_server import scalars
+from mrkit.inputs import MrRecordingInput
 from optikit.inputs import LightPathInput
 
 
@@ -112,7 +116,7 @@ class NamedSettingInput:
 
 #: What each setting is, for the kinds that have it.
 _SAID = {
-    "in_beam": "Whether the light went through it; out, the light goes on as if it were not there",
+    "in_beam": "Whether the light, or the beam, went through it; out, it goes on as if the part were not there",
     "on": "Whether it gave light",
     "wavelength": "The wavelength it was tuned to",
     "power": "Its power. At zero it gave no light",
@@ -127,31 +131,83 @@ _SAID = {
     "band_max": "Where the band it let through ends",
     "transmission": "The fraction let through, 0-1",
     "zoom": "The scan zoom",
-    "dwell_time": "The time spent on a pixel",
+    "dwell_time": "The time spent on a pixel of a scan",
     "averaging": "How often a line or frame was averaged",
     "bidirectional": "Whether it scanned both ways",
     "diameter": "Its diameter",
     "inner_diameter": "Up to where a ring blocks the light",
-    "angle": "How it was turned, or which way a modulator's stripes run",
+    "angle": "How it was turned, or which way a modulator's stripes run. A gantry's, for projections, runs along their axis",
     "period": "From one stripe to the next, at the sample",
     "phase": "How far the stripes were shifted; 360 deg is one period",
     "frequency": "How fast it switched the beam",
-    "exposure": "Its exposure",
+    "exposure": "Its exposure, as a time: per image, or per projection or rotation",
     "gain": "Its gain",
     "offset": "Its offset",
-    "voltage": "Its voltage",
+    "voltage": "Its voltage: a detector's, or what a source or a tube accelerated through, e.g. '300 kV'",
     "binning": "Its binning",
     "gate_delay": "When its gate opened, within each laser period",
     "gate_width": "How long its gate was open",
     "dead_time": "How long it is blind after a photon",
     "time_resolution": "How finely a photon's arrival was timed",
-    "temperature": "The temperature around it",
+    "temperature": "Its temperature, or that around it",
     "humidity": "The relative humidity around it, 0-1",
     "co2": "The fraction of CO2 around it",
     "x": "Where it was along x, as the stage reads",
     "y": "Where it was along y, as the stage reads",
     "z": "Where it was along z, as the stage reads",
     "slot": "The slot it was at, by its name",
+    # An MR sequence, its steps and coils
+    "repetition_time": "From one excitation to the next: TR",
+    "imaging_frequency": "The resonance frequency imaged at",
+    "averages": "How often the signal was averaged",
+    "in_plane_acceleration": "The in-plane parallel imaging factor",
+    "multiband_factor": "How many slices were excited at once",
+    "at": "When its centre was, from the centre of the first excitation. A readout's is its echo: TE. An inversion's is before zero: -TI",
+    "duration": "How long it took. A readout's runs along phase encoding, from its first echo to its last",
+    "flip_angle": "The pulse's flip angle",
+    "thickness": "The thickness excited: a slice, or a slab",
+    "b_value": "How strongly it weighted diffusion, e.g. '1000 s/mm**2'. '0 s/mm**2': not at all",
+    "direction_x": "The x of the unit gradient direction, in SCANNER space and not the image's",
+    "direction_y": "The y of the unit gradient direction, in SCANNER space and not the image's",
+    "direction_z": "The z of the unit gradient direction, in SCANNER space and not the image's",
+    "gradient_duration": "How long each gradient lobe lasted (delta)",
+    "gradient_separation": "The time between the lobes' leading edges (big delta)",
+    "pixel_bandwidth": "The readout bandwidth per pixel, e.g. '240 Hz'",
+    "echo_train_length": "How many k-space lines were read per excitation",
+    "partial_fourier_fraction": "The part of k-space that was read, 0.5 to 1, e.g. 0.75 for 6/8",
+    "used": "Whether it was used",
+    # An electron microscope
+    "pressure": "The pressure in its chamber",
+    "current": "The current of its beam, e.g. '50 pA', or of its tube, e.g. '250 mA'",
+    "defocus": "How far out of focus it was; negative is underfocus",
+    "working_distance": "From the lens to the specimen",
+    "convergence_angle": "The half-angle of the beam's cone at the specimen",
+    "magnification": "The nominal magnification",
+    "camera_length": "The camera length of a diffraction pattern",
+    "energy_loss": "The energy loss at the centre of its window, e.g. '20 eV'. '0 eV' keeps the zero-loss peak",
+    "energy_width": "How wide its window was",
+    "signal": f"What it heard: {', '.join(signal.value for signal in Signal)}",
+    "inner_angle": "The smallest scattering angle it collected",
+    "outer_angle": "The largest scattering angle it collected",
+    "frames": "How many frames were taken in one exposure",
+    "counting": "Whether it counted single electrons",
+    "tilt": "Its tilt: a stage's first (alpha), or a gantry's",
+    "second_tilt": "Its second tilt (beta)",
+    "rotation": "How it was turned in its plane",
+    "bias": "The specimen's own voltage, negative where it slows the beam",
+    "dose": "The dose it took, e.g. '40 e/angstrom**2'",
+    "dose_rate": "The dose it took per time, e.g. '5 e/angstrom**2/s'",
+    "section_thickness": "What was taken off between one section and the next",
+    # A CT scanner
+    "dose_index": "The volume CT dose index (CTDIvol), e.g. '12 mGy'",
+    "charge": "The tube current-time product, e.g. '125 mA*s'",
+    "focal_spot": "The size of its focal spot",
+    "source_to_detector": "From the X-ray source to the detector",
+    "source_to_isocenter": "From the X-ray source to the rotation axis",
+    "pitch": "The spiral pitch factor: table feed per rotation over the total collimation",
+    "kernel": "The reconstruction kernel as the scanner named it, e.g. 'B30f'",
+    "slice_thickness": "The nominal thickness of a slice. Not from one slice to the next: that is the voxel size, an edge",
+    "projections": "How many projections the volume was computed from",
 }
 
 
@@ -178,7 +234,7 @@ def _flat() -> type:
         ),
         "value": strawberry.field(
             default=None,
-            description="(LABEL) What the data at each position is called. (RECORDED_BY) The id of the detector that recorded it",
+            description="(LABEL) What the data at each position is called. (RECORDED_BY) The id of the detector, or receiving coil, that recorded it",
         ),
         "start": strawberry.field(
             default=None,
@@ -193,7 +249,8 @@ def _flat() -> type:
             description="(ACQUIRED) How long each position took. Left out: not known",
         ),
         "settings": strawberry.field(
-            default=None, description="(CUSTOM) Settings under the vendor's own names"
+            default=None,
+            description=f"({', '.join(kind.value for kind in VENDOR_NAMED)}) Settings under the vendor's own names",
         ),
     }
     for name, kinds in having.items():
@@ -213,13 +270,25 @@ FactInput = _flat()
 
 
 @strawberry.input(
-    description="What a dataset was recorded with: what was there and how it was connected. How it was set is in `facts`"
+    description='What a dataset was recorded with: what was there and how it was connected. How it was set is in `facts`. The member inputs annotated `@unionElementOf(union: "RecordedWithInput")` say which field each kind reads'
 )
 class RecordedWithInput:
     kind: InstrumentKind = strawberry.field(description="What sort of instrument")
     light_path: LightPathInput | None = strawberry.field(
         default=None,
         description="(LIGHT_PATH) Every element the light could meet and every way it could go, for the whole dataset. A turret or wheel lists its `slots`. No element has a `config`",
+    )
+    mr: MrRecordingInput | None = strawberry.field(
+        default=None,
+        description="(MR) The scanner and the sequence it played. Every step has an id: TE, TI and flip angle are facts about the steps",
+    )
+    em: EmRecordingInput | None = strawberry.field(
+        default=None,
+        description="(EM) The electron microscope's parts, and the specimen",
+    )
+    ct: CtRecordingInput | None = strawberry.field(
+        default=None,
+        description="(CT) The CT scanner's parts, how it moved, and the reconstruction",
     )
 
 
@@ -253,11 +322,14 @@ fact_union_types: list[type] = [
         )
         for kind, member in FACT_MEMBERS.items()
     ),
-    union_member_input(
-        "RecordedWithInput",
-        RecordedWithInput,
-        LightPathInstrument,
-        "LightPathInstrumentInput",
-        InstrumentKind.LIGHT_PATH.value,
+    *(
+        union_member_input(
+            "RecordedWithInput",
+            RecordedWithInput,
+            member,
+            f"{member.__name__}Input",
+            kind.value,
+        )
+        for kind, member in INSTRUMENT_MEMBERS.items()
     ),
 ]

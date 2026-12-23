@@ -13,8 +13,11 @@ from kante.context import HttpContext
 from core import enums, models
 from core.logic import instrument as instrument_logic
 from core.logic import lens_names, vouch
+from factkit.facts import Settled
+from factkit.route import path_at
 from factkit.values import LinearValue, PiecesValue
 from mikro_server.schema import schema
+from optikit.path import LightPathModel
 from tests import seed
 
 AXES = [
@@ -822,3 +825,30 @@ def test_a_step_between_temperature_scales_is_refused(start: str, step: str) -> 
     """2 degC more is not 275 K more."""
     with pytest.raises(ValueError, match="ambiguous"):
         LinearValue.model_validate({"axis": "z", "start": start, "step": step})
+
+
+def test_a_way_with_pieces_taken_out() -> None:
+    """Nothing left is no path, and light never goes straight back where it came from."""
+    alone = LightPathModel.model_validate({"elements": [{"id": "l", "kind": "LASER"}]})
+    assert path_at(alone, {"l": Settled(on=False)}, None) is None
+
+    there_and_back = [
+        edge(source, target)
+        for one, other in (("stage", "lens"), ("lens", "cube"))
+        for source, target in ((one, other), (other, one))
+    ]
+    scope = LightPathModel.model_validate(
+        {
+            "elements": [
+                {"id": "stage", "kind": "STAGE"},
+                {"id": "lens", "kind": "OBJECTIVE"},
+                {"id": "cube", "kind": "FILTER"},
+            ],
+            "edges": there_and_back,
+        }
+    )
+    out = Settled(in_beam=False)
+    left = path_at(scope, {"cube": out, "lens": out}, None)
+    assert left is not None
+    assert [element.id for element in left.elements] == ["stage"]
+    assert left.edges == []
