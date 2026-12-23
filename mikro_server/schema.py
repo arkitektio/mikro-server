@@ -1266,7 +1266,7 @@ class Mutation:
     )
     state_facts = mutation(
         resolver=mutations.state_facts,
-        description="Say how the parts a dataset was recorded with were set, or correct it. Refused on data computed from other data",
+        description="Say what is true along a dataset's axes, or correct it: what its positions are called, when each was acquired, and how the parts it was recorded with were set. Data computed from other data takes a LABEL only",
     )
     set_default_scene = mutation(
         resolver=mutations.set_default_scene,
