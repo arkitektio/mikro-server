@@ -1,4 +1,4 @@
-"""What a dataset was recorded with, and how each part was set: stored once, read anywhere.
+"""What a dataset was recorded with, and what is true along its axes: stored once, read anywhere.
 
 The recording has the parts and every way the light could go. A fact has one part's settings,
 each a value over the dataset's axes. What held at one position, and which way the light went
@@ -9,38 +9,30 @@ from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from django.db import transaction
-from pydantic import TypeAdapter
 
-from core import models
-from core.logic import derivation_key
+from core import derived, models
+from core.logic import derivation_key, lens_names
 from core.logic import light_path as light_path_logic
 from factkit.facts import (
-    FACT_MEMBERS,
-    SETTINGS,
+    OF_THE_DATA,
+    PARTLESS,
     SLOT,
     VALUE,
     FactKind,
+    Moment,
     Settled,
     check,
+    fact_of,
+    moment_at,
+    read_values,
     settle,
 )
 from factkit.recorded import InstrumentKind
 from factkit.route import detectors, path_at
-from factkit.values import FactValue
 from optikit.path import Changer, LightPathModel
 
 if TYPE_CHECKING:
     from authentikate.models import Organization
-
-_VALUE: TypeAdapter[Any] = TypeAdapter(FactValue)
-
-
-def extent_of(dataset: models.ArrayDataset) -> dict[str, tuple[int, int]]:
-    """Every axis of a dataset, from its first position to past its last."""
-    return {
-        name: (0, size)
-        for name, size in zip(dataset.axis_names, dataset.shape_list, strict=True)
-    }
 
 
 def _path(recording: models.Recording) -> LightPathModel:
@@ -97,7 +89,7 @@ def _look_up(
                 raise ValueError(f"There is no array dataset {lookup.dataset}.")
             if held.pk == dataset.pk:
                 raise ValueError("A dataset cannot be looked up in itself.")
-            sizes = {axis: stop for axis, (_, stop) in extent_of(held).items()}
+            sizes = {axis: stop for axis, (_, stop) in held.extent.items()}
             for axis, size in sizes.items():
                 have = extent.get(axis)
                 if have is None or have[1] - have[0] != size:
@@ -107,18 +99,6 @@ def _look_up(
             lookup.along = list(sizes)
             found.setdefault(name, []).append(held)
     return found
-
-
-def _whole(kind: FactKind, part: str, values: Mapping[str, Any]) -> Any:  # noqa: ANN401 -- as above
-    """A stored fact as its strict member again."""
-    known = {VALUE} if kind is FactKind.RECORDED_BY else set(SETTINGS[kind])
-    data: dict[str, Any] = {k: v for k, v in values.items() if k in known}
-    own = [{"name": k, "value": v} for k, v in values.items() if k not in known]
-    if own:
-        data["settings"] = own
-    if kind is not FactKind.RECORDED_BY:
-        data["part"] = part
-    return FACT_MEMBERS[kind].model_validate({"kind": kind.value, **data})
 
 
 def assert_acquired(dataset: models.ArrayDataset) -> None:
@@ -132,49 +112,81 @@ def assert_acquired(dataset: models.ArrayDataset) -> None:
 def state(
     organization: "Organization", dataset: models.ArrayDataset, facts: Iterable[Any]
 ) -> list[models.Fact]:
-    """Store what is said of a dataset's parts. A setting said before is replaced, whole."""
-    assert_acquired(dataset)
-    recording = models.Recording.objects.filter(dataset=dataset).first()
-    if recording is None:
-        raise ValueError(
-            f"Nobody said what '{dataset.name}' was recorded with: `facts` are about the parts of its `recordedWith`."
-        )
-    path, extent = _path(recording), extent_of(dataset)
-    kinds = {element.id: element.kind.value for element in path.walk()}
-    choices, stored = _choices(path), []
-    said: set[str] = set()
+    """Store facts about a dataset. A setting said before is replaced, whole.
+
+    Data computed from other data may be given a LABEL: its channels can be its own. What
+    recorded it, and when, is its source's.
+    """
+    facts = list(facts)
+    if any(fact.kind is not FactKind.LABEL for fact in facts):
+        assert_acquired(dataset)
+    kinds: dict[str, str] = {}
+    choices: dict[str, dict[str, frozenset[str]]] = {}
+    seeing: frozenset[str] = frozenset()
+    if any(fact.kind not in OF_THE_DATA for fact in facts):
+        recording = models.Recording.objects.filter(dataset=dataset).first()
+        if recording is None:
+            raise ValueError(
+                f"Nobody said what '{dataset.name}' was recorded with: facts about parts are about those of its `recordedWith`."
+            )
+        path = _path(recording)
+        kinds = {element.id: element.kind.value for element in path.walk()}
+        choices, seeing = _choices(path), detectors(path)
+
+    extent, stored = dataset.extent, []
+    said: set[tuple[FactKind, str]] = set()
     with transaction.atomic():
         for fact in facts:
-            part = getattr(fact, "part", "")
-            if part in said:
+            kind, part = fact.kind, getattr(fact, "part", "")
+            if (kind, part) in said:
                 raise ValueError(
-                    f"Two facts are about {part or 'which detector recorded'!r}: put its settings in one."
+                    f"Two facts are about {repr(part) if part else kind.value}: put them in one."
                 )
-            said.add(part)
-            if part and kinds.get(part) != fact.kind.value:
+            said.add((kind, part))
+            if part and kinds.get(part) != kind.value:
                 has = f"is a {kinds[part]}" if part in kinds else "is not one of them"
                 raise ValueError(
-                    f"A fact is about the {fact.kind.value} {part!r}, which {has}: the dataset was recorded with {sorted(kinds)}."
+                    f"A fact is about the {kind.value} {part!r}, which {has}: the dataset was recorded with {sorted(kinds)}."
                 )
-            row = models.Fact.objects.select_for_update().filter(
-                dataset=dataset, kind=fact.kind.value, part=part
-            ).first() or models.Fact(dataset=dataset, kind=fact.kind.value, part=part)
-            fresh = {name: _dump(c.value) for name, c in check(fact, extent).items()}
-            whole = _whole(fact.kind, part, {**(row.values or {}), **fresh})
-            lookups = _look_up(organization, dataset, whole, extent)
-            allowed = choices.get(part) or {VALUE: detectors(path)}
-            checked = check(whole, extent, allowed)
-            row.values = {name: _dump(c.value) for name, c in checked.items()}
-            row.bounds = {n: list(c.bounds) for n, c in checked.items() if c.bounds}
-            row.save()
-            row.lookups.all().delete()
-            models.FactLookup.objects.bulk_create(
-                models.FactLookup(fact=row, setting=name, dataset=held)
-                for name, several in lookups.items()
-                for held in several
+            allowed = {VALUE: seeing} if kind is FactKind.RECORDED_BY else None
+            stored.append(
+                _store(organization, dataset, fact, extent, choices.get(part, allowed))
             )
-            stored.append(row)
+    if any(fact.kind is FactKind.ACQUIRED for fact in facts):
+        derived.request(dataset)
+    if any(fact.kind is FactKind.LABEL for fact in facts):
+        lens_names.refresh_container(dataset)
     return stored
+
+
+def _store(
+    organization: "Organization",
+    dataset: models.ArrayDataset,
+    fact: Any,  # noqa: ANN401 -- any member of FACT_MEMBERS
+    extent: Mapping[str, tuple[int, int]],
+    choices: Mapping[str, frozenset[str]] | None,
+) -> models.Fact:
+    """Write one fact, over what was said of the same part before."""
+    kind, part = fact.kind, getattr(fact, "part", "")
+    row = models.Fact.objects.select_for_update().filter(
+        dataset=dataset, kind=kind.value, part=part
+    ).first() or models.Fact(dataset=dataset, kind=kind.value, part=part)
+    whole = fact
+    if row.pk is not None and kind not in PARTLESS:
+        fresh = {name: _dump(c.value) for name, c in check(fact, extent).items()}
+        whole = fact_of(kind, part, {**row.values, **fresh})
+    lookups = _look_up(organization, dataset, whole, extent)
+    checked = check(whole, extent, choices)
+    row.values = {name: _dump(c.value) for name, c in checked.items()}
+    row.bounds = {name: list(c.bounds) for name, c in checked.items() if c.bounds}
+    row.save()
+    row.lookups.all().delete()
+    models.FactLookup.objects.bulk_create(
+        models.FactLookup(fact=row, setting=name, dataset=held)
+        for name, several in lookups.items()
+        for held in several
+    )
+    return row
 
 
 def _dump(value: Any) -> dict[str, Any]:  # noqa: ANN401 -- any member of FactValue
@@ -185,13 +197,13 @@ def _dump(value: Any) -> dict[str, Any]:  # noqa: ANN401 -- any member of FactVa
 
 
 def values_of(fact: models.Fact) -> dict[str, Any]:
-    """A stored fact's settings, as the values they are."""
-    return {n: _VALUE.validate_python(v) for n, v in fact.values.items()}
+    """A stored fact's settings, as values that can be asked for a position."""
+    return read_values(fact.values)
 
 
 def position_in(dataset: models.ArrayDataset, at: Mapping[str, int]) -> dict[str, int]:
     """A position, held against the axes a dataset has."""
-    extent = extent_of(dataset)
+    extent = dataset.extent
     for axis, index in at.items():
         if axis not in extent:
             raise ValueError(f"'{dataset.name}' has no axis {axis!r}: {list(extent)}.")
@@ -206,11 +218,21 @@ def settled_at(
     dataset: models.ArrayDataset, at: Mapping[str, int]
 ) -> dict[str, Settled]:
     """How every part was set at one position, by its id. Which detector recorded is at ''."""
-    extent, position = extent_of(dataset), position_in(dataset, at)
+    extent, position = dataset.extent, position_in(dataset, at)
     return {
         fact.part: settle(FactKind(fact.kind), values_of(fact), position, extent)
         for fact in dataset.facts.all()  # pyright: ignore[reportAttributeAccessIssue]
+        if fact.kind not in OF_THE_DATA
     }
+
+
+def moment_of(dataset: models.ArrayDataset, at: Mapping[str, int]) -> Moment | None:
+    """When one position was acquired. None: nobody stated it as a fact."""
+    position = position_in(dataset, at)
+    fact = models.Fact.objects.filter(
+        dataset=dataset, kind=FactKind.ACQUIRED.value
+    ).first()
+    return fact and moment_at(values_of(fact), position, dataset.extent)
 
 
 def recorded_path(recording: models.Recording) -> LightPathModel:

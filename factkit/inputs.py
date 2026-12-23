@@ -4,6 +4,8 @@ GraphQL has no input unions, so a value and a fact are flat inputs with a `kind`
 kind reads is published beside them (:mod:`core.input_unions`), off the strict models.
 """
 
+import datetime
+
 import strawberry
 
 from core.input_unions import union_member_input
@@ -153,17 +155,32 @@ def _flat() -> type:
         "kind": FactKind,
         "part": strawberry.ID | None,
         "value": FactValueInput | None,
+        "start": datetime.datetime | None,
+        "delays": list[FactValueInput] | None,
+        "lasting": FactValueInput | None,
         "settings": list[NamedSettingInput] | None,
     }
     fields: dict[str, object] = {
-        "kind": strawberry.field(description="The kind of the part it is about"),
+        "kind": strawberry.field(description="What it is about"),
         "part": strawberry.field(
             default=None,
-            description="The part's id in `recordedWith`. Left out only for RECORDED_BY",
+            description="The part's id in `recordedWith`. Left out for LABEL, ACQUIRED and RECORDED_BY",
         ),
         "value": strawberry.field(
             default=None,
-            description="(RECORDED_BY) The id of the detector that recorded each position",
+            description="(LABEL) What the data at each position is called. (RECORDED_BY) The id of the detector that recorded it",
+        ),
+        "start": strawberry.field(
+            default=None,
+            description="(ACQUIRED) When the delays count from, with a time zone",
+        ),
+        "delays": strawberry.field(
+            default=None,
+            description="(ACQUIRED) How much later than `start` each position was. They add up, so say one per axis: 2 s per frame, and 100 ms per slice",
+        ),
+        "lasting": strawberry.field(
+            default=None,
+            description="(ACQUIRED) How long each position took. Left out: not known",
         ),
         "settings": strawberry.field(
             default=None, description="(CUSTOM) Settings under the vendor's own names"
@@ -178,7 +195,7 @@ def _flat() -> type:
     body = {**fields, "__annotations__": annotations, "__module__": __name__}
     return strawberry.input(
         type("FactInput", (), body),
-        description='How one part was set, over the whole dataset: every setting is a value over the axes. Leave out what nobody knows. The member inputs annotated `@unionElementOf(union: "FactInput")` say which settings each kind has',
+        description='What the data is called, when it was acquired, or how one part was set, over the whole dataset: every setting is a value over the axes. Leave out what nobody knows. The member inputs annotated `@unionElementOf(union: "FactInput")` say which settings each kind has',
     )
 
 
@@ -214,9 +231,7 @@ fact_union_types: list[type] = [
             "FactInput",
             FactInput,
             member,
-            "RecordedByFactInput"
-            if kind is FactKind.RECORDED_BY
-            else member.__name__.replace("Settings", "FactInput"),
+            f"{member.__name__.removesuffix('Settings')}FactInput",
             kind.value,
         )
         for kind, member in FACT_MEMBERS.items()

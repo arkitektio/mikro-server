@@ -45,6 +45,7 @@ from ctkit.inputs import CtStateInput
 from ctkit.models import CtStateInputModel, CtStateModel
 from emkit.inputs import EmStateInput
 from emkit.models import EmStateInputModel, EmStateModel
+from factkit.facts import OF_THE_DATA
 from factkit.inputs import FactInput, RecordedWithInput
 from factkit.recorded import FactSent, LightPathInstrument, RecordedWithSent
 from mrkit.inputs import MrStateInput
@@ -544,9 +545,11 @@ class CreateDatasetInputModel(BaseModel):
 
     @model_validator(mode="after")
     def _facts_are_about_something(self) -> "CreateDatasetInputModel":
-        if self.facts and self.recorded_with is None:
+        facts: list[Any] = self.facts or []
+        about_parts = any(fact.kind not in OF_THE_DATA for fact in facts)
+        if about_parts and self.recorded_with is None:
             raise ValueError(
-                "`facts` say how the parts of `recordedWith` were set: state both."
+                "`facts` about parts say how those of `recordedWith` were set: state both."
             )
         return self
 
@@ -557,6 +560,7 @@ class CreateDerivedDatasetInputModel(DerivedSources):
     key: str
     axes: list[AxisInputModel]
     anchors: list[CoordinateAnchorInputModel] | None = None
+    facts: list[FactSent] | None = None
 
 
 @prose_errors
@@ -604,7 +608,7 @@ class CreateArrayDatasetInput:
     )
     facts: list[FactInput] | None = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
         default=None,
-        description="How the parts of `recordedWith` were set, one entry per part, each setting a value over the axes: constant, in steps, listed, in pieces, or read from an array dataset. Leave out what nobody knows",
+        description="What is true along its axes: what its positions are called (LABEL), when each was acquired (ACQUIRED), and one entry per part of `recordedWith` saying how it was set. Each setting is a value over the axes: constant, in steps, listed, in pieces, or read from an array dataset. Leave out what nobody knows",
     )
 
 
@@ -639,6 +643,10 @@ class CreateDerivedArrayDatasetInput:
     anchors: list[CoordinateAnchorInput] | None = strawberry.field(
         default=None,
         description="Optional coordinate anchors, as on `createArrayDataset`",
+    )
+    facts: list[FactInput] | None = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
+        default=None,
+        description="What its positions are called, as one LABEL. What recorded it, and when, is its source's",
     )
 
 
@@ -836,6 +844,7 @@ def create_derived_array_dataset(
         name=derivation_key.derived_name(info, model.key, model.derived_from),
         derived_from=model.derived_from,
         key=model.key,
+        facts=model.facts,
         origin=model.origin,
     )
 
@@ -988,10 +997,10 @@ def _create_array_dataset(
 
     if recorded_with is not None:
         facts_logic.record(dataset.organization, dataset, recorded_with.light_path)
-        facts_logic.state(dataset.organization, dataset, facts or [])
 
-    # One derivation for every anchor stated, not one per spoke (core.derived).
+    # One derivation for all that is stated, not one per fact or spoke (core.derived).
     with derived.deferred():
+        facts_logic.state(dataset.organization, dataset, facts or [])
         for anchor in model.anchors or []:
             coordinate_anchor = _get_or_create_anchor(dataset, anchor.axis_anchors)
             _write_anchor_spokes(coordinate_anchor, anchor, axis_specs=axis_specs)
@@ -1626,7 +1635,7 @@ class StateFactsInputModel(BaseModel):
 @prose_errors
 @kante.pydantic_input(
     StateFactsInputModel,
-    description="Input for saying, or correcting, how the parts of a dataset were set",
+    description="Input for saying, or correcting, what is true along a dataset's axes",
 )
 class StateFactsInput:
     dataset: strawberry.ID = strawberry.field(description="The array dataset's id")
@@ -1636,13 +1645,13 @@ class StateFactsInput:
     )
     facts: list[FactInput] = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
         default_factory=list,
-        description="How its parts were set. A setting stated before is replaced, over the whole dataset; one left out stays as it is",
+        description="What its positions are called, when they were acquired, and how its parts were set. A part's setting stated before is replaced, over the whole dataset, and one left out stays; a LABEL or an ACQUIRED is replaced as a whole. Data computed from other data takes a LABEL only",
     )
 
 
 @transaction.atomic
 def state_facts(info: Info, input: StateFactsInput) -> types.ArrayDataset:
-    """Say how a dataset's parts were set, after it was made."""
+    """Say what is true along a dataset's axes, after it was made."""
     model = input.to_pydantic()
     dataset = get_for_org(models.ArrayDataset, info, id=model.dataset)
     organization = dataset.organization

@@ -108,7 +108,7 @@ from rigkit.types import RigStateGraph
 if TYPE_CHECKING:
     # The picker, sparse and table types below are lazy annotations for the same reason.
     from core.types.column_options import ColorByOption
-    from core.types.facts import Fact, FactAt, Recording
+    from core.types.facts import Fact, FactAt, MomentAt, Recording
 
     # Only for the lazy annotation on the file-link fields below; importing it at runtime
     # would be a cycle, since `core.types.file_link` references this module in return.
@@ -378,12 +378,12 @@ class ArrayDataset(OrgScoped):
 
     facts: list[Annotated["Fact", strawberry.lazy("core.types.facts")]] = (
         kante.django_field(
-            description="How the parts of `recording` were set, one entry per part, each setting a value over the axes"
+            description="What is true along its axes: what it is called, when it was acquired, and how each part of `recording` was set"
         )
     )
 
     @kante.django_field(
-        description="How every part was set at one position. An axis left out is named by the settings that need it"
+        description="Every fact at one position. An axis left out is named by the settings that need it"
     )
     def facts_at(
         self, root: models.ArrayDataset, info: Info, at: list[CoordinateInput]
@@ -391,6 +391,16 @@ class ArrayDataset(OrgScoped):
         from core.types.facts import facts_at
 
         return facts_at(root, at_map(at) or {})
+
+    @kante.django_field(
+        description="When one position was acquired: the ACQUIRED fact's `start`, and every delay added. Null when no fact says"
+    )
+    def acquired_at(
+        self, root: models.ArrayDataset, info: Info, at: list[CoordinateInput]
+    ) -> Annotated["MomentAt", strawberry.lazy("core.types.facts")] | None:
+        from core.types.facts import acquired_at
+
+        return acquired_at(root, at_map(at) or {})
 
     created_through_by: User | None = kante.django_field(
         description="The assigner of the creating task, if any"
@@ -1888,7 +1898,7 @@ class Lens:
 
     name: str | None = kante.django_field(
         description=(
-            "What this selection is called, or null when nothing names it: the labels at the positions it pins (a person's `setPositionLabel` over the channel label ingest recorded) "
+            "What this selection is called, or null when nothing names it: the labels at the positions it pins (a person's `setPositionLabel` over a LABEL fact over an anchor's channel label) "
             "and the name of the annotation it was cut to, e.g. 'GFP · nucleus 3'. Derived and kept by the server, never set: naming channel 1 names every lens through channel 1. "
             "No part of the lens' identity, which is its container and its selection. `nameAnchors` says where it comes from"
         )
@@ -1919,7 +1929,7 @@ class Lens:
         description=(
             "The coordinate anchors whose labels make up `name`, in the order they appear in it: those of the container whose every pinned axis this lens holds to the same position, "
             "the most specific only. Each carries the person's `positionLabel` and the recorded `channelLabel`; the first that says something is the one used. Empty for a lens no "
-            "position names, and for a kind whose container carries no anchors"
+            "position names or a LABEL fact does, and for a kind whose container carries no anchors"
         )
     )
     def name_anchors(self, info: Info) -> list["CoordinateAnchor"]:
@@ -1931,9 +1941,10 @@ class Lens:
         pinned = coords_logic.pins(real.selection)
         if not pinned or type(real) not in lens_names_logic.ANCHOR_FIELD:
             return []
-        return lens_names_logic.holding_anchors(
-            pinned, lens_names_logic.labelled_anchors(real.container)
+        named = lens_names_logic.holding(
+            pinned, lens_names_logic.labels_of(real.container)
         )
+        return [one.anchor for one in named if one.anchor is not None]  # pyright: ignore[reportReturnType]
 
     created_at: datetime.datetime = kante.django_field(
         description="When this selection was first asked for; a whole lens, when its container was made"

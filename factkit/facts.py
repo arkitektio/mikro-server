@@ -1,27 +1,47 @@
-"""What was set, per part: one fact for each part of a dataset's `recordedWith`.
+"""What is true along a dataset's axes: its names, its times, and how each part was set.
 
-A fact holds every setting of its part, each a value over the dataset's axes
-(:mod:`factkit.values`). A setting left out is not known.
+A fact holds settings, each a value over the axes (:mod:`factkit.values`). Most are about one
+part of the dataset's `recordedWith`; a LABEL and an ACQUIRED are about the data itself. A
+setting left out is not known.
 """
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta
 from enum import Enum
 from functools import reduce
 from operator import or_
 from typing import Annotated, Any, Literal, Optional
 
 import strawberry
-from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    create_model,
+    field_validator,
+    model_validator,
+)
 
-from factkit.values import Checked, Extent, FactValue, Scalar, Takes, lookups
+from factkit.values import (
+    Checked,
+    ConstantValue,
+    Extent,
+    FactValue,
+    Scalar,
+    Takes,
+    lookups,
+)
 from kanne_server import scalars
 
 
 @strawberry.enum(
-    description="What a fact is about. RECORDED_BY: Which detector recorded each position. Any other: A part of that kind, and how it was set"
+    description="What a fact is about. LABEL: What the data at each position is called, a channel's stain for one. ACQUIRED: When each position was acquired. RECORDED_BY: Which detector recorded each position. Any other: A part of that kind, and how it was set"
 )
 class FactKind(str, Enum):
+    LABEL = "LABEL"
+    ACQUIRED = "ACQUIRED"
     RECORDED_BY = "RECORDED_BY"
     LASER = "LASER"
     LAMP = "LAMP"
@@ -157,9 +177,17 @@ SETTINGS: dict[FactKind, dict[str, Setting]] = {
     kind: own if kind in _ALWAYS_THERE else {IN_BEAM: Setting(_FLAG), **own}
     for kind, own in _OWN.items()
 }
-#: Which detector: a RECORDED_BY's only setting.
+#: The only setting of a RECORDED_BY and of a LABEL.
 VALUE = "value"
-_DETECTORS = Setting(Takes(text=True))
+_NAME = Setting(Takes(text=True))
+#: An ACQUIRED's: when the first of it was, how much later each position, and for how long.
+START, DELAY, LASTING = "start", "delay", "lasting"
+_LATER = _quantity(_TIME)
+
+#: Facts about the data itself, which need no `recordedWith`.
+OF_THE_DATA = (FactKind.LABEL, FactKind.ACQUIRED)
+#: Facts that name no part.
+PARTLESS = (*OF_THE_DATA, FactKind.RECORDED_BY)
 
 
 class _Fact(BaseModel):
@@ -205,8 +233,47 @@ class RecordedBy(_Fact):
     value: FactValue
 
 
+class Label(_Fact):
+    """What the data at each position is called."""
+
+    kind: Literal[FactKind.LABEL] = FactKind.LABEL
+    value: FactValue
+
+
+class Acquired(_Fact):
+    """When each position was acquired: `start`, and every delay that applies to it added."""
+
+    kind: Literal[FactKind.ACQUIRED] = FactKind.ACQUIRED
+    start: datetime
+    delays: list[FactValue] = Field(default_factory=list)
+    lasting: Optional[FactValue] = None  # noqa: UP045 -- as in `_member`
+
+    @field_validator("start")
+    @classmethod
+    def _somewhere(cls, start: datetime) -> datetime:
+        if start.utcoffset() is None:
+            raise ValueError(
+                f"`start` ({start.isoformat()}) has no time zone. State it with an offset, e.g. {start.isoformat()}+00:00 for UTC."
+            )
+        return start
+
+    @model_validator(mode="after")
+    def _one_delay_per_axis(self) -> "Acquired":
+        seen: set[str] = set()
+        for delay in self.delays:
+            again = seen & set(delay.follows())
+            if again:
+                raise ValueError(
+                    f"Two `delays` follow axis {min(again)!r}: put them in one, a LIST or PIECES."
+                )
+            seen |= set(delay.follows())
+        return self
+
+
 #: Each kind's strict member, by its kind.
 FACT_MEMBERS: dict[FactKind, type[_Fact]] = {
+    FactKind.LABEL: Label,
+    FactKind.ACQUIRED: Acquired,
     FactKind.RECORDED_BY: RecordedBy,
     **{kind: _member(kind) for kind in SETTINGS},
 }
@@ -217,8 +284,15 @@ def _about(fact: Any) -> str:  # noqa: ANN401 -- any fact
 
 
 def _stated(fact: Any) -> Iterator[tuple[str, Setting, FactValue]]:  # noqa: ANN401 -- as above
-    if fact.kind is FactKind.RECORDED_BY:
-        yield VALUE, _DETECTORS, fact.value
+    if fact.kind is FactKind.ACQUIRED:
+        yield START, _NAME, ConstantValue(text=fact.start.isoformat())
+        for number, delay in enumerate(fact.delays, 1):
+            yield f"{DELAY}_{number}", _LATER, delay
+        if fact.lasting is not None:
+            yield LASTING, _LATER, fact.lasting
+        return
+    if fact.kind in PARTLESS:
+        yield VALUE, _NAME, fact.value
         return
     for name, setting in SETTINGS[fact.kind].items():
         value = getattr(fact, name)
@@ -252,6 +326,9 @@ def check(
 
 def _pairs(fact: Any, done: Mapping[str, Checked]) -> None:  # noqa: ANN401 -- as above
     """Settings that only mean something together."""
+    lasting = done.get(LASTING)
+    if lasting and lasting.bounds and lasting.bounds[0] < 0:
+        raise ValueError("An ACQUIRED's `lasting` is never less than nothing.")
     if ("band_min" in done) != ("band_max" in done):
         raise ValueError(
             f"The band of {_about(fact)} needs both `band_min` and `band_max`."
@@ -291,7 +368,7 @@ def settle(
 ) -> Settled:
     """What a part's stored settings are at one position."""
     settled = Settled()
-    table = SETTINGS.get(kind, {VALUE: _DETECTORS})
+    table = SETTINGS.get(kind, {VALUE: _NAME})
     for name, value in values.items():
         answer = value.at(position, extent)
         if answer.needs:
@@ -317,6 +394,85 @@ def settle(
     if band is not None and len(band) != 2:
         del settled.config["band"]
     return settled
+
+
+_VALUE: TypeAdapter[Any] = TypeAdapter(FactValue)
+
+
+def read_values(stored: Mapping[str, Any]) -> dict[str, Any]:
+    """Stored settings, as values that can be asked for a position."""
+    return {name: _VALUE.validate_python(value) for name, value in stored.items()}
+
+
+def fact_of(kind: FactKind, part: str, values: Mapping[str, Any]) -> Any:  # noqa: ANN401 -- as above
+    """The strict member of a fact kept as its settings' values by name."""
+    data: dict[str, Any] = {"kind": kind.value}
+    if kind is FactKind.ACQUIRED:
+        data["start"] = values[START]["text"]
+        data["delays"] = [v for k, v in values.items() if k.startswith(DELAY)]
+        data["lasting"] = values.get(LASTING)
+        return Acquired.model_validate(data)
+    if kind in PARTLESS:
+        return FACT_MEMBERS[kind].model_validate({**data, VALUE: values[VALUE]})
+    known = SETTINGS[kind]
+    data |= {"part": part, **{k: v for k, v in values.items() if k in known}}
+    own = [{"name": k, "value": v} for k, v in values.items() if k not in known]
+    if own:
+        data["settings"] = own
+    return FACT_MEMBERS[kind].model_validate(data)
+
+
+#: `Duration` counts in picoseconds.
+_PER_MICROSECOND = 1_000_000
+
+Span = tuple[datetime, datetime]
+
+
+def _later(start: datetime, picoseconds: float) -> datetime:
+    return start + timedelta(microseconds=picoseconds / _PER_MICROSECOND)
+
+
+def span_of(values: Mapping[str, Any], bounds: Mapping[str, list[float]]) -> Span:
+    """From the first moment a stored ACQUIRED says to the last."""
+    start = datetime.fromisoformat(values[START]["text"])
+    delays = [bound for name, bound in bounds.items() if name.startswith(DELAY)]
+    first, last = sum(low for low, _ in delays), sum(high for _, high in delays)
+    return _later(start, first), _later(start, last + bounds.get(LASTING, [0, 0])[1])
+
+
+@dataclass
+class Moment:
+    """When one position was acquired."""
+
+    start: datetime | None = None
+    end: datetime | None = None  # None: not known how long it lasted
+    needs: tuple[str, ...] = ()
+
+
+def moment_at(
+    values: Mapping[str, FactValue], position: Mapping[str, int], extent: Extent
+) -> Moment:
+    """When one position was acquired, off an ACQUIRED's values."""
+    answers = {name: value.at(position, extent) for name, value in values.items()}
+    needs = [axis for answer in answers.values() for axis in answer.needs]
+    known = {
+        name: _LATER.takes.canonical(answer.scalar)
+        for name, answer in answers.items()
+        if name != START and answer.scalar is not None
+    }
+    first = answers[START].scalar
+    delays = [name for name in answers if name.startswith(DELAY)]
+    if first is None or first.text is None or any(n not in known for n in delays):
+        return Moment(needs=tuple(dict.fromkeys(needs)))
+    start = _later(
+        datetime.fromisoformat(first.text), sum(known[name] or 0 for name in delays)
+    )
+    lasted = known.get(LASTING)
+    return Moment(
+        start,
+        None if lasted is None else _later(start, lasted),
+        tuple(dict.fromkeys(needs)),
+    )
 
 
 def _slot(scalar: Scalar) -> dict[str, Any]:

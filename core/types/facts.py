@@ -1,5 +1,6 @@
 """What a dataset was recorded with and how its parts were set, as GraphQL reads it."""
 
+import datetime
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -181,33 +182,34 @@ class SettingAt:
     )
 
 
-@strawberry.type(description="How one part was set at one position")
+@strawberry.type(description="What one fact says at one position")
 class FactAt:
-    kind: FactKind = strawberry.field(description="The kind of the part")
+    kind: FactKind = strawberry.field(description="What it is about")
     part: strawberry.ID | None = strawberry.field(
-        description="The part's id in the recording. Null for RECORDED_BY"
+        description="The part's id in the recording. Null for LABEL, ACQUIRED and RECORDED_BY"
     )
     settings: list[SettingAt] = strawberry.field(description="Its settings there")
 
 
 @kante.django_type(
-    models.Fact, description="How one part was set, over the whole dataset"
+    models.Fact,
+    description="One thing that is true over the whole dataset: what it is called, when it was acquired, or how one part was set",
 )
 class Fact:
     id: strawberry.ID = kante.django_field(description="Its id")
 
-    @kante.django_field(description="The kind of the part it is about")
+    @kante.django_field(description="What it is about")
     def kind(self, info: Info) -> FactKind:
         return FactKind(self.kind)
 
     @kante.django_field(
-        description="The part's id in the recording. Null for RECORDED_BY: which detector recorded each position"
+        description="The part's id in the recording. Null for LABEL, ACQUIRED and RECORDED_BY"
     )
     def part(self, info: Info) -> strawberry.ID | None:
         return strawberry.ID(self.part) if self.part else None
 
     @kante.django_field(
-        description="Its settings. One that is not here, nobody stated",
+        description="Its settings. One that is not here, nobody stated. A LABEL and a RECORDED_BY have a `value`; an ACQUIRED has a `start`, `delay_1` and on, which add up, and `lasting`",
         graphql_type=list[StatedSetting],
     )
     def settings(self, root: models.Fact, info: Info) -> list[StatedSetting]:
@@ -266,9 +268,30 @@ class Recording:
         ]
 
 
+@strawberry.type(description="When one position was acquired")
+class MomentAt:
+    start: datetime.datetime | None = strawberry.field(
+        description="From when. Null when it `needs` another axis, or a delay is not known or is held in an array dataset, which `factsAt` names"
+    )
+    end: datetime.datetime | None = strawberry.field(
+        description="Until when. Null when nobody said how long it lasted"
+    )
+    needs: list[str] = strawberry.field(
+        description="The axes the position left out and the time changes along"
+    )
+
+
+def acquired_at(dataset: models.ArrayDataset, at: Mapping[str, int]) -> MomentAt | None:
+    """When one position was acquired."""
+    moment = facts_logic.moment_of(dataset, at)
+    return moment and MomentAt(
+        start=moment.start, end=moment.end, needs=list(moment.needs)
+    )
+
+
 def facts_at(dataset: models.ArrayDataset, at: Mapping[str, int]) -> list[FactAt]:
-    """Every part's settings at one position."""
-    extent = facts_logic.extent_of(dataset)
+    """Every fact at one position."""
+    extent = dataset.extent
     where = facts_logic.position_in(dataset, at)
     answered = []
     for fact in dataset.facts.all():  # pyright: ignore[reportAttributeAccessIssue]

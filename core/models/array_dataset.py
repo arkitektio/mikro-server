@@ -236,6 +236,14 @@ class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith, Keyed):
         return [axis.name for axis in self.axes]
 
     @property
+    def extent(self) -> dict[str, tuple[int, int]]:
+        """Every axis, from its first position to past its last."""
+        return {
+            name: (0, size)
+            for name, size in zip(self.axis_names, self.shape_list, strict=True)
+        }
+
+    @property
     def nominated_scene_id(self) -> int | None:
         """The scene this dataset nominates to open: the nomination its whole lens holds. One query; the GraphQL type prefetches it."""
         return (

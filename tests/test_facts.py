@@ -1,6 +1,7 @@
 """What a dataset was recorded with, and how its parts were set over the axes."""
 
 import json
+from datetime import datetime
 from unittest.mock import patch
 
 import pytest
@@ -11,7 +12,7 @@ from kante.context import HttpContext
 
 from core import enums, models
 from core.logic import instrument as instrument_logic
-from core.logic import vouch
+from core.logic import lens_names, vouch
 from mikro_server.schema import schema
 from tests import seed
 
@@ -444,3 +445,203 @@ async def test_an_anchor_takes_no_slots(
         context_value=ctx,
     )
     assert result.errors and "`recordedWith`" in result.errors[0].message
+
+
+_DERIVE = """
+    mutation Derive($input: CreateDerivedArrayDatasetInput!) {
+        createDerivedArrayDataset(input: $input) { id }
+    }
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_computed_data_arrives_with_its_own_label(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    source = await _stack(ctx)
+    whole = await seed.whole_lens_id(models.ArrayDataset, source)
+    store = await ZarrStore.objects.acreate(
+        organization=ctx.request.organization,
+        key="ratio",
+        bucket="zarr",
+        shape=[2, 8, 8],
+        chunks=[1, 8, 8],
+        version="3",
+        dtype="float32",
+        populated=True,
+    )
+    given = {
+        "key": "ratio",
+        "data": str(store.pk),
+        "axes": [{"name": a.name, "type": a.type.value} for a in (AXES[0], *AXES[2:])],
+        "derivedFrom": [{"kind": "LENS", "lens": whole}],
+        "facts": [{"kind": "LABEL", "value": along_c("ratio", "mask")}],
+    }
+    with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
+        made = await _run(ctx, _DERIVE, {"input": given})
+    pk = int(made["createDerivedArrayDataset"]["id"])
+    assert await sync_to_async(_lens)(pk, c=1) == "mask"
+
+
+_NAMES = """
+    query Names($dataset: ID!, $at: [CoordinateInput!]!) {
+        arrayDataset(id: $dataset) {
+            acquisitionStart
+            acquisitionEnd
+            acquiredAt(at: $at) { start end needs }
+            facts { kind part settings { name dependsOn } }
+        }
+    }
+"""
+
+
+async def _times(ctx: HttpContext, dataset: str, **at: int) -> dict:
+    pins = [{"name": axis, "value": index} for axis, index in at.items()]
+    return (await _run(ctx, _NAMES, {"dataset": dataset, "at": pins}))["arrayDataset"]
+
+
+def _lens(dataset: int, **held: int) -> str | None:
+    """The name of the lens holding these positions, made when there is none."""
+    slices = [
+        {"axis": axis, "start": index, "stop": index + 1}
+        for axis, index in held.items()
+    ]
+    row = models.ArrayLens(dataset_id=dataset, slices=slices)
+    return lens_names.resolve_name(row)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_label_names_the_lenses_at_its_positions(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """One fact names every channel; a person's name for one still wins, and so does a finer one."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    pk = int(stack)
+    label = {"kind": "LABEL", "value": along_c("DAPI", "GFP")}
+    await _run(ctx, _STATE, {"dataset": stack, "facts": [label]})
+
+    def names() -> None:
+        dataset = models.ArrayDataset.objects.get(pk=pk)
+        assert lens_names.position_names(dataset, "c") == {0: "DAPI", 1: "GFP"}
+        assert _lens(pk, c=1) == "GFP"
+        assert _lens(pk, c=1, z=3) == "GFP"
+        assert _lens(pk, z=3) is None
+        anchor = models.CoordinateAnchor.objects.create(
+            dataset=dataset, coordinates={"c": 1}
+        )
+        models.ChannelLabel.objects.create(anchor=anchor, label="488")
+        assert _lens(pk, c=1) == "GFP"
+        models.PositionLabel.objects.create(anchor=anchor, label="Tubulin")
+        assert _lens(pk, c=1) == "Tubulin"
+        assert lens_names.position_names(dataset, "c") == {0: "DAPI", 1: "Tubulin"}
+
+    await sync_to_async(names)()
+
+    def piece(value: str, **where: int) -> dict:
+        kept = [{"axis": a, "start": i, "stop": i + 1} for a, i in where.items()]
+        return {"where": kept, "value": constant(text=value)}
+
+    parts = [piece("DAPI", c=0), piece("bleached", c=1, z=4)]
+    label = {"kind": "LABEL", "value": {"kind": "PIECES", "pieces": parts}}
+    await _run(ctx, _STATE, {"dataset": stack, "facts": [label]})
+
+    def finer() -> None:
+        assert _lens(pk, c=0, z=2) == "DAPI"
+        assert _lens(pk, c=1, z=4) == "bleached"
+        assert _lens(pk, c=1, z=2) == "Tubulin"
+
+    await sync_to_async(finer)()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_label_said_again_renames_the_lenses_there_are(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    dataset = await seed.create_array_dataset(
+        ctx, "stack", axes=AXES, shapes=[[2, 5, 8, 8]]
+    )
+    stack = str(dataset.pk)
+    slices = [{"axis": "c", "start": 0, "stop": 1}]
+    lens = await seed.create_lens(ctx, dataset, slices)
+    for names in (("DAPI", "GFP"), ("Hoechst", "GFP")):
+        label = {"kind": "LABEL", "value": along_c(*names)}
+        await _run(ctx, _STATE, {"dataset": stack, "facts": [label]})
+        await lens.arefresh_from_db()
+        assert lens.name == names[0]
+    assert await models.Fact.objects.acount() == 1
+
+
+#: 100 ms per slice, the second channel 2 s after the first, 50 ms each.
+ACQUIRED = {
+    "kind": "ACQUIRED",
+    "start": "2026-03-01T10:00:00+01:00",
+    "delays": [
+        {"kind": "LINEAR", "axis": "z", "start": "0 ms", "step": "100 ms"},
+        {"kind": "LIST", "axes": ["c"], "numbers": [0, 2], "unit": "s"},
+    ],
+    "lasting": constant(quantity="50 ms"),
+}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_delays_add_up_to_when_a_position_was_acquired(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    assert (await _times(ctx, stack, c=0))["acquiredAt"] is None
+    await _run(ctx, _STATE, {"dataset": stack, "facts": [ACQUIRED]})
+
+    def at(moment: str) -> datetime:
+        return datetime.fromisoformat(moment)
+
+    read = await _times(ctx, stack, c=1, z=3)
+    assert at(read["acquiredAt"]["start"]) == at("2026-03-01T09:00:02.300+00:00")
+    assert at(read["acquiredAt"]["end"]) == at("2026-03-01T09:00:02.350+00:00")
+    assert at(read["acquisitionStart"]) == at("2026-03-01T09:00:00+00:00")
+    assert at(read["acquisitionEnd"]) == at("2026-03-01T09:00:02.450+00:00")
+    assert (await _times(ctx, stack, z=3))["acquiredAt"] == {
+        "start": None,
+        "end": None,
+        "needs": ["c"],
+    }
+
+    later = {"kind": "ACQUIRED", "start": "2026-03-02T10:00:00+00:00"}
+    await _run(ctx, _STATE, {"dataset": stack, "facts": [later]})
+    read = await _times(ctx, stack)
+    assert read["acquiredAt"]["end"] is None
+    assert read["acquisitionStart"] == read["acquisitionEnd"]
+    assert [s["name"] for s in read["facts"][0]["settings"]] == ["start"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_names_and_times_that_cannot_be_so_are_refused(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    twice = [ACQUIRED["delays"][0]] * 2
+    for fact, words in (
+        ({"kind": "LABEL", "value": along_c("DAPI")}, "2 along c"),
+        ({"kind": "LABEL", "value": constant(number=3)}, "takes a text"),
+        ({**ACQUIRED, "start": "2026-03-01T10:00:00"}, "no time zone"),
+        ({**ACQUIRED, "delays": twice}, "axis 'z'"),
+        ({**ACQUIRED, "delays": [constant(quantity="3 mW")]}, "unit like"),
+        ({**ACQUIRED, "lasting": constant(quantity="-1 s")}, "less than nothing"),
+    ):
+        assert words in await _refusal(ctx, stack, [fact]), fact
+    label = {"kind": "LABEL", "value": along_c("a", "b")}
+    assert "Two facts are about LABEL" in await _refusal(ctx, stack, [label, label])
+
+    # Computed data names its own channels; its source says when it was acquired.
+    await models.ArrayDataset.objects.filter(pk=stack).aupdate(key="ratio")
+    await _run(ctx, _STATE, {"dataset": stack, "facts": [label]})
+    assert "computed from" in await _refusal(ctx, stack, [ACQUIRED])
