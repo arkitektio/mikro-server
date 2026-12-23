@@ -25,8 +25,15 @@ if TYPE_CHECKING:
 _AT = "Every axis left out is one the answer may depend on"
 
 
+@strawberry.type
+class _Known:
+    known_by: values.KnownBy | None = strawberry.field(
+        description="How it is known, for every part that does not say so itself. Null: nobody said"
+    )
+
+
 @strawberry.type(description="The same everywhere")
-class ConstantValue:
+class ConstantValue(_Known):
     quantity: scalars.GenericQuantity | None = strawberry.field(
         description="With its unit"
     )
@@ -36,7 +43,7 @@ class ConstantValue:
 
 
 @strawberry.type(description="In equal steps along one axis")
-class LinearValue:
+class LinearValue(_Known):
     axis: str = strawberry.field(description="The axis it runs along")
     start: scalars.GenericQuantity = strawberry.field(
         description="At the first position"
@@ -50,7 +57,7 @@ class LinearValue:
 
 
 @strawberry.type(description="One value per position")
-class ListValue:
+class ListValue(_Known):
     axes: list[str] = strawberry.field(
         description="The axes it lists, the last one running fastest"
     )
@@ -80,12 +87,12 @@ class Piece:
 
 
 @strawberry.type(description="Another value for each part; between them, nobody knows")
-class PiecesValue:
+class PiecesValue(_Known):
     pieces: list[Piece] = strawberry.field(description="The parts")
 
 
 @strawberry.type(description="Read from an array dataset with the axes it follows")
-class LookupValue:
+class LookupValue(_Known):
     dataset: strawberry.ID = strawberry.field(description="The array dataset's id")
     axes: list[str] = strawberry.field(description="That dataset's axes")
     unit: str | None = strawberry.field(description="The unit of its numbers")
@@ -94,7 +101,7 @@ class LookupValue:
 
 
 @strawberry.type(description="Several values added, each along its own axes")
-class SumValue:
+class SumValue(_Known):
     values: list[Annotated["FactValue", strawberry.lazy("core.types.facts")]] = (
         strawberry.field(description="What is added")
     )
@@ -109,6 +116,7 @@ FactValue = Annotated[
 def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `factkit.values.FactValue`
     if isinstance(value, values.ConstantValue):
         return ConstantValue(
+            known_by=value.known_by,
             quantity=value.quantity,  # pyright: ignore[reportArgumentType]
             number=value.number,
             text=value.text,
@@ -116,6 +124,7 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `factkit.values.
         )
     if isinstance(value, values.LinearValue):
         return LinearValue(
+            known_by=value.known_by,
             axis=value.axis,
             start=value.start,  # pyright: ignore[reportArgumentType]
             stop=value.stop,  # pyright: ignore[reportArgumentType]
@@ -123,6 +132,7 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `factkit.values.
         )
     if isinstance(value, values.ListValue):
         return ListValue(
+            known_by=value.known_by,
             axes=value.axes,
             numbers=value.numbers,
             unit=value.unit,
@@ -131,6 +141,7 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `factkit.values.
         )
     if isinstance(value, values.LookupValue):
         return LookupValue(
+            known_by=value.known_by,
             dataset=strawberry.ID(value.dataset),
             axes=value.along,
             unit=value.unit,
@@ -138,8 +149,11 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `factkit.values.
             high=value.high,
         )
     if isinstance(value, values.SumValue):
-        return SumValue(values=[_value(added) for added in value.values])
+        return SumValue(
+            known_by=value.known_by, values=[_value(added) for added in value.values]
+        )
     return PiecesValue(
+        known_by=value.known_by,
         pieces=[
             Piece(
                 where=[
@@ -149,7 +163,7 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `factkit.values.
                 value=_value(piece.value),
             )
             for piece in value.pieces
-        ]
+        ],
     )
 
 
@@ -188,6 +202,10 @@ class SettingAt:
     )
     lookup: LookupPosition | None = strawberry.field(
         default=None, description="Where to read it, when an array dataset holds it"
+    )
+    known_by: values.KnownBy | None = strawberry.field(
+        default=None,
+        description="How it is known. Null when nobody said, or a SUM's parts are known in different ways",
     )
 
 
@@ -316,6 +334,7 @@ def facts_at(dataset: models.ArrayDataset, at: Mapping[str, int]) -> list[FactAt
                     text=said.text if said else None,
                     flag=said.flag if said else None,
                     needs=list(answer.needs),
+                    known_by=answer.known_by,
                     lookup=LookupPosition(
                         dataset=strawberry.ID(answer.lookup[0]),
                         axes=list(answer.lookup[1]),

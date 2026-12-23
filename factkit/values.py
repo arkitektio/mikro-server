@@ -7,7 +7,7 @@ the part its `where` selects. Positions are counted from the start of that range
 
 import math
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from itertools import combinations
 from typing import Annotated, Literal
@@ -45,6 +45,15 @@ class FactValueKind(str, Enum):
     SUM = "SUM"
 
 
+@strawberry.enum(
+    description="How a value is known. SET: What the instrument was told to do. MEASURED: What a sensor read. ASSUMED: Neither; somebody took it to be so"
+)
+class KnownBy(str, Enum):
+    SET = "SET"
+    MEASURED = "MEASURED"
+    ASSUMED = "ASSUMED"
+
+
 @dataclass(frozen=True)
 class Scalar:
     """One value: a number (with its unit, if it has one), a text or a flag."""
@@ -73,6 +82,7 @@ class Answer:
     needs: tuple[str, ...] = ()
     #: Where to read it: the dataset, and the position in it.
     lookup: tuple[str, dict[str, int]] | None = None
+    known_by: KnownBy | None = None  # None: nobody said, or there is no answer
 
 
 @dataclass(frozen=True)
@@ -166,8 +176,24 @@ def _size(axis: str, extent: Extent) -> int:
     return stop - start
 
 
-class _Value(BaseModel):
+class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+class _Value(_Strict):
+    #: Of everything in it that does not say so itself. None: nobody said.
+    known_by: KnownBy | None = None
+
+    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+        """What it is at a position, and how that is known."""
+        answer = self._at(position, extent)
+        unanswered = answer.scalar is None and answer.lookup is None
+        if unanswered or answer.known_by is not None:
+            return answer
+        return replace(answer, known_by=self.known_by)
+
+    def _at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+        raise NotImplementedError
 
 
 class ConstantValue(_Value):
@@ -203,7 +229,7 @@ class ConstantValue(_Value):
         """The axes it depends on."""
         return ()
 
-    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+    def _at(self, position: Mapping[str, int], extent: Extent) -> Answer:
         """What it is at a position."""
         return Answer(self.scalar())
 
@@ -288,7 +314,7 @@ class LinearValue(_Value):
         """The axes it depends on."""
         return (self.axis,)
 
-    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+    def _at(self, position: Mapping[str, int], extent: Extent) -> Answer:
         """What it is at a position."""
         if self.axis not in position:
             return Answer(needs=(self.axis,))
@@ -365,7 +391,7 @@ class ListValue(_Value):
         """The axes it depends on."""
         return tuple(self.axes)
 
-    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+    def _at(self, position: Mapping[str, int], extent: Extent) -> Answer:
         """What it is at a position."""
         missing = tuple(axis for axis in self.axes if axis not in position)
         if missing:
@@ -417,7 +443,7 @@ class LookupValue(_Value):
         """The axes it depends on."""
         return tuple(self.along)
 
-    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+    def _at(self, position: Mapping[str, int], extent: Extent) -> Answer:
         """Where to read it for a position."""
         missing = tuple(axis for axis in self.along if axis not in position)
         if missing:
@@ -426,7 +452,7 @@ class LookupValue(_Value):
         return Answer(lookup=(self.dataset, there))
 
 
-class Range(_Value):
+class Range(_Strict):
     """The positions kept along one axis, as a lens' slice says them."""
 
     axis: str = Field(min_length=1)
@@ -449,7 +475,7 @@ class Range(_Value):
         return self
 
 
-class Piece(_Value):
+class Piece(_Strict):
     """One part, and what holds there."""
 
     where: list[Range] = Field(min_length=1)
@@ -510,7 +536,7 @@ class PiecesValue(_Value):
         named += [axis for piece in self.pieces for axis in piece.value.follows()]
         return tuple(dict.fromkeys(named))
 
-    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+    def _at(self, position: Mapping[str, int], extent: Extent) -> Answer:
         """What it is at a position."""
         needs: list[str] = []
         for piece in self.pieces:
@@ -579,7 +605,7 @@ class SumValue(_Value):
         """The axes it depends on."""
         return tuple(axis for value in self.values for axis in value.follows())
 
-    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+    def _at(self, position: Mapping[str, int], extent: Extent) -> Answer:
         """What it is at a position."""
         answers = [value.at(position, extent) for value in self.values]
         needs = tuple(axis for answer in answers for axis in answer.needs)
@@ -588,7 +614,11 @@ class SumValue(_Value):
             return Answer(needs=needs)
         adds = _Adds(unit=_unit_of(self.values[0]))
         total = sum(adds.canonical(part) or 0 for part in parts)
-        return Answer(Scalar(number=total, unit=adds.unit))
+        known = {answer.known_by for answer in answers}
+        return Answer(
+            Scalar(number=total, unit=adds.unit),
+            known_by=known.pop() if len(known) == 1 else None,
+        )
 
 
 def _unit_of(value: "FactValue") -> str | None:

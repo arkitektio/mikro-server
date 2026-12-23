@@ -15,6 +15,7 @@ from factkit.recorded import InstrumentKind, LightPathInstrument
 from factkit.values import (
     ConstantValue,
     FactValueKind,
+    KnownBy,
     LinearValue,
     ListValue,
     LookupValue,
@@ -86,6 +87,10 @@ class FactValueInput:
     values: "list[FactValueInput] | None" = strawberry.field(
         default=None,
         description="(SUM) What is added: two or more, no two along the same axis, of any kind but SUM and LOOKUP. What one axis adds depending on another is one LIST over both",
+    )
+    known_by: KnownBy | None = strawberry.field(
+        default=None,
+        description="How it is known. In PIECES and a SUM it holds for every part that does not say so itself. Left out: nobody said. A setting both set and measured is stated as measured",
     )
 
 

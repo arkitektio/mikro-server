@@ -44,12 +44,13 @@ _READ = """
             }
             facts { kind part settings { name dependsOn value {
                 __typename
+                ... on ConstantValue { knownBy }
                 ... on PiecesValue { pieces { where { axis start stop } value {
                     ... on LinearValue { axis start stop }
                 } } }
             } } }
             factsAt(at: $at) { kind part settings {
-                name quantity number text flag needs lookup { dataset axes indices }
+                name quantity number text flag needs knownBy lookup { dataset axes indices }
             } }
         }
     }
@@ -726,3 +727,60 @@ async def test_any_number_may_be_a_sum(
     half = constant(number=0.5)
     share["humidity"] = added(half, {**tiles, "numbers": [0.1, 0.6], "unit": None})
     assert "at most 1" in await _refusal(ctx, stack, [share])
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_value_says_how_it_is_known(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """A part speaks for itself, and the whole for the parts that do not."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+
+    def of(value: dict, how: str) -> dict:
+        return {**value, "knownBy": how}
+
+    where = [[{"axis": "c", "start": i, "stop": i + 1}] for i in range(2)]
+    one, two = constant(quantity="1 mW"), constant(quantity="2 mW")
+    pieces = [
+        {"where": where[0], "value": of(one, "MEASURED")},
+        {"where": where[1], "value": two},
+    ]
+    slices = {"kind": "LINEAR", "axis": "z", "start": "0 ms", "step": "1 ms"}
+
+    def exposure(first: str, second: str) -> dict:
+        added = [of(slices, first), of(constant(quantity="5 ms"), second)]
+        return {"exposure": {"kind": "SUM", "values": added}}
+
+    camera = {"kind": "CCD", "part": "left"}
+    facts = [
+        {
+            "kind": "LASER",
+            "part": "blue",
+            "power": of({"kind": "PIECES", "pieces": pieces}, "SET"),
+            "wavelength": of(constant(quantity="488 nm"), "ASSUMED"),
+        },
+        {**camera, **exposure("SET", "SET"), "gain": constant(number=1)},
+    ]
+    await _run(ctx, _STATE, {"dataset": stack, "with": WIDEFIELD, "facts": facts})
+
+    first = await _read(ctx, stack, c=0, z=1)
+    assert _settings(first, "blue")["power"]["knownBy"] == "MEASURED"
+    assert _settings(first, "blue")["wavelength"]["knownBy"] == "ASSUMED"
+    assert _settings(first, "left")["exposure"]["knownBy"] == "SET"
+    assert _settings(first, "left")["gain"]["knownBy"] is None
+    stored = next(f for f in first["facts"] if f["part"] == "blue")["settings"]
+    assert {"__typename": "ConstantValue", "knownBy": "ASSUMED"} in [
+        setting["value"] for setting in stored
+    ]
+    second = _settings(await _read(ctx, stack, c=1, z=1), "blue")["power"]
+    assert second["knownBy"] == "SET"
+    left_open = _settings(await _read(ctx, stack), "blue")["power"]
+    assert (left_open["needs"], left_open["knownBy"]) == (["c"], None)
+
+    # Said again, a value brings its own answer to how it is known.
+    again = {**camera, **exposure("SET", "MEASURED")}
+    await _run(ctx, _STATE, {"dataset": stack, "facts": [again]})
+    mixed = _settings(await _read(ctx, stack, c=0, z=1), "left")["exposure"]
+    assert (mixed["quantity"], mixed["knownBy"]) == ("6 millisecond", None)
