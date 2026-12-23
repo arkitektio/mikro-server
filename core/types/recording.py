@@ -1,0 +1,628 @@
+"""What a dataset was recorded with and its recording, as GraphQL reads them."""
+
+import datetime
+from collections.abc import Iterable, Mapping
+from typing import TYPE_CHECKING, Annotated, Any
+
+import kante
+import strawberry
+from asgiref.sync import sync_to_async
+from kante.types import Info
+
+from core import models
+from core.logic import light_path as light_path_logic
+from core.logic import recording as recording_logic
+from core.types.array_dataset import Slice
+from ctkit.types import CtRecording, ct_recording
+from emkit.types import EmRecording, em_recording
+from kanne_server import scalars
+from mrkit.types import MrRecording, mr_recording
+from optikit import path_types
+from optikit.path import LightPathModel, LightRole
+from optikit.path_types import Imaging, LightPath
+from recordkit import blocks, reading, values
+from recordkit.claims import ClaimKind
+from recordkit.instruments import (
+    CtInstrument,
+    EmInstrument,
+    InstrumentKind,
+    MrInstrument,
+)
+from recordkit.settings import PartSettings, SettingsKind
+
+if TYPE_CHECKING:
+    from core.types.array_dataset import Part
+
+
+@strawberry.type
+class _Known:
+    known_by: values.KnownBy | None = strawberry.field(
+        description="How it is known, for every part that does not say so itself. Null: nobody said"
+    )
+
+
+@strawberry.type(description="The same everywhere")
+class ConstantValue(_Known):
+    quantity: scalars.GenericQuantity | None = strawberry.field(
+        description="With its unit"
+    )
+    number: float | None = strawberry.field(description="A number without a unit")
+    text: str | None = strawberry.field(description="A name")
+    flag: bool | None = strawberry.field(description="Yes or no")
+
+
+@strawberry.type(description="In equal steps along one axis")
+class LinearValue(_Known):
+    axis: str = strawberry.field(description="The axis it runs along")
+    start: scalars.GenericQuantity = strawberry.field(
+        description="At the first position"
+    )
+    stop: scalars.GenericQuantity | None = strawberry.field(
+        description="At the last position; null when a `step` was stated"
+    )
+    step: scalars.GenericQuantity | None = strawberry.field(
+        description="From one position to the next; null when a `stop` was stated"
+    )
+
+
+@strawberry.type(description="One value per position")
+class ListValue(_Known):
+    axes: list[str] = strawberry.field(
+        description="The axes it lists, the last one running fastest"
+    )
+    numbers: list[float | None] | None = strawberry.field(description="The numbers")
+    unit: str | None = strawberry.field(description="Their unit")
+    texts: list[str | None] | None = strawberry.field(description="Or the names")
+    flags: list[bool | None] | None = strawberry.field(
+        description="Or the yeses and noes"
+    )
+
+
+@strawberry.type(description="One part of the dataset, and what a setting was there")
+class Piece:
+    where: list[Slice] = strawberry.field(description="Which part")
+    value: Annotated["AxisValue", strawberry.lazy("core.types.recording")] = (
+        strawberry.field(description="What it was there, counted through the part")
+    )
+
+
+@strawberry.type(description="Another value for each part; between them, nobody knows")
+class PiecesValue(_Known):
+    pieces: list[Piece] = strawberry.field(description="The parts")
+
+
+@strawberry.type(description="Read from an array dataset with the axes it follows")
+class LookupValue(_Known):
+    dataset: strawberry.ID = strawberry.field(description="The array dataset's id")
+    axes: list[str] = strawberry.field(description="That dataset's axes")
+    unit: str | None = strawberry.field(description="The unit of its numbers")
+    low: float = strawberry.field(description="The lowest number in it")
+    high: float = strawberry.field(description="The highest number in it")
+
+
+@strawberry.type(description="Several values added, each along its own axes")
+class SumValue(_Known):
+    values: list[Annotated["AxisValue", strawberry.lazy("core.types.recording")]] = (
+        strawberry.field(description="What is added")
+    )
+
+
+AxisValue = Annotated[
+    ConstantValue | LinearValue | ListValue | PiecesValue | LookupValue | SumValue,
+    strawberry.union("AxisValue", description="What a setting was, over the axes"),
+]
+
+
+def _slices(kept: Iterable[values.Selected]) -> list[Slice]:
+    return [
+        Slice(axis=one.axis, start=one.start, stop=one.stop, step=one.step)
+        for one in kept
+    ]
+
+
+def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `recordkit.values.AxisValue`
+    if isinstance(value, values.ConstantValue):
+        return ConstantValue(
+            known_by=value.known_by,
+            quantity=value.quantity,  # pyright: ignore[reportArgumentType]
+            number=value.number,
+            text=value.text,
+            flag=value.flag,
+        )
+    if isinstance(value, values.LinearValue):
+        return LinearValue(
+            known_by=value.known_by,
+            axis=value.axis,
+            start=value.start,  # pyright: ignore[reportArgumentType]
+            stop=value.stop,  # pyright: ignore[reportArgumentType]
+            step=value.step,  # pyright: ignore[reportArgumentType]
+        )
+    if isinstance(value, values.ListValue):
+        return ListValue(
+            known_by=value.known_by,
+            axes=value.axes,
+            numbers=value.numbers,
+            unit=value.unit,
+            texts=value.texts,
+            flags=value.flags,
+        )
+    if isinstance(value, values.LookupValue):
+        return LookupValue(
+            known_by=value.known_by,
+            dataset=strawberry.ID(value.dataset),
+            axes=value.along,
+            unit=value.unit,
+            low=value.low,
+            high=value.high,
+        )
+    if isinstance(value, values.SumValue):
+        return SumValue(
+            known_by=value.known_by, values=[_value(added) for added in value.values]
+        )
+    return PiecesValue(
+        known_by=value.known_by,
+        pieces=[
+            Piece(
+                where=_slices(piece.where),
+                value=_value(piece.value),
+            )
+            for piece in value.pieces
+        ],
+    )
+
+
+@strawberry.type(description="One setting of a part, as a block held it")
+class StatedSetting:
+    name: str = strawberry.field(description="The setting, e.g. `power`")
+    value: AxisValue = strawberry.field(description="What it was")
+    depends_on: list[str] = strawberry.field(
+        description="The axes it changes along; empty when it was the same everywhere"
+    )
+
+
+@strawberry.type(description="A position in an array dataset")
+class LookupPosition:
+    dataset: strawberry.ID = strawberry.field(description="The array dataset's id")
+    axes: list[str] = strawberry.field(description="Its axes")
+    indices: list[int] = strawberry.field(description="The position along each of them")
+
+
+@strawberry.type(
+    description="What something was at one position. One of its values is filled, unless it `needs` another axis, is held in a `lookup`, or nobody knows"
+)
+class SettingAt:
+    name: str = strawberry.field(description="The setting, e.g. `power`")
+    quantity: scalars.GenericQuantity | None = strawberry.field(
+        default=None, description="With its unit"
+    )
+    number: float | None = strawberry.field(
+        default=None, description="A number without a unit"
+    )
+    text: str | None = strawberry.field(default=None, description="A name")
+    flag: bool | None = strawberry.field(default=None, description="Yes or no")
+    needs: list[str] = strawberry.field(
+        default_factory=list,
+        description="The axes the position left out and it changes along",
+    )
+    lookup: LookupPosition | None = strawberry.field(
+        default=None, description="Where to read it, when an array dataset holds it"
+    )
+    known_by: values.KnownBy | None = strawberry.field(
+        default=None,
+        description="How it is known. Null when nobody said, or a SUM's parts are known in different ways",
+    )
+
+
+@kante.django_type(
+    models.RecordedWith,
+    description="What a dataset was recorded with: every part, and how they were connected",
+)
+class RecordedWith:
+    id: strawberry.ID = kante.django_field(description="Its id")
+
+    @kante.django_field(description="What sort of instrument it was")
+    def kind(self, info: Info) -> InstrumentKind:
+        return InstrumentKind(self.kind)
+
+    @kante.django_field(description="The hardware its elements are, by their names")
+    def parts(
+        self, info: Info
+    ) -> list[Annotated["Part", strawberry.lazy("core.types.array_dataset")]]:
+        return list(self.parts.order_by("kind", "key"))
+
+    @kante.django_field(
+        description="Every element the light could meet and every way it could go. No element says how it was set: the `recording` does. Null when no light path recorded it",
+        graphql_type=LightPath | None,
+    )
+    def light_path(self, root: models.RecordedWith, info: Info) -> LightPath | None:
+        path = recording_logic.recorded_path(root)
+        return path and path_types.light_path(path)
+
+    @kante.django_field(
+        description="The MR scanner and the sequence it played. Null for any other instrument",
+        graphql_type=MrRecording | None,
+    )
+    def mr(self, root: models.RecordedWith, info: Info) -> MrRecording | None:
+        instrument = recording_logic.instrument_of(root)
+        return (
+            mr_recording(instrument.mr)
+            if isinstance(instrument, MrInstrument)
+            else None
+        )
+
+    @kante.django_field(
+        description="The electron microscope. Null for any other instrument",
+        graphql_type=EmRecording | None,
+    )
+    def em(self, root: models.RecordedWith, info: Info) -> EmRecording | None:
+        instrument = recording_logic.instrument_of(root)
+        return (
+            em_recording(instrument.em)
+            if isinstance(instrument, EmInstrument)
+            else None
+        )
+
+    @kante.django_field(
+        description="The CT scanner. Null for any other instrument",
+        graphql_type=CtRecording | None,
+    )
+    def ct(self, root: models.RecordedWith, info: Info) -> CtRecording | None:
+        instrument = recording_logic.instrument_of(root)
+        return (
+            ct_recording(instrument.ct)
+            if isinstance(instrument, CtInstrument)
+            else None
+        )
+
+
+@strawberry.type(description="One part's settings, as a block held them")
+class HeldSettings:
+    part: strawberry.ID = strawberry.field(
+        description="The part's id in `recordedWith`"
+    )
+    kind: SettingsKind = strawberry.field(description="What kind of part it is")
+    settings: list[StatedSetting] = strawberry.field(
+        description="How it was set. Empty: only that it was used, a laser that was on"
+    )
+
+
+@strawberry.interface(
+    description="One block of a recording. They are listed as they were said, each before what is in it. A client that does not know a block's type says that there is something it cannot show"
+)
+class RecordedBlock:
+    index: int = strawberry.field(description="Its place in the list")
+    parent: int | None = strawberry.field(
+        description="The place of the block it is in. Null for the outermost"
+    )
+    kind: blocks.BlockKind = strawberry.field(description="What sort of block")
+    where: list[Slice] = strawberry.field(
+        description="Only at these positions; empty: at all"
+    )
+    at: AxisValue | None = strawberry.field(
+        description="When it began, counted from the start of what is around it. Of an MR sequence's pulses and readouts, the middle. Null: nobody said"
+    )
+
+
+@strawberry.type(description="Repeats what is in it")
+class RecordedLoop(RecordedBlock):
+    how: blocks.BlockOrder = strawberry.field(description="How the blocks in it ran")
+    over: list[Slice] = strawberry.field(
+        description="The axes it runs over, the slowest first. Empty for a loop the data does not show"
+    )
+    name: str | None = strawberry.field(
+        description="What a loop the data does not show is called; values in it can follow it"
+    )
+    times: int | None = strawberry.field(
+        description="How often a loop the data does not show ran"
+    )
+    every: AxisValue | None = strawberry.field(
+        description="From the start of one turn to the start of the next"
+    )
+    starts: AxisValue | None = strawberry.field(
+        description="When each turn began, counted from the loop's start"
+    )
+    ordered: bool = strawberry.field(
+        description="Whether it went from the first position to the last. False: nobody said"
+    )
+
+
+@strawberry.type(
+    description="Settings that were kept, for a `duration` or while everything in it ran"
+)
+class RecordedHold(RecordedBlock):
+    how: blocks.BlockOrder = strawberry.field(description="How the blocks in it ran")
+    settings: list[HeldSettings] = strawberry.field(description="What was held")
+    duration: AxisValue | None = strawberry.field(
+        description="For how long. Null: as long as what is in it"
+    )
+    role: LightRole | None = strawberry.field(description="What the light was for")
+
+
+@strawberry.type(description="A detector making data")
+class RecordedRead(RecordedBlock):
+    part: strawberry.ID | None = strawberry.field(
+        description="The id in `recordedWith` of what made the data. Null: nobody said"
+    )
+    gives: list[str] = strawberry.field(
+        description="The axes one readout makes at once"
+    )
+    into: list[Slice] = strawberry.field(description="Which positions it made")
+    settings: list[HeldSettings] = strawberry.field(description="How it was set itself")
+    duration: AxisValue | None = strawberry.field(description="How long it took")
+    measured_at: AxisValue | None = strawberry.field(
+        description="When each readout really began, counted from the recording's `startedAt`"
+    )
+    combined: bool = strawberry.field(
+        description="Whether the data adds up what several detectors saw"
+    )
+
+
+@strawberry.type(description="Several blocks as one")
+class RecordedGroup(RecordedBlock):
+    how: blocks.BlockOrder = strawberry.field(description="How the blocks in it ran")
+
+
+def _optional(value: Any) -> Any:  # noqa: ANN401 -- any member of `AxisValue`, or none
+    return None if value is None else _value(value)
+
+
+def _held(settings: Iterable[PartSettings]) -> list[HeldSettings]:
+    return [
+        HeldSettings(
+            part=strawberry.ID(one.part),
+            kind=one.about,
+            settings=[
+                StatedSetting(
+                    name=name, value=_value(value), depends_on=list(value.follows())
+                )
+                for name, value in one.values().items()
+            ],
+        )
+        for one in settings
+    ]
+
+
+def _block(placed: blocks.Placed) -> RecordedBlock:
+    block = placed.block
+    shared: dict[str, Any] = {
+        "index": placed.index,
+        "parent": placed.parent.index if placed.parent else None,
+        "kind": block.kind,
+        "where": _slices(block.where),
+        "at": _optional(block.at),
+    }
+    if isinstance(block, blocks.Loop):
+        return RecordedLoop(
+            **shared,
+            how=block.how,
+            over=_slices(block.over),
+            name=block.name,
+            times=block.times,
+            every=_optional(block.every),
+            starts=_optional(block.starts),
+            ordered=block.ordered,
+        )
+    if isinstance(block, blocks.Hold):
+        return RecordedHold(
+            **shared,
+            how=block.how,
+            settings=_held(block.settings),
+            duration=_optional(block.duration),
+            role=block.role,
+        )
+    if isinstance(block, blocks.Read):
+        return RecordedRead(
+            **shared,
+            part=strawberry.ID(block.part) if block.part else None,
+            gives=block.gives,
+            into=_slices(block.into),
+            settings=_held(block.settings),
+            duration=_optional(block.duration),
+            measured_at=_optional(block.measured_at),
+            combined=block.combined,
+        )
+    return RecordedGroup(**shared, how=block.how)
+
+
+@strawberry.type(
+    description="What the machine states about its own doing that is no part's setting"
+)
+class Claim:
+    kind: ClaimKind = strawberry.field(description="What it claims")
+    name: str | None = strawberry.field(
+        description="What the maker calls it, when it is an OTHER"
+    )
+    part: strawberry.ID | None = strawberry.field(
+        description="The id in `recordedWith` of the part it is about, if it is about one"
+    )
+    value: AxisValue = strawberry.field(description="What it says it was")
+    depends_on: list[str] = strawberry.field(
+        description="The axes it changes along; empty when it was the same everywhere"
+    )
+
+
+@kante.django_type(
+    models.Recording,
+    description="How a dataset was recorded: what was held, repeated and read, and when. What nobody mentioned is not known; it was not necessarily off",
+)
+class Recording:
+    id: strawberry.ID = kante.django_field(description="Its id")
+    started_at: datetime.datetime | None = kante.django_field(
+        description="When it began; every time in it counts from here. Null: nobody said"
+    )
+    ended_at: datetime.datetime | None = kante.django_field(
+        description="When it was over, as somebody said it. Null: nobody said"
+    )
+
+    @kante.django_field(
+        description="Its blocks, each before what is in it: a tree, by their `parent`",
+        graphql_type=list[RecordedBlock],
+    )
+    def blocks(self, root: models.Recording, info: Info) -> list[RecordedBlock]:
+        return [_block(placed) for placed in recording_logic.blocks_of(root)]
+
+    @kante.django_field(
+        description="What the machine states about its own doing: a dose, the angle its light met the sample at",
+        graphql_type=list[Claim],
+    )
+    def stated(self, root: models.Recording, info: Info) -> list[Claim]:
+        return [
+            Claim(
+                kind=claim.kind,
+                name=claim.name,
+                part=strawberry.ID(claim.part) if claim.part else None,
+                value=_value(claim.value),
+                depends_on=list(claim.value.follows()),
+            )
+            for claim in recording_logic.claims_of(root)
+        ]
+
+
+# ---- At one position ----
+
+
+def _setting_at(name: str, answer: values.Answer) -> SettingAt:
+    said = answer.scalar
+    return SettingAt(
+        name=name,
+        quantity=said.spelled() if said and said.unit else None,  # pyright: ignore[reportArgumentType]
+        number=said.number if said and not said.unit else None,
+        text=said.text if said else None,
+        flag=said.flag if said else None,
+        needs=list(answer.needs),
+        known_by=answer.known_by,
+        lookup=LookupPosition(
+            dataset=strawberry.ID(answer.lookup[0]),
+            axes=list(answer.lookup[1]),
+            indices=list(answer.lookup[1].values()),
+        )
+        if answer.lookup
+        else None,
+    )
+
+
+@strawberry.type(description="How one block held a part, seen from a read")
+class HeldAt:
+    part: strawberry.ID = strawberry.field(
+        description="The part's id in `recordedWith`"
+    )
+    kind: SettingsKind = strawberry.field(description="What kind of part it is")
+    relation: reading.HeldRelation = strawberry.field(
+        description="How it stands to the read"
+    )
+    block: int = strawberry.field(
+        description="The place of the block that held it in the recording's `blocks`"
+    )
+    settings: list[SettingAt] = strawberry.field(
+        description="How it was set, less what a block closer to the read holds differently. Empty: only that it was used"
+    )
+    duration: SettingAt | None = strawberry.field(
+        description="For how long. Null: as long as what is in the block"
+    )
+    role: LightRole | None = strawberry.field(description="What the light was for")
+
+
+@strawberry.type(description="One read that made a position, and what was so meanwhile")
+class ReadoutAt:
+    recorded: strawberry.Private[models.ArrayDataset]
+    path: strawberry.Private[LightPathModel | None]
+    part: strawberry.ID | None = strawberry.field(
+        description="The id in `recordedWith` of what made the data. Null: nobody said"
+    )
+    block: int = strawberry.field(
+        description="The read's place in the recording's `blocks`"
+    )
+    start: datetime.datetime | None = strawberry.field(
+        description="When it began; the first time, if a loop the data does not show repeated it. Null when nobody said, or the position leaves out an axis it needs"
+    )
+    end: datetime.datetime | None = strawberry.field(
+        description="When it was over, the last time. Null when nobody said"
+    )
+    after: scalars.Duration | None = strawberry.field(
+        description="How long after the recording's start it began, whether or not anyone said when that was"
+    )
+    duration: SettingAt | None = strawberry.field(
+        description="How long one readout took"
+    )
+    held: list[HeldAt] = strawberry.field(
+        description="What was held, the closest to the read first"
+    )
+    needs: list[str] = strawberry.field(
+        description="The axes the position left out along which this read made only some positions"
+    )
+    unsaid: list[str] = strawberry.field(
+        description="The axes nobody said how it went through"
+    )
+
+    @strawberry.field(
+        description="What the light met on its way to this read, each element as it was set: worked out from what was held around it and together with it. Null when no light path recorded it, or nothing was used"
+    )
+    def light_path(self) -> LightPath | None:
+        return self.path and path_types.light_path(self.path)
+
+    @strawberry.field(
+        description="What the detector saw -- magnification, pixel at the sample, resolution -- calculated from `lightPath`"
+    )
+    async def imaging(self) -> list[Imaging]:
+        if self.path is None:
+            return []
+        seen = await sync_to_async(light_path_logic.imaged)(self.recorded, self.path)
+        return [path_types.imaging(result) for result in seen]
+
+
+def recording_at(
+    dataset: models.ArrayDataset, at: Mapping[str, int]
+) -> list[ReadoutAt]:
+    """Every read that made one position."""
+    recording = recording_logic.recording_of(dataset)
+    if recording is None:
+        return []
+    placed, found = recording_logic.readouts_at(recording, at)
+    recorded = recording_logic.recorded_with_of(dataset)
+    path = recorded and recording_logic.recorded_path(recorded)
+
+    def moment(seconds: float | None) -> datetime.datetime | None:
+        if seconds is None or recording.started_at is None:
+            return None
+        return recording.started_at + datetime.timedelta(seconds=seconds)
+
+    return [
+        ReadoutAt(
+            recorded=dataset,
+            path=path and recording_logic.lit_path(path, placed, one),
+            part=strawberry.ID(one.part) if one.part else None,
+            block=one.read.index,
+            start=moment(one.start),
+            end=moment(one.end),
+            after=None
+            if one.start is None
+            else round(one.start * scalars.Duration.scale),  # pyright: ignore[reportArgumentType]
+            duration=one.duration and _setting_at("duration", one.duration),
+            held=[
+                HeldAt(
+                    part=strawberry.ID(held.part),
+                    kind=held.kind,
+                    relation=held.relation,
+                    block=held.block,
+                    settings=[
+                        _setting_at(name, answer)
+                        for name, answer in held.settings.items()
+                    ],
+                    duration=held.duration and _setting_at("duration", held.duration),
+                    role=held.role,
+                )
+                for held in one.held
+            ],
+            needs=list(one.needs),
+            unsaid=list(one.unsaid),
+        )
+        for one in found
+    ]
+
+
+recorded_block_types: list[type] = [
+    RecordedLoop,
+    RecordedHold,
+    RecordedRead,
+    RecordedGroup,
+]

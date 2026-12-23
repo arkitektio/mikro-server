@@ -1,6 +1,6 @@
 """What a CT dataset was recorded with: the scanner, how it moved, and how the volume was made.
 
-Tube voltage, tilt, pitch and kernel are settings: a fact says what they were, over the
+Tube voltage, tilt, pitch and kernel are no parts: the recording says what they were, over the
 dataset's axes.
 """
 
@@ -43,14 +43,14 @@ class CtRecordingModel(BaseModel):
     reconstruction: CtReconstructionModel | None = None
 
     def named(self) -> Iterator[tuple[str, str]]:
-        """Every id a fact can be about, and what it is."""
+        """Every id settings can be of, and what it is."""
         for part in self.hardware.components:
             yield part.id, part.kind
         if self.reconstruction is not None:
             yield self.reconstruction.id, "RECONSTRUCTION"
 
     def listening(self) -> Iterator[str]:
-        """The parts that can have recorded a position."""
+        """The parts that can make data."""
         for part in self.hardware.components:
             if part.kind == HardwareKind.DETECTOR:
                 yield part.id

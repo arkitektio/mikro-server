@@ -133,8 +133,8 @@ def standing(part: models.Part) -> models.Part:
 Parts = dict[tuple[str, str, str], models.Part]
 
 
-def parts_of(instrument: "models.Instrument | models.Recording") -> Parts:
-    """The parts an instrument or a recording names, by app, scope and key."""
+def parts_of(instrument: "models.Instrument | models.RecordedWith") -> Parts:
+    """The parts an instrument, or what a dataset was recorded with, names, by app, scope and key."""
     return {
         (part.app, part.scope, part.key): part
         for part in instrument.parts.select_related("alias")  # pyright: ignore[reportAttributeAccessIssue]
@@ -389,7 +389,7 @@ def taken_with(held: models.SetupPart) -> Q:
         anchor__dataset__isnull=False,
         state__instrument__in=list(refs),
     ).values("anchor__dataset_id")
-    recorded = models.Recording.objects.filter(
+    recorded = models.RecordedWith.objects.filter(
         _joined(held.part), dataset__organization_id=organization_id
     ).values("dataset_id")
     return Q(id__in=named_by) | Q(id__in=recorded)

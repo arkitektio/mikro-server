@@ -1,8 +1,8 @@
 """What a dataset was recorded with: a union of the instruments we know how to describe.
 
-Whatever the instrument, a fact is about one of its parts by id. :class:`Instrument` is all the
-rest of facts knows of it: what each id is, what a setting may name, what can have recorded a
-position, and which of the dataset's axes it names.
+Whatever the instrument, the recording is about its parts by id. :class:`Instrument` is all the
+recording knows of it: what each id is, what a setting may name, what can have made data, and
+which of the dataset's axes it names.
 """
 
 from abc import ABC, abstractmethod
@@ -15,10 +15,10 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_valida
 
 from ctkit.recorded import CtRecordingModel
 from emkit.recorded import EmRecordingModel
-from factkit.facts import SLOT, Fact
-from factkit.route import detectors
 from mrkit.recorded import MrRecordingModel
 from optikit.path import Changer, LightPathModel, said
+from recordkit.route import detectors
+from recordkit.settings import SLOT
 
 
 @strawberry.enum(
@@ -51,15 +51,20 @@ class Instrument(BaseModel, ABC):
 
     @abstractmethod
     def named(self) -> Iterable[tuple[str, str]]:
-        """Every id a fact can be about, and the fact kind it is."""
+        """Every id settings can be of, and their kind."""
 
     @abstractmethod
     def listening(self) -> frozenset[str]:
-        """The parts that can have recorded a position."""
+        """The parts that can make data."""
 
     def axes(self) -> Iterable[str]:
         """The axes of the dataset it names."""
         return ()
+
+    @property
+    def centred(self) -> bool:
+        """Whether the `at` of what has a duration says its middle, as for pulses and echoes."""
+        return False
 
     def choices(self) -> dict[str, dict[str, frozenset[str]]]:
         """What a part's setting may name, by the part's id and the setting."""
@@ -70,7 +75,7 @@ class Instrument(BaseModel, ABC):
         ids = [part for part, _ in self.named()]
         twice = sorted({part for part in ids if ids.count(part) > 1})
         if twice:
-            raise ValueError(f"A fact names a part by its id, but {twice} repeat.")
+            raise ValueError(f"A part is named by its id, but {twice} repeat.")
         return self
 
 
@@ -100,12 +105,12 @@ class LightPathInstrument(Instrument):
         }
 
 
-#: A part no kind fits is the same kind of fact on every instrument.
+#: A part no kind fits has the same kind of settings on every instrument.
 _CUSTOM = "CUSTOM"
 
 
 class _Machine(Instrument):
-    """An instrument whose fact kinds are its parts' kinds, prefixed by its own."""
+    """An instrument whose settings' kinds are its parts' kinds, prefixed by its own."""
 
     def named(self) -> Iterator[tuple[str, str]]:
         prefix = self.holder.upper()
@@ -127,6 +132,11 @@ class MrInstrument(_Machine):
 
     kind: Literal[InstrumentKind.MR] = InstrumentKind.MR
     mr: MrRecordingModel
+
+    @property
+    def centred(self) -> bool:
+        """TE is the middle of an echo, and TI that of an inversion."""
+        return True
 
 
 class EmInstrument(_Machine):
@@ -168,4 +178,3 @@ RecordedWith = Annotated[
     Field(discriminator="kind"),
 ]
 RecordedWithSent = Annotated[RecordedWith, BeforeValidator(said)]
-FactSent = Annotated[Fact, BeforeValidator(said)]

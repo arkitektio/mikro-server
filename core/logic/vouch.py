@@ -509,7 +509,7 @@ def _facts(
         # Left out silently, an export would look whole without its settings.
         stated: set[int] = set()
         if kind == "dataset":
-            for said in (models.Recording, models.Fact):
+            for said in (models.RecordedWith, models.Recording):
                 rows_of = said.objects.filter(dataset_id__in=pks)
                 stated.update(rows_of.values_list("dataset_id", flat=True))
         for row in rows:
@@ -523,9 +523,7 @@ def _facts(
             if has_store:
                 payloads["store"], problems = _payload(row.store)
             if row.pk in stated:
-                problems.append(
-                    "Its facts and what it was recorded with have no statement yet"
-                )
+                problems.append("Its recording has no statement yet")
             out[(kind, row.pk)] = (fields, payloads, problems)
 
         if kind in PARTS:

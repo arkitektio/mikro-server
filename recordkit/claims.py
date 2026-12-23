@@ -1,0 +1,95 @@
+"""What a machine says of its own doing: a dose, an angle at the sample, a reconstruction kernel.
+
+No part's setting: a part only says how it was set, and what that did at the sample would have
+to be worked out. A machine that states it anyway makes a claim, kept as it said it.
+"""
+
+from collections.abc import Iterable, Iterator, Mapping
+from enum import Enum
+from typing import Annotated
+
+import strawberry
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+
+from kanne_server import scalars
+from optikit.path import said
+from recordkit.values import AxisValue, Extent, LookupValue, Takes, lookups
+
+
+@strawberry.enum(
+    description="What a machine claims. INCIDENCE_ANGLE: How steeply the light met the sample, off the optical axis. SHEET_THICKNESS, FIELD_WIDTH: How thick and how wide it lit the sample. STRIPE_PERIOD: From one stripe to the next, at the sample. DOSE, DOSE_RATE: The electrons the specimen took, e.g. '40 e/angstrom**2', and per time, e.g. '5 e/angstrom**2/s'. CT_DOSE_INDEX: The volume CT dose index (CTDIvol), e.g. '12 mGy'. TUBE_CHARGE: The tube current-time product, e.g. '125 mA*s'. RECONSTRUCTION_KERNEL: As the scanner named it, e.g. 'B30f'. SLICE_THICKNESS: The nominal thickness of a slice; not from one slice to the next. OTHER: Whatever its `name` says"
+)
+class ClaimKind(str, Enum):
+    INCIDENCE_ANGLE = "INCIDENCE_ANGLE"
+    SHEET_THICKNESS = "SHEET_THICKNESS"
+    FIELD_WIDTH = "FIELD_WIDTH"
+    STRIPE_PERIOD = "STRIPE_PERIOD"
+    DOSE = "DOSE"
+    DOSE_RATE = "DOSE_RATE"
+    CT_DOSE_INDEX = "CT_DOSE_INDEX"
+    TUBE_CHARGE = "TUBE_CHARGE"
+    RECONSTRUCTION_KERNEL = "RECONSTRUCTION_KERNEL"
+    SLICE_THICKNESS = "SLICE_THICKNESS"
+    OTHER = "OTHER"
+
+
+_LENGTH = Takes(quantity=scalars.Length)
+CLAIMS: dict[ClaimKind, Takes] = {
+    ClaimKind.INCIDENCE_ANGLE: Takes(quantity=scalars.Angle),
+    ClaimKind.SHEET_THICKNESS: _LENGTH,
+    ClaimKind.FIELD_WIDTH: _LENGTH,
+    ClaimKind.STRIPE_PERIOD: _LENGTH,
+    ClaimKind.DOSE: Takes(like="40 e/angstrom**2"),
+    ClaimKind.DOSE_RATE: Takes(like="5 e/angstrom**2/s"),
+    ClaimKind.CT_DOSE_INDEX: Takes(like="12 mGy"),
+    ClaimKind.TUBE_CHARGE: Takes(quantity=scalars.ElectricCharge),
+    ClaimKind.RECONSTRUCTION_KERNEL: Takes(text=True),
+    ClaimKind.SLICE_THICKNESS: _LENGTH,
+    ClaimKind.OTHER: Takes(anything=True),
+}
+
+
+class Claim(BaseModel):
+    """One thing the machine stated, over the whole dataset."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: ClaimKind
+    part: str | None = None  # None: of the machine as a whole
+    name: str | None = Field(None, min_length=1)
+    value: AxisValue
+
+    @model_validator(mode="after")
+    def _named_when_other(self) -> "Claim":
+        if (self.name is None) == (self.kind is ClaimKind.OTHER):
+            raise ValueError("A claim has a `name` when it is an OTHER, and only then.")
+        return self
+
+    def about(self) -> str:
+        """What it claims, for a message."""
+        return self.name or self.kind.value
+
+
+#: As sent: with its unset fields left out.
+ClaimSent = Annotated[Claim, BeforeValidator(said)]
+
+
+def check_claims(
+    claims: Iterable[Claim], parts: Mapping[str, object], extent: Extent
+) -> Iterator[tuple[LookupValue, Extent]]:
+    """Hold claims against the parts and axes there are; the lookups in them."""
+    said: set[tuple[str, str | None]] = set()
+    for claim in claims:
+        about = claim.about()
+        if (about, claim.part) in said:
+            raise ValueError(f"The machine claims {about} twice: say it once.")
+        said.add((about, claim.part))
+        if claim.part is not None and claim.part not in parts:
+            raise ValueError(
+                f"{about} is claimed of {claim.part!r}, which is not one of {sorted(parts)}."
+            )
+        try:
+            claim.value.check(CLAIMS[claim.kind], extent)
+        except ValueError as error:
+            raise ValueError(f"The claimed {about} {error}.") from error
+        yield from lookups(claim.value, extent)

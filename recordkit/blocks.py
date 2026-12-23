@@ -1,0 +1,602 @@
+"""The recording: a tree of what was held, repeated and read.
+
+Four blocks make it. A loop repeats what is in it, over axes or a number of times. A hold keeps
+settings while everything in it runs, or for a time. A read is a detector making data. A block
+only groups. What nobody mentions is not known: it is never taken to have been off.
+"""
+
+import math
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from enum import Enum
+from itertools import combinations, product
+from typing import Annotated, Literal
+
+import strawberry
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    model_validator,
+)
+
+from optikit.path import LightRole
+from optikit.path import said as as_sent
+from recordkit.settings import Settings, SettingsKind, check
+from recordkit.values import (
+    AxisValue,
+    Bounds,
+    Extent,
+    LookupValue,
+    Selected,
+    Takes,
+    along,
+    each_axis_once,
+    lookups,
+    meet,
+)
+
+#: More than this was written out by a program: it is a loop, with values that follow it.
+MAX_BLOCKS = 500
+
+#: Counted in seconds, and not in whole picoseconds: a pulse can be shorter.
+TIME = Takes(like="1 s")
+
+
+@strawberry.enum(
+    description="A kind of block. LOOP: Repeats what is in it, over axes or a number of times. HOLD: Settings that were kept while everything in it ran, or for a time. READ: A detector making data. BLOCK: Only groups what is in it"
+)
+class BlockKind(str, Enum):
+    LOOP = "LOOP"
+    HOLD = "HOLD"
+    READ = "READ"
+    BLOCK = "BLOCK"
+
+
+@strawberry.enum(
+    description="How the blocks in a block ran. IN_TURN: One after the other, as listed. TOGETHER: At the same time. UNKNOWN: Nobody said"
+)
+class BlockOrder(str, Enum):
+    IN_TURN = "IN_TURN"
+    TOGETHER = "TOGETHER"
+    UNKNOWN = "UNKNOWN"
+
+
+class _Block(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    #: Only at these positions: every fifth frame.
+    where: list[Selected] = Field(default_factory=list)
+    #: Counted from the start of what is around it; at the outside, from the recording's.
+    at: AxisValue | None = None
+
+    @model_validator(mode="after")
+    def _where_names_each_axis_once(self) -> "_Block":
+        each_axis_once(self.where, "`where`")
+        return self
+
+
+class _Around(_Block):
+    """A block with others in it."""
+
+    how: BlockOrder = BlockOrder.UNKNOWN
+    do: list["Block"] = Field(default_factory=list)
+
+
+class Loop(_Around):
+    """Repeats what is in it. A loop over no axis can have a name for values to follow."""
+
+    kind: Literal[BlockKind.LOOP] = BlockKind.LOOP
+    over: list[Selected] = Field(default_factory=list)  # the slowest first
+    name: str | None = Field(None, min_length=1)
+    times: int | None = Field(None, ge=1)
+    every: AxisValue | None = None
+    starts: AxisValue | None = None
+    ordered: bool = True
+
+    @model_validator(mode="after")
+    def _one_way_to_say_it(self) -> "Loop":
+        hidden = self.name is not None or self.times is not None
+        if bool(self.over) == hidden:
+            raise ValueError(
+                "A LOOP runs `over` axes of the dataset, or else has a `name` or a number of `times`."
+            )
+        each_axis_once(self.over, "`over`")
+        if not self.do:
+            raise ValueError("A LOOP says what it repeats in `do`.")
+        if self.every is not None and self.starts is not None:
+            raise ValueError("A LOOP has `every` or `starts`, not both.")
+        if self.every is not None and not self.ordered:
+            raise ValueError(
+                "A LOOP that is not `ordered` cannot say `every`: list its `starts`."
+            )
+        return self
+
+
+class Hold(_Around):
+    """Settings that were kept: for a `duration`, or while everything in it ran."""
+
+    kind: Literal[BlockKind.HOLD] = BlockKind.HOLD
+    settings: list[Settings] = Field(min_length=1)
+    duration: AxisValue | None = None
+    role: LightRole | None = None  # what the light was for
+
+    @model_validator(mode="after")
+    def _until_when(self) -> "Hold":
+        if self.duration is None and not self.do:
+            raise ValueError(
+                f"Nothing says how long {self.parts()} was held: a HOLD has a `duration`, or what ran meanwhile in `do`."
+            )
+        parts = [settings.part for settings in self.settings]
+        if len(set(parts)) != len(parts):
+            raise ValueError(
+                f"A HOLD names a part once, not {parts}: put its settings in one."
+            )
+        return self
+
+    def parts(self) -> str:
+        """What it holds, for a message."""
+        return ", ".join(repr(settings.part) for settings in self.settings)
+
+
+class Read(_Block):
+    """A detector making data."""
+
+    kind: Literal[BlockKind.READ] = BlockKind.READ
+    part: str | None = Field(None, min_length=1)  # None: nobody said which
+    #: The axes one readout makes at once: a camera's y and x.
+    gives: list[str] = Field(default_factory=list)
+    #: Which positions it made: its channel.
+    into: list[Selected] = Field(default_factory=list)
+    settings: list[Settings] = Field(default_factory=list, max_length=1)
+    duration: AxisValue | None = None
+    #: Counted from the recording's start, whatever is around it.
+    measured_at: AxisValue | None = None
+    #: The data adds up what several detectors saw.
+    combined: bool = False
+
+    @model_validator(mode="after")
+    def _its_own(self) -> "Read":
+        if any(settings.part != self.part for settings in self.settings):
+            raise ValueError(
+                f"The `settings` of a READ are those of its own part, {self.part!r}: a HOLD around it says how others were set."
+            )
+        each_axis_once(self.into, "`into`")
+        named = [*self.gives, *(kept.axis for kept in self.into)]
+        if len(set(named)) != len(named):
+            raise ValueError(
+                f"A READ names an axis once, in `gives` or in `into`, not {named}."
+            )
+        return self
+
+
+class Group(_Around):
+    """Several blocks as one."""
+
+    kind: Literal[BlockKind.BLOCK] = BlockKind.BLOCK
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> "Group":
+        if not self.do:
+            raise ValueError("A BLOCK has something in it, in `do`.")
+        return self
+
+
+AnyBlock = Loop | Hold | Read | Group
+Block = Annotated[AnyBlock, Field(discriminator="kind")]
+for _model in (Loop, Hold, Group):
+    _model.model_rebuild()
+
+#: As sent: a flat GraphQL input, read into the strict members.
+BlockSent = Annotated[Block, BeforeValidator(as_sent)]
+_BLOCK: TypeAdapter[AnyBlock] = TypeAdapter(Block)
+
+
+def stored_block(root: object) -> AnyBlock:
+    """A recording as it was stored."""
+    return _BLOCK.validate_python(root)
+
+
+BLOCK_MEMBERS: dict[BlockKind, type[AnyBlock]] = {
+    BlockKind.LOOP: Loop,
+    BlockKind.HOLD: Hold,
+    BlockKind.READ: Read,
+    BlockKind.BLOCK: Group,
+}
+
+
+@dataclass(eq=False)
+class Placed:
+    """A block where it stands in the recording."""
+
+    index: int
+    block: AnyBlock
+    parent: "Placed | None"
+    #: What is around it runs over these positions, less those its `where` leaves out.
+    around: Extent
+    #: What its own values and those in it run over: a loop adds its own.
+    extent: Extent
+    #: The axes, and named loops, repeated around it or by it.
+    looped: frozenset[str] = frozenset()
+    inside: list["Placed"] = field(default_factory=list)
+
+    def walk(self) -> Iterator["Placed"]:
+        """Itself and everything in it, as listed."""
+        yield self
+        for one in self.inside:
+            yield from one.walk()
+
+    def up(self) -> Iterator["Placed"]:
+        """What is around it, the nearest first."""
+        one = self.parent
+        while one is not None:
+            yield one
+            one = one.parent
+
+    def called(self) -> str:
+        """Which one it is, for a message."""
+        block = self.block
+        if isinstance(block, Hold):
+            what = f"HOLD of {block.parts()}"
+        elif isinstance(block, Read):
+            what = f"READ of {block.part!r}" if block.part else "READ"
+        elif isinstance(block, Loop):
+            over = [kept.axis for kept in block.over] or [block.name or "no axis"]
+            what = f"LOOP over {', '.join(over)}"
+        else:
+            what = "BLOCK"
+        return f"the {what} (block {self.index})"
+
+
+def place(root: AnyBlock, extent: Extent) -> list[Placed]:
+    """Every block of a recording, as listed, with the positions it runs over."""
+    placed: list[Placed] = []
+    _place(root, None, extent, placed)
+    return placed
+
+
+def _place(
+    block: AnyBlock,
+    parent: Placed | None,
+    dataset: Extent,
+    placed: list[Placed],
+) -> Placed:
+    outer = parent.extent if parent else dataset
+    here = Placed(
+        index=len(placed),
+        block=block,
+        parent=parent,
+        around=outer,
+        extent=outer,
+        looped=parent.looped if parent else frozenset(),
+    )
+    placed.append(here)
+    if len(placed) > MAX_BLOCKS:
+        raise ValueError(
+            f"A recording has up to {MAX_BLOCKS} blocks. Say what repeats as a LOOP, with values that follow its axes."
+        )
+    try:
+        here.around = here.extent = _narrowed(outer, block.where)
+        if isinstance(block, Loop):
+            _loop(here, block, dataset)
+        elif isinstance(block, Read):
+            _read(here, block, dataset)
+    except ValueError as error:
+        raise ValueError(f"In the recording, {here.called()} {error}.") from error
+    if not isinstance(block, Read):
+        here.inside = [_place(one, here, dataset, placed) for one in block.do]
+    return here
+
+
+def _narrowed(extent: Extent, kept: list[Selected]) -> Extent:
+    return {**extent, **{one.axis: one.of(along(one.axis, extent)) for one in kept}}
+
+
+def _loop(here: Placed, loop: Loop, dataset: Extent) -> None:
+    again = here.looped.intersection(one.axis for one in loop.over)
+    if again:
+        raise ValueError(
+            f"repeats {min(again)!r}, which a loop around it already does: to keep some of its positions, say `where`"
+        )
+    axes = [one.axis for one in loop.over]
+    unknown = [axis for axis in axes if axis not in dataset]
+    if unknown:
+        raise ValueError(
+            f"runs over {unknown[0]!r}, but the dataset has {sorted(dataset)}"
+        )
+    here.extent = _narrowed(here.around, loop.over)
+    if loop.name is not None:
+        if loop.name in here.around:
+            raise ValueError("has the name of an axis or a loop around it")
+        axes = [loop.name]
+        if loop.times is not None:
+            here.extent = {**here.around, loop.name: range(loop.times)}
+    here.looped = here.looped.union(axes)
+
+
+def _read(here: Placed, read: Read, dataset: Extent) -> None:
+    for axis in [*read.gives, *(one.axis for one in read.into)]:
+        if axis not in dataset:
+            raise ValueError(f"makes {axis!r}, but the dataset has {sorted(dataset)}")
+        if axis in here.looped:
+            raise ValueError(
+                f"makes {axis!r}, but a loop around it already runs over it"
+            )
+    here.extent = _narrowed(here.around, read.into)
+
+
+def said(read: Placed) -> frozenset[str]:
+    """The axes a read is told to have made, one way or another."""
+    block = read.block
+    assert isinstance(block, Read)
+    return read.looped.union(block.gives, (one.axis for one in block.into))
+
+
+# ---- Checking ----
+
+
+def check_blocks(
+    placed: list[Placed],
+    dataset: Extent,
+    kinds: Mapping[str, str],
+    choices: Mapping[str, Mapping[str, frozenset[str]]],
+    seeing: frozenset[str],
+) -> Iterator[tuple[LookupValue, Extent]]:
+    """Hold a recording against the parts and axes there are; the lookups in it.
+
+    `kinds` is what each part is, `choices` what its settings may name, `seeing` the parts that
+    can make data.
+    """
+    for here in placed:
+        try:
+            yield from _check_one(here, kinds, choices, seeing)
+        except ValueError as error:
+            raise ValueError(f"In the recording, {here.called()}: {error}") from error
+        if isinstance(here.block, _Around) and here.block.how is BlockOrder.TOGETHER:
+            _held_once(here)
+    _made_once(placed, dataset)
+
+
+def _check_one(
+    here: Placed,
+    kinds: Mapping[str, str],
+    choices: Mapping[str, Mapping[str, frozenset[str]]],
+    seeing: frozenset[str],
+) -> Iterator[tuple[LookupValue, Extent]]:
+    block = here.block
+    for name in ("at", "duration", "every", "starts", "measured_at"):
+        value = getattr(block, name, None)
+        if value is None:
+            continue
+        # A loop begins once, however often it repeats.
+        extent = here.around if name == "at" else here.extent
+        try:
+            bounds = value.check(TIME, extent)
+        except ValueError as error:
+            raise ValueError(f"`{name}` {error}.") from error
+        _possible(name, bounds)
+        yield from lookups(value, extent)
+    if isinstance(block, Read) and block.part is not None and block.part not in seeing:
+        raise ValueError(
+            f"{block.part!r} does not make data; what does is {sorted(seeing)}."
+        )
+    held = block.settings if isinstance(block, Hold | Read) else []
+    for settings in held:
+        part, kind = settings.part, SettingsKind(settings.about).value
+        if kinds.get(part) != kind:
+            has = f"is a {kinds[part]}" if part in kinds else "is not one of them"
+            raise ValueError(
+                f"it has settings of the {kind} {part!r}, which {has}: the dataset was recorded with {sorted(kinds)}."
+            )
+        for checked in check(settings, here.extent, choices.get(part)).values():
+            yield from checked.lookups
+
+
+def _possible(name: str, bounds: Bounds) -> None:
+    low = bounds[0] if bounds else None
+    if low is None or name in ("at", "starts", "measured_at"):
+        return
+    if low < 0 or (low == 0 and name == "every"):
+        raise ValueError(f"`{name}` is a time that passed, not {low:g} s.")
+
+
+def _held_once(together: Placed) -> None:
+    """Refuse two things run together that hold one setting at the same moment."""
+    held: dict[tuple[str, str], list[tuple[int, Placed]]] = {}
+    for track, child in enumerate(together.inside):
+        for one in child.walk():
+            if isinstance(one.block, Hold):
+                for settings in one.block.settings:
+                    for name in settings.values():
+                        held.setdefault((settings.part, name), []).append((track, one))
+    for (part, name), holds in held.items():
+        for (track, one), (other_track, other) in combinations(holds, 2):
+            if track != other_track and not _apart(one, other, together):
+                raise ValueError(
+                    f"In the recording, {one.called()} and {other.called()} run together and both hold `{name}` of {part!r}: say when each was, with `at` and `duration`, or put one around the other."
+                )
+
+
+def _apart(one: Placed, other: Placed, together: Placed) -> bool:
+    """Whether two holds were never at the same moment: at other positions, or other times."""
+    if any(
+        not meet(one.extent[axis], other.extent[axis])
+        for axis in one.extent.keys() & other.extent.keys()
+    ):
+        return True
+    spans = [_span(hold, together) for hold in (one, other)]
+    if None in spans:
+        return False
+    (first, first_end), (second, second_end) = sorted(s for s in spans if s)
+    return first_end <= second
+
+
+def _span(hold: Placed, together: Placed) -> tuple[float, float] | None:
+    """From when to when, when it is the same every time."""
+    block = hold.block
+    if hold.parent is not together or not isinstance(block, Hold):
+        return None
+    at = block.at.check(TIME, hold.around) if block.at else (0.0, 0.0)
+    lasting = block.duration.check(TIME, hold.extent) if block.duration else None
+    if not at or not lasting or at[0] != at[1]:
+        return None
+    return at[0], at[0] + lasting[1]
+
+
+def _made_once(placed: list[Placed], dataset: Extent) -> None:
+    """Refuse two detectors that made the same data, unless it is said to be of both."""
+    several = {axis for axis, positions in dataset.items() if len(positions) > 1}
+    reads = [
+        (one, one.block)
+        for one in placed
+        if isinstance(one.block, Read) and one.block.part and several <= said(one)
+    ]
+    for (one, read), (other, other_read) in combinations(reads, 2):
+        if read.part == other_read.part or read.combined or other_read.combined:
+            continue
+        if all(meet(one.extent[axis], other.extent[axis]) for axis in dataset):
+            raise ValueError(
+                f"In the recording, {one.called()} and {other.called()} made the same data: say which part each made with `into`, or that the data is `combined`."
+            )
+
+
+# ---- Times ----
+
+#: Turns whose lengths differ are looked at one by one. Past this many, nobody is told.
+_MAX_ADDED = 10_000
+
+
+def _seconds(
+    value: AxisValue, position: Mapping[str, int], extent: Extent
+) -> float | None:
+    scalar = value.at(position, extent).scalar
+    return None if scalar is None else TIME.canonical(scalar)
+
+
+def lasted(here: Placed, position: Mapping[str, int]) -> float | None:
+    """How long a hold or a read took, in seconds."""
+    duration = getattr(here.block, "duration", None)
+    return None if duration is None else _seconds(duration, position, here.extent)
+
+
+def began(
+    here: Placed,
+    position: Mapping[str, int],
+    *,
+    last: bool = False,
+    since: Placed | None = None,
+    centred: bool = False,
+) -> float | None:
+    """When a block began, in seconds from the recording's start; None when nobody said.
+
+    Of a loop the data does not show, in its first turn, or the `last`. `since` counts from a
+    block around it instead. `centred`: the `at` of what has a duration says its middle.
+    """
+    block, parent = here.block, here.parent
+    if since is None and isinstance(block, Read) and block.measured_at is not None:
+        return _seconds(block.measured_at, position, here.extent)
+    if block.at is not None:
+        offset = _seconds(block.at, position, here.around)
+        if offset is not None and centred and isinstance(block, Hold | Read):
+            offset -= (lasted(here, position) or 0) / 2
+    else:
+        offset = 0.0 if _first(here) else None
+    if offset is None or parent is None or parent is since:
+        return offset
+    around = began(parent, position, last=last, since=since, centred=centred)
+    turn = _turn(parent, position, last) if around is not None else None
+    return None if around is None or turn is None else around + turn + offset
+
+
+def _first(here: Placed) -> bool:
+    """Whether it began with what is around it."""
+    parent = here.parent
+    if parent is None or len(parent.inside) == 1:
+        return True
+    how = getattr(parent.block, "how", BlockOrder.UNKNOWN)
+    return how is BlockOrder.TOGETHER or (
+        how is BlockOrder.IN_TURN and parent.inside[0] is here
+    )
+
+
+def _turn(here: Placed, position: Mapping[str, int], last: bool) -> float | None:
+    """How long after a loop's start its turn at a position began. Of anything else: at once."""
+    loop = here.block
+    if not isinstance(loop, Loop):
+        return 0.0
+    axes = [one.axis for one in loop.over] or ([loop.name] if loop.name else [])
+    if not loop.over:
+        if loop.times is None and last:
+            return None
+        turn = loop.times - 1 if last and loop.times else 0
+        if loop.name is not None:
+            turn = position.get(loop.name, turn)
+            position = {**position, loop.name: turn}
+    elif any(axis not in position for axis in axes):
+        return None
+    else:
+        turn = 0
+        for axis in axes:
+            covered = here.extent[axis]
+            turn = turn * len(covered) + covered.index(position[axis])
+    if loop.starts is not None:
+        return _seconds(loop.starts, position, here.extent)
+    if turn == 0 and loop.ordered:
+        return 0.0
+    if loop.every is None:
+        return None
+    if not set(loop.every.follows()).intersection(axes):
+        each = _seconds(loop.every, position, here.extent)
+        return None if each is None else turn * each
+    if turn > _MAX_ADDED:
+        return None
+    total = 0.0
+    for before in range(turn):
+        there, rest = dict(position), before
+        for axis in reversed(axes):
+            rest, index = divmod(rest, len(here.extent[axis]))
+            there[axis] = here.extent[axis][index]
+        each = _seconds(loop.every, there, here.extent)
+        if each is None:
+            return None
+        total += each
+    return total
+
+
+def over(placed: list[Placed], *, centred: bool = False) -> float | None:
+    """When the last read ended, in seconds from the recording's start; None unless all say."""
+    ends = [
+        _latest(here, centred=centred)
+        for here in placed
+        if isinstance(here.block, Read)
+    ]
+    known = [end for end in ends if end is not None]
+    return max(known) if known and len(known) == len(ends) else None
+
+
+def _latest(read: Placed, *, centred: bool) -> float | None:
+    """The end of a read's last readout."""
+    # Loops that keep a pace end with their last turn. Along what a time is listed for, any
+    # position may be the last.
+    listed = {
+        axis
+        for here in (read, *read.up())
+        for name in ("at", "duration", "measured_at", "starts")
+        if (value := getattr(here.block, name, None)) is not None
+        for axis in value.follows()
+        if axis in read.extent
+    }
+    if math.prod(len(read.extent[axis]) for axis in listed) > _MAX_ADDED:
+        return None
+    position = {axis: positions[-1] for axis, positions in read.extent.items()}
+    latest = None
+    for there in product(*(read.extent[axis] for axis in listed)):
+        at = {**position, **dict(zip(listed, there, strict=True))}
+        start = began(read, at, last=True, centred=centred)
+        lasting = lasted(read, at)
+        if start is None or lasting is None:
+            return None
+        latest = max(start + lasting, start + lasting if latest is None else latest)
+    return latest

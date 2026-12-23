@@ -119,7 +119,7 @@ def part_dataset_ids(part: models.Part) -> QuerySet:
         ),
     ).values("anchor__dataset_id")
     part = standing_for(part)
-    recorded = models.Recording.objects.filter(
+    recorded = models.RecordedWith.objects.filter(
         Q(parts=part) | Q(parts__alias=part),
         dataset__organization_id=part.organization_id,
     ).values("dataset_id")
@@ -272,11 +272,11 @@ def setups_of_datasets(dataset_ids: list[int], organization_id: int) -> set[int]
         setups |= light_path_logic.part_setups(
             Q(instruments__ref__in=named), taken, organization_id
         )
-    for dataset, taken in models.Recording.objects.filter(
+    for dataset, taken in models.RecordedWith.objects.filter(
         dataset__organization_id=organization_id, dataset_id__in=dataset_ids
     ).values_list("dataset_id", "dataset__acquisition_start"):
         setups |= light_path_logic.part_setups(
-            Q(recordings__dataset_id=dataset), taken, organization_id
+            Q(recorded__dataset_id=dataset), taken, organization_id
         )
     return setups
 

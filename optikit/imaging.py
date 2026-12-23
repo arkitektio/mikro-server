@@ -235,7 +235,9 @@ def imaging(path: LightPathModel, pixel: float | None = None) -> list[ImagingMod
         if any(LightRole.DEPLETION in edge.roles for edge in path.edges):
             missing = [*missing, "depletion makes it finer than diffraction"]
         if any(
-            isinstance(e, Modulator) and e.config and e.config.period
+            isinstance(e, Modulator)
+            and e.config
+            and (e.config.period or e.config.phase is not None)
             for e in path.walk()
         ):
             missing = [*missing, "striped light can make it finer than diffraction"]

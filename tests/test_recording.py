@@ -1,0 +1,1018 @@
+"""What a dataset was recorded with and its recording, over GraphQL."""
+
+import json
+from datetime import datetime
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+from arkitekt_datalayer.models import ZarrStore
+from asgiref.sync import sync_to_async
+from django.db.models import RestrictedError
+from kante.context import HttpContext
+
+from core import enums, models
+from core.logic import instrument as instrument_logic
+from core.logic import vouch
+from mikro_server.schema import schema
+from tests import seed
+
+AXES = [
+    seed.axis("c", enums.AxisType.CHANNEL),
+    seed.axis("z", enums.AxisType.SPACE),
+    seed.axis("y", enums.AxisType.SPACE),
+    seed.axis("x", enums.AxisType.SPACE),
+]
+
+_STATE = """
+    mutation State($input: StateRecordingInput!) { stateRecording(input: $input) { id } }
+"""
+
+_VALUE = """
+    fragment Value on AxisValue {
+        __typename
+        ... on ConstantValue { quantity number text flag knownBy }
+        ... on LinearValue { axis start stop step }
+        ... on ListValue { axes numbers unit texts }
+        ... on PiecesValue { pieces { where { axis start stop } value {
+            ... on LinearValue { axis start stop }
+        } } }
+    }
+"""
+
+_READ = (
+    _VALUE
+    + """
+    query Read($dataset: ID!, $at: [CoordinateInput!]!) {
+        arrayDataset(id: $dataset) {
+            acquisitionStart
+            acquisitionEnd
+            recordedWith {
+                kind
+                parts { key }
+                lightPath { elements { id slots { name holds { id } } } }
+                mr {
+                    hardware { components { id kind ... on MrMagnet { fieldStrength } } }
+                    sequence { id families phaseEncoding { axis reversed }
+                        steps { id kind preparation inferred } }
+                }
+                em { mode specimen { id sectioning }
+                    hardware { components { id kind ... on EmLens { role } } } }
+                ct { acquisition contrastAgent reconstruction { id method }
+                    hardware { components { id kind ... on CtTube { anode } } } }
+            }
+            recording {
+                startedAt
+                endedAt
+                stated { kind name part dependsOn value { ...Value } }
+                blocks {
+                    __typename index parent kind where { axis start stop step } at { ...Value }
+                    ... on RecordedLoop { how over { axis start stop step } name times ordered
+                        every { ...Value } starts { ...Value } }
+                    ... on RecordedHold { how role duration { ...Value }
+                        settings { part kind settings { name dependsOn value { ...Value } } } }
+                    ... on RecordedRead { part gives into { axis start stop } combined
+                        duration { ...Value } measuredAt { ...Value } }
+                }
+            }
+            recordingAt(at: $at) {
+                part block start end after needs unsaid
+                duration { quantity knownBy }
+                held { part kind relation block role duration { quantity } settings {
+                    name quantity number text flag needs knownBy
+                    lookup { dataset axes indices }
+                } }
+                lightPath {
+                    elements { id slot empty active { id } config { power exposure wavelength } }
+                    edges { source target roles }
+                }
+                imaging { magnification { value } resolution { missing } }
+            }
+        }
+    }
+"""
+)
+
+
+def constant(**value: object) -> dict:
+    return {"kind": "CONSTANT", **value}
+
+
+def q(quantity: str) -> dict:
+    return constant(quantity=quantity)
+
+
+def listed(axis: str, *numbers: float, unit: str | None = None) -> dict:
+    return {"kind": "LIST", "axes": [axis], "numbers": list(numbers), "unit": unit}
+
+
+def cut(axis: str, start: int | None = None, stop: int | None = None) -> dict:
+    return {"axis": axis, "start": start, "stop": stop}
+
+
+def loop(*axes: str, do: list, **more: object) -> dict:
+    return {"kind": "LOOP", "over": [cut(axis) for axis in axes], "do": do, **more}
+
+
+def of(kind: str, part: str, **settings: object) -> dict:
+    return {"kind": kind, "part": part, **settings}
+
+
+def hold(*settings: dict, **more: object) -> dict:
+    return {"kind": "HOLD", "settings": list(settings), **more}
+
+
+def read(part: str | None, **more: object) -> dict:
+    return {"kind": "READ", "part": part, **more}
+
+
+def block(how: str, *do: dict) -> dict:
+    return {"kind": "BLOCK", "how": how, "do": list(do)}
+
+
+def edge(source: str, target: str, *roles: str) -> dict:
+    return {"source": source, "target": target, "roles": list(roles)}
+
+
+OUT, BACK = "EXCITATION", "EMISSION"
+C0: dict[str, Any] = {"into": [cut("c", 0, 1)]}
+C1: dict[str, Any] = {"into": [cut("c", 1, 2)]}
+FRAME: dict[str, Any] = {"gives": ["y", "x"]}
+
+#: A widefield: two lasers, a filter wheel, two cameras.
+WIDEFIELD = {
+    "kind": "LIGHT_PATH",
+    "lightPath": {
+        "elements": [
+            {"kind": "LASER", "id": "violet"},
+            {
+                "kind": "LASER",
+                "id": "blue",
+                "identifiers": [{"scope": "UNIT", "value": "laser-7"}],
+            },
+            {
+                "kind": "OBJECTIVE",
+                "id": "objective",
+                "nominal": {"magnification": 60, "numericalAperture": 1.2},
+            },
+            {
+                "kind": "STAGE",
+                "id": "stage",
+                "holds": {"kind": "SAMPLE", "id": "sample"},
+            },
+            {
+                "kind": "CHANGER",
+                "id": "wheel",
+                "slots": [
+                    {"name": "DAPI", "holds": {"kind": "FILTER", "id": "dapi"}},
+                    {"name": "GFP", "holds": {"kind": "FILTER", "id": "gfp"}},
+                    {"name": "open"},
+                ],
+            },
+            {"kind": "CCD", "id": "left", "nominal": {"pixelSize": "6.5 um"}},
+            {"kind": "CCD", "id": "right"},
+        ],
+        "edges": [
+            edge("violet", "objective", OUT),
+            edge("blue", "objective", OUT),
+            edge("objective", "stage", OUT),
+            edge("stage", "objective", BACK),
+            edge("objective", "wheel", BACK),
+            edge("wheel", "left", BACK),
+            edge("wheel", "right", BACK),
+        ],
+    },
+}
+
+DEEPER = {"kind": "LINEAR", "axis": "z", "start": "5 mW", "stop": "40 mW"}
+
+
+def slot(name: str) -> dict:
+    return of("CHANGER", "wheel", slot=constant(text=name))
+
+
+def shot(laser: str, power: dict, exposure: str, **into: object) -> dict:
+    return block(
+        "TOGETHER",
+        hold(of("LASER", laser, power=power), duration=q(exposure)),
+        read("left", **FRAME, **into, duration=q(exposure)),
+    )
+
+
+#: DAPI and then GFP in every slice, the blue laser stronger with depth.
+TWO_COLOURS = loop(
+    "z",
+    every=q("1 s"),
+    how="IN_TURN",
+    do=[
+        hold(slot("DAPI"), do=[shot("violet", q("2 mW"), "10 ms", **C0)]),
+        hold(slot("GFP"), do=[shot("blue", DEEPER, "50 ms", **C1)], at=q("200 ms")),
+    ],
+)
+STARTED = "2026-03-01T10:00:00+01:00"
+
+
+async def _run(ctx: HttpContext, query: str, variables: dict) -> dict:
+    result = await schema.execute(query, variable_values=variables, context_value=ctx)
+    assert not result.errors, result.errors
+    assert result.data is not None
+    return result.data
+
+
+async def _state(ctx: HttpContext, dataset: str, **said: object) -> None:
+    await _run(ctx, _STATE, {"input": {"dataset": dataset, **said}})
+
+
+async def _refusal(ctx: HttpContext, dataset: str, **said: object) -> str:
+    result = await schema.execute(
+        _STATE,
+        variable_values={"input": {"dataset": dataset, **said}},
+        context_value=ctx,
+    )
+    assert result.errors
+    return result.errors[0].message
+
+
+async def _stack(ctx: HttpContext, name: str = "stack") -> str:
+    dataset = await seed.create_array_dataset(
+        ctx, name, axes=AXES, shapes=[[2, 5, 8, 8]]
+    )
+    return str(dataset.pk)
+
+
+async def _scan(ctx: HttpContext, first: str, size: int) -> str:
+    axes = [seed.axis(first, enums.AxisType.CHANNEL), *AXES[2:]]
+    dataset = await seed.create_array_dataset(
+        ctx, "scan", axes=axes, shapes=[[size, 8, 8]]
+    )
+    return str(dataset.pk)
+
+
+async def _read(ctx: HttpContext, dataset: str, **at: int) -> dict:
+    pins = [{"name": axis, "value": index} for axis, index in at.items()]
+    return (await _run(ctx, _READ, {"dataset": dataset, "at": pins}))["arrayDataset"]
+
+
+def _held(readout: dict, part: str) -> dict:
+    """A part's settings during a read, by name."""
+    return {
+        setting["name"]: setting
+        for held in readout["held"]
+        if held["part"] == part
+        for setting in held["settings"]
+    }
+
+
+def _moment(text: str) -> datetime:
+    return datetime.fromisoformat(text)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_one_recording_answers_for_every_position(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """Two colours through depth: said once, read at any channel and slice."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    await _state(
+        ctx, stack, recordedWith=WIDEFIELD, recording=TWO_COLOURS, startedAt=STARTED
+    )
+
+    deep = await _read(ctx, stack, c=1, z=2)
+    assert [part["key"] for part in deep["recordedWith"]["parts"]] == ["laser-7"]
+    elements = deep["recordedWith"]["lightPath"]["elements"]
+    wheel = next(e for e in elements if e["id"] == "wheel")
+    assert [slot["name"] for slot in wheel["slots"]] == ["DAPI", "GFP", "open"]
+
+    (readout,) = deep["recordingAt"]
+    met = {e["id"]: e for e in readout["lightPath"]["elements"]}
+    assert set(met) == {"blue", "objective", "stage", "wheel", "left"}
+    assert met["blue"]["config"]["power"] == "22.5 mW"
+    assert (met["wheel"]["slot"], met["wheel"]["active"]) == ("GFP", {"id": "gfp"})
+    assert met["left"]["config"]["exposure"] == "50 ms"
+    assert readout["imaging"][0]["magnification"][0]["value"] == 60
+    assert [(h["part"], h["relation"]) for h in readout["held"]] == [
+        ("blue", "TOGETHER"),
+        ("wheel", "AROUND"),
+    ]
+    assert readout["after"] == "2.2 s"
+    assert _moment(readout["start"]) == _moment("2026-03-01T09:00:02.200+00:00")
+    assert _moment(readout["end"]) == _moment("2026-03-01T09:00:02.250+00:00")
+    assert readout["unsaid"] == []
+
+    (first,) = (await _read(ctx, stack, c=0, z=2))["recordingAt"]
+    assert {e["id"] for e in first["lightPath"]["elements"]} == set(met) - {"blue"} | {
+        "violet"
+    }
+    # The dataset's own times come from it.
+    assert _moment(deep["acquisitionStart"]) == _moment(STARTED)
+    assert _moment(deep["acquisitionEnd"]) == _moment("2026-03-01T09:00:04.250+00:00")
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_the_blocks_come_back_as_a_list_with_parents(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    await _state(ctx, stack, recordedWith=WIDEFIELD, recording=TWO_COLOURS)
+    recording = (await _read(ctx, stack))["recording"]
+    blocks = recording["blocks"]
+    assert [(b["index"], b["parent"], b["kind"]) for b in blocks] == [
+        (0, None, "LOOP"),
+        (1, 0, "HOLD"),
+        (2, 1, "BLOCK"),
+        (3, 2, "HOLD"),
+        (4, 2, "READ"),
+        (5, 0, "HOLD"),
+        (6, 5, "BLOCK"),
+        (7, 6, "HOLD"),
+        (8, 6, "READ"),
+    ]
+    assert blocks[0]["how"] == "IN_TURN" and blocks[0]["ordered"] is True
+    assert blocks[0]["every"]["quantity"] == "1.0 second"
+    assert blocks[8]["into"] == [cut("c", 1, 2)]
+    (blue,) = blocks[7]["settings"]
+    assert blue["settings"][0]["dependsOn"] == ["z"]
+    assert blue["settings"][0]["value"]["__typename"] == "LinearValue"
+    assert recording["startedAt"] is None
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_position_left_open_names_what_it_needs(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    await _state(ctx, stack, recordedWith=WIDEFIELD, recording=TWO_COLOURS)
+    (readout,) = (await _read(ctx, stack, c=1))["recordingAt"]
+    assert _held(readout, "blue")["power"]["needs"] == ["z"]
+    assert _held(readout, "wheel")["slot"]["text"] == "GFP"
+    assert readout["after"] is None
+    both = (await _read(ctx, stack, z=1))["recordingAt"]
+    assert [one["needs"] for one in both] == [["c"], ["c"]]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_file_that_knows_little_says_little(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """No order, no loops, no detector for one channel, and times for each image."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    images = listed("z", 0, 1.1, 1.9, 3, 4.2, unit="s") | {"knownBy": "MEASURED"}
+    root = {
+        "kind": "BLOCK",
+        "do": [
+            hold(of("LASER", "violet"), do=[read("left", **C0, measuredAt=images)]),
+            hold(of("LASER", "blue", power=q("1 mW")), do=[read(None, **C1)]),
+        ],
+    }
+    await _state(ctx, stack, recordedWith=WIDEFIELD, recording=root, startedAt=STARTED)
+    (one,) = (await _read(ctx, stack, c=0, z=3))["recordingAt"]
+    met = {e["id"] for e in one["lightPath"]["elements"]}
+    assert "violet" in met and "blue" not in met
+    assert one["unsaid"] == ["z", "y", "x"]
+    assert one["after"] == "3 s"
+    (two,) = (await _read(ctx, stack, c=1, z=3))["recordingAt"]
+    assert two["part"] is None and two["after"] is None
+    assert {"left", "right"} <= {e["id"] for e in two["lightPath"]["elements"]}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_depletion_beam_is_told_by_its_hold(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    path = json.loads(json.dumps(WIDEFIELD))
+    path["lightPath"]["edges"][1]["roles"] = []
+    pulses = block(
+        "TOGETHER",
+        hold(of("LASER", "violet", power=q("5 uW")), duration=q("100 ps")),
+        hold(
+            of("LASER", "blue", power=q("150 mW")),
+            at=q("150 ps"),
+            duration=q("600 ps"),
+            role="DEPLETION",
+        ),
+        read("left", **C0, at=q("750 ps"), duration=q("8 ns")),
+    )
+    pixel = {"kind": "LOOP", "times": 400, "every": q("25 ns"), "do": [pulses]}
+    plain = shot("violet", q("5 uW"), "2 us", **C1)
+    plain["do"][1].pop("gives")
+    root = loop("y", "x", do=[pixel, plain], how="IN_TURN")
+    await _state(ctx, stack, recordedWith=path, recording=root)
+
+    (sted,) = (await _read(ctx, stack, c=0, y=0, x=0))["recordingAt"]
+    roles = {e["source"]: e["roles"] for e in sted["lightPath"]["edges"]}
+    assert roles["blue"] == ["DEPLETION"]
+    assert {h["part"]: h["role"] for h in sted["held"]} == {
+        "violet": None,
+        "blue": "DEPLETION",
+    }
+    (confocal,) = (await _read(ctx, stack, c=1, y=0, x=0))["recordingAt"]
+    assert "blue" not in {e["id"] for e in confocal["lightPath"]["elements"]}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_what_cannot_be_so_is_refused(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    assert "recorded with" in await _refusal(ctx, stack, recording=TWO_COLOURS)
+
+    def with_(**changes: object) -> dict:
+        path = json.loads(json.dumps(WIDEFIELD))
+        path["lightPath"]["elements"][0] |= changes.get("element", {})
+        path["lightPath"]["edges"][2] |= changes.get("edge", {})
+        return path
+
+    for wrong, words in (
+        (with_(element={"config": {"power": "1 mW"}}), "in the `recording`"),
+        (with_(edge={"incidence": "62 deg"}), "is `stated`"),
+        (with_(edge={"thickness": "4 um"}), "is `stated`"),
+    ):
+        assert words in await _refusal(ctx, stack, recordedWith=wrong)
+    assert not await models.RecordedWith.objects.aexists()
+
+    await _state(ctx, stack, recordedWith=WIDEFIELD, recording=TWO_COLOURS)
+    power = q("1 mW")
+    for settings, words in (
+        (of("LASER", "red", power=power), "'red'"),
+        (of("LAMP", "blue", power=power), "is a LASER"),
+        (of("LASER", "blue", power=q("1 ms")), "unit like watt"),
+        (of("LASER", "blue", gain=constant(number=1)), "gain"),
+        (of("LASER", "blue", power={**DEEPER, "axis": "t"}), "axis 't'"),
+        (slot("Cy5"), "'Cy5'"),
+    ):
+        root = hold(settings, duration=q("1 s"))
+        assert words in await _refusal(ctx, stack, recording=root), settings
+    assert "does not make data" in await _refusal(ctx, stack, recording=read("blue"))
+    assert "time zone" in await _refusal(ctx, stack, startedAt="2026-03-01T10:00:00")
+    assert "not before" in await _refusal(
+        ctx, stack, startedAt=STARTED, endedAt="2026-02-01T10:00:00+01:00"
+    )
+    # What is there no longer fits other parts.
+    other = {
+        "kind": "LIGHT_PATH",
+        "lightPath": {"elements": [{"kind": "LASER", "id": "x"}]},
+    }
+    assert "not one of them" in await _refusal(ctx, stack, recordedWith=other)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_what_is_said_again_replaces_only_itself(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    claim = {"kind": "FIELD_WIDTH", "value": q("200 um")}
+    await _state(
+        ctx,
+        stack,
+        recordedWith=WIDEFIELD,
+        recording=TWO_COLOURS,
+        startedAt=STARTED,
+        stated=[claim],
+    )
+    ended = "2026-03-01T10:05:00+01:00"
+    await _state(ctx, stack, recording=read("left"), endedAt=ended)
+    told = await _read(ctx, stack)
+    assert [b["kind"] for b in told["recording"]["blocks"]] == ["READ"]
+    assert told["recording"]["stated"][0]["value"]["quantity"] == "200.0 micrometer"
+    assert _moment(told["acquisitionStart"]) == _moment(STARTED)
+    assert _moment(told["acquisitionEnd"]) == _moment(ended)
+    assert await models.Recording.objects.acount() == 1
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_claims_are_the_machines_and_run_over_the_axes(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    angle = {"kind": "LINEAR", "axis": "z", "start": "60 deg", "stop": "64 deg"}
+    claims = [
+        {"kind": "INCIDENCE_ANGLE", "part": "objective", "value": angle},
+        {"kind": "OTHER", "name": "TIRF depth", "value": q("100 nm")},
+    ]
+    await _state(ctx, stack, recordedWith=WIDEFIELD, stated=claims)
+    stated = (await _read(ctx, stack))["recording"]["stated"]
+    assert [(c["kind"], c["name"], c["part"], c["dependsOn"]) for c in stated] == [
+        ("INCIDENCE_ANGLE", None, "objective", ["z"]),
+        ("OTHER", "TIRF depth", None, []),
+    ]
+    for wrong, words in (
+        ([claims[0], claims[0]], "twice"),
+        ([{**claims[0], "part": "prism"}], "'prism'"),
+        ([{"kind": "DOSE", "value": q("5 mW")}], "e/angstrom**2"),
+        ([{"kind": "OTHER", "value": q("5 mW")}], "`name`"),
+    ):
+        assert words in await _refusal(ctx, stack, stated=wrong)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_lookup_follows_its_dataset_and_keeps_it(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    measured = await seed.create_array_dataset(
+        ctx, "powers", axes=AXES[:2], shapes=[[2, 5]]
+    )
+    other = await seed.create_array_dataset(
+        ctx, "short", axes=AXES[:2], shapes=[[2, 4]]
+    )
+
+    def reads(dataset: models.ArrayDataset) -> dict:
+        value = {"kind": "LOOKUP", "dataset": str(dataset.pk), "unit": "mW"}
+        value |= {"low": 1, "high": 9}
+        return hold(of("LASER", "blue", power=value), do=[read("left")])
+
+    refused = await _refusal(ctx, stack, recordedWith=WIDEFIELD, recording=reads(other))
+    assert "4 positions along 'z'" in refused
+    await _state(ctx, stack, recordedWith=WIDEFIELD, recording=reads(measured))
+    (readout,) = (await _read(ctx, stack, c=1, z=4))["recordingAt"]
+    assert _held(readout, "blue")["power"]["lookup"] == {
+        "dataset": str(measured.pk),
+        "axes": ["c", "z"],
+        "indices": [1, 4],
+    }
+    with pytest.raises(RestrictedError):
+        await sync_to_async(measured.delete)()
+    await _state(ctx, stack, recording=read("left"))
+    await sync_to_async(measured.delete)()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_recording_is_found_by_its_parts_and_not_signed_yet(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = int(await _stack(ctx))
+    await _state(ctx, str(stack), recordedWith=WIDEFIELD)
+
+    def found() -> tuple[list[int], set[int], int]:
+        laser = models.Part.objects.get(key="laser-7")
+        setup = models.Setup.objects.create(
+            name="Room 2", organization_id=laser.organization_id
+        )
+        models.SetupPart.objects.create(setup=setup, part=laser)
+        by_part = instrument_logic.part_dataset_ids(laser)
+        by_setup = models.ArrayDataset.objects.filter(
+            instrument_logic.setup_datasets(setup)
+        )
+        assert [d.pk for d in by_setup] == [stack]
+        setups = instrument_logic.setups_of_datasets([stack], laser.organization_id)
+        return [row["id"] for row in by_part], setups, setup.pk
+
+    by_part, setups, setup = await sync_to_async(found)()
+    assert by_part == [stack]
+    assert setups == {setup}
+
+    def problems() -> list[str]:
+        organization = models.ArrayDataset.objects.get(pk=stack).organization
+        built = vouch.manifest([("dataset", stack)], organization=organization)
+        assert not built.exportable
+        return [said for node in built.nodes for said in node.problems]
+
+    assert any("recording" in said for said in await sync_to_async(problems)())
+
+
+_CREATE = """
+    mutation Create($input: CreateArrayDatasetInput!) {
+        createArrayDataset(input: $input) { id }
+    }
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_an_upload_says_it_all_or_makes_nothing(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """One call makes the dataset and its recording; a wrong value makes neither."""
+    ctx = authenticated_context
+    store = await ZarrStore.objects.acreate(
+        organization=ctx.request.organization,
+        key="stack",
+        bucket="zarr",
+        shape=[2, 5, 8, 8],
+        chunks=[1, 1, 8, 8],
+        version="3",
+        dtype="uint16",
+        populated=True,
+    )
+    given = {
+        "name": "Uploaded",
+        "data": str(store.pk),
+        "axes": [{"name": a.name, "type": a.type.value} for a in AXES],
+        "recording": TWO_COLOURS,
+        "startedAt": STARTED,
+    }
+
+    async def refused(sent: dict) -> str:
+        result = await schema.execute(
+            _CREATE, variable_values={"input": sent}, context_value=ctx
+        )
+        assert result.errors
+        return result.errors[0].message
+
+    with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
+        assert "recorded with" in await refused(given)
+        given["recordedWith"] = WIDEFIELD
+        short = hold(
+            of("LASER", "blue", power=listed("c", 1, unit="mW")), do=[read("left")]
+        )
+        assert "2 along c" in await refused({**given, "recording": short})
+        assert not await models.ArrayDataset.objects.filter(name="Uploaded").aexists()
+        made = await _run(ctx, _CREATE, {"input": given})
+
+    uploaded = made["createArrayDataset"]["id"]
+    told = await _read(ctx, uploaded, c=1, z=4)
+    (readout,) = told["recordingAt"]
+    assert _held(readout, "blue")["power"]["quantity"] == "40 milliwatt"
+    assert _moment(told["acquisitionStart"]) == _moment(STARTED)
+
+    await models.ArrayDataset.objects.filter(pk=uploaded).aupdate(key="mask")
+    assert "computed from" in await _refusal(ctx, uploaded, recording=read("left"))
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_an_anchor_takes_no_slots(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """The per-anchor form says what one image had in the beam, not what there was."""
+    ctx = authenticated_context
+    result = await schema.execute(
+        """mutation Anchor($dataset: ID!, $path: LightPathInput!) {
+            createCoordinateAnchor(input: { dataset: $dataset, anchor: {
+                axisAnchors: [], microscope: { lightPath: $path }
+            }}) { id }
+        }""",
+        variable_values={"dataset": await _stack(ctx), "path": WIDEFIELD["lightPath"]},
+        context_value=ctx,
+    )
+    assert result.errors and "`recordedWith`" in result.errors[0].message
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_value_says_how_it_is_known(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """A part speaks for itself, and the whole for the parts that do not."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    pieces = [
+        {"where": [cut("c", 0, 1)], "value": q("1 mW") | {"knownBy": "MEASURED"}},
+        {"where": [cut("c", 1, 2)], "value": q("2 mW")},
+    ]
+    power = {"kind": "PIECES", "pieces": pieces, "knownBy": "SET"}
+    wavelength = q("488 nm") | {"knownBy": "ASSUMED"}
+    root = hold(
+        of("LASER", "blue", power=power, wavelength=wavelength), do=[read("left")]
+    )
+    await _state(ctx, stack, recordedWith=WIDEFIELD, recording=root)
+
+    async def known(**at: int) -> dict[str, str | None]:
+        (readout,) = (await _read(ctx, stack, **at))["recordingAt"]
+        blue = _held(readout, "blue")
+        return {name: setting["knownBy"] for name, setting in blue.items()}
+
+    assert await known(c=0) == {"wavelength": "ASSUMED", "power": "MEASURED"}
+    assert (await known(c=1))["power"] == "SET"
+    assert (await known())["power"] is None
+
+
+def test_what_a_kind_needs_is_published_as_needed() -> None:
+    """A generated client must not think the pieces, or what a loop repeats, optional."""
+    sdl = schema.as_str()
+    for member, field in (
+        ("PiecesValueInput", "pieces: [PieceInput!]!"),
+        ("SumValueInput", "values: [AxisValueInput!]!"),
+        ("ListValueInput", "axes: [String!]!"),
+        ("HoldInput", "settings: [SettingsInput!]!"),
+        ("LaserSettingsInput", "part: ID!"),
+    ):
+        body = sdl.split(f"input {member} ")[1].split("\n}")[0]
+        assert field in body, member
+    assert 'union: "RecordingBlockInput"' in sdl
+
+
+# ---- Scanners and electron microscopes ----
+
+#: Two spin echoes after an inversion, each its own image, on a 3 T scanner.
+MR = {
+    "kind": "MR",
+    "mr": {
+        "hardware": {
+            "components": [
+                {"kind": "MAGNET", "id": "magnet", "fieldStrength": "3 T"},
+                {"kind": "GRADIENT", "id": "gradients"},
+                {"kind": "COIL", "id": "body", "transmits": True, "receives": False},
+                {"kind": "COIL", "id": "head", "transmits": False},
+            ]
+        },
+        "sequence": {
+            "id": "sequence",
+            "name": "tse2d1_9",
+            "families": ["SPIN_ECHO", "INVERSION_RECOVERY"],
+            "acquisition": "TWO_D",
+            "phaseEncoding": {"axis": "y", "reversed": True},
+            "nucleus": "H1",
+            "without": ["FAT_SUPPRESSION"],
+            "steps": [
+                {
+                    "kind": "PREPARE",
+                    "id": "inversion",
+                    "preparation": "INVERSION",
+                    "component": "body",
+                },
+                {"kind": "EXCITE", "id": "excitation", "component": "body"},
+                {"kind": "REFOCUS", "id": "refocusing", "inferred": True},
+                {"kind": "DIFFUSE", "id": "diffusion", "component": "gradients"},
+                {"kind": "READ", "id": "echo", "component": "head"},
+            ],
+        },
+    },
+}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_an_mr_scan_plays_its_steps_in_every_repetition(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """TE is when the readout was, TI how long before the excitation, and both can vary."""
+    ctx = authenticated_context
+    scan = await _scan(ctx, "volume", 3)
+    echo_time = {
+        "kind": "LINEAR",
+        "axis": "volume",
+        "start": "10 ms",
+        "step": "5 ms",
+    }
+    repetition = {
+        "kind": "LOOP",
+        "name": "line",
+        "times": 128,
+        "every": q("2300 ms"),
+        "how": "TOGETHER",
+        "do": [
+            hold(of("MR_PREPARE", "inversion"), at=q("-900 ms"), duration=q("10 ms")),
+            hold(
+                of("MR_EXCITE", "excitation", flipAngle=q("90 deg")),
+                at=q("0 ms"),
+                duration=q("3 ms"),
+            ),
+            hold(
+                of(
+                    "MR_DIFFUSE",
+                    "diffusion",
+                    bValue=listed("volume", 0, 1000, 2000, unit="s/mm**2"),
+                    directionX=listed("volume", 0, 1, 0.6),
+                ),
+                duration=q("4 ms"),
+            ),
+            read("echo", gives=["x"], at=echo_time, duration=q("2 ms")),
+        ],
+    }
+    sar = {"name": "SAR", "value": constant(number=0.4)}
+    sequence = of("MR_SEQUENCE", "sequence", multibandFactor=constant(number=2))
+    root = hold({**sequence, "named": [sar]}, do=[loop("volume", do=[repetition])])
+    await _state(ctx, scan, recordedWith=MR, recording=root)
+
+    told = await _read(ctx, scan, volume=1)
+    with_ = told["recordedWith"]
+    assert with_["kind"] == "MR" and with_["lightPath"] is None
+    assert with_["em"] is None and with_["ct"] is None
+    parts = {part["id"]: part for part in with_["mr"]["hardware"]["components"]}
+    assert parts["magnet"]["fieldStrength"] == "3 T"
+    assert with_["mr"]["sequence"]["phaseEncoding"] == {"axis": "y", "reversed": True}
+    steps = with_["mr"]["sequence"]["steps"]
+    assert steps[0]["preparation"] == "INVERSION" and steps[2]["inferred"] is True
+
+    (readout,) = told["recordingAt"]
+    assert readout["part"] == "echo"
+    assert readout["lightPath"] is None and readout["imaging"] == []
+    assert _held(readout, "sequence")["multiband_factor"]["number"] == 2
+    assert _held(readout, "sequence")["SAR"]["number"] == 0.4
+    assert _held(readout, "excitation")["flip_angle"]["quantity"] == "90 degree"
+    diffusion = _held(readout, "diffusion")
+    assert diffusion["b_value"]["quantity"] == "1000 second / millimeter ** 2"
+    assert diffusion["direction_x"]["number"] == 1
+    assert {h["part"]: h["relation"] for h in readout["held"]}[
+        "inversion"
+    ] == "TOGETHER"
+    assert readout["unsaid"] == ["y"]
+    # The volumes began nobody knows when; within the first, the echo's middle is at TE.
+    assert readout["after"] is None
+    (first,) = (await _read(ctx, scan, volume=0, line=2))["recordingAt"]
+    assert first["after"] == "4.609 s"
+
+    for block_, words in (
+        (
+            hold(of("MR_DIFFUSE", "diffusion", bValue=q("5 ms")), duration=q("1 ms")),
+            "like '1000 s/mm**2'",
+        ),
+        (hold(of("MR_READ", "excitation"), duration=q("1 ms")), "is a MR_EXCITE"),
+        (read("body"), "'head'"),
+    ):
+        assert words in await _refusal(ctx, scan, recording=block_)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_scanner_that_cannot_have_played_it_is_refused(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """A step is done by a part that can do it, and an encoding runs along an axis there is."""
+    ctx = authenticated_context
+    scan = await _scan(ctx, "volume", 3)
+
+    def playing(**sequence: object) -> dict:
+        mr = {**MR["mr"], "sequence": {"id": "sequence", **sequence}}  # pyright: ignore[reportGeneralTypeIssues]
+        return {"kind": "MR", "mr": mr}
+
+    for wrong, said in (
+        (
+            playing(steps=[{"kind": "EXCITE", "id": "e", "component": "head"}]),
+            "does not transmit",
+        ),
+        (
+            playing(steps=[{"kind": "READ", "id": "r", "component": "neck"}]),
+            "does not have",
+        ),
+        (playing(steps=[{"kind": "READ", "id": "head"}]), "repeat"),
+        (playing(phaseEncoding={"axis": "phase"}), "names axis 'phase'"),
+        ({"kind": "MR", "em": None}, "mr"),
+        ({"kind": "MR", "mr": {}}, "`hardware`"),
+    ):
+        message = await _refusal(ctx, scan, recordedWith=wrong)
+        assert said in message, message
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_tilt_series_tilts_along_its_axis(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """One loop over the tilt, and a dose the microscope adds up."""
+    ctx = authenticated_context
+    series = await _scan(ctx, "tilt", 3)
+    microscope = {
+        "kind": "EM",
+        "em": {
+            "mode": "STEM",
+            "specimen": {"id": "lamella"},
+            "hardware": {
+                "components": [
+                    {"kind": "SOURCE", "id": "gun", "emitter": "COLD_FIELD"},
+                    {"kind": "LENS", "id": "objective", "role": "OBJECTIVE"},
+                    {"kind": "APERTURE", "id": "small", "diameter": "40 um"},
+                    {"kind": "STAGE", "id": "stage", "cryo": True},
+                    {"kind": "DETECTOR", "id": "haadf"},
+                ]
+            },
+        },
+    }
+
+    def ring(**settings: object) -> dict:
+        return of("EM_DETECTOR", "haadf", **settings)
+
+    tilts = {"kind": "LINEAR", "axis": "tilt", "start": "-60 deg", "stop": "60 deg"}
+    adds = {"kind": "LINEAR", "axis": "tilt", "start": "3 e/angstrom**2"}
+    dark = ring(
+        signal=constant(text="HIGH_ANGLE_DARK_FIELD"),
+        innerAngle=q("60 mrad"),
+        outerAngle=q("200 mrad"),
+    )
+    root = hold(
+        of("EM_SOURCE", "gun", voltage=q("300 kV")),
+        of("EM_APERTURE", "small", inBeam=constant(flag=False)),
+        do=[
+            loop(
+                "tilt",
+                do=[
+                    hold(
+                        of("EM_STAGE", "stage", tilt=tilts),
+                        do=[loop("y", "x", do=[read("haadf", settings=[dark])])],
+                    )
+                ],
+            )
+        ],
+    )
+    dose = {
+        "kind": "DOSE",
+        "part": "lamella",
+        "value": {**adds, "step": "3 e/angstrom**2"},
+    }
+    await _state(ctx, series, recordedWith=microscope, recording=root, stated=[dose])
+
+    told = await _read(ctx, series, tilt=2)
+    em = told["recordedWith"]["em"]
+    assert em["mode"] == "STEM"
+    assert em["specimen"] == {"id": "lamella", "sectioning": None}
+    assert em["hardware"]["components"][1]["role"] == "OBJECTIVE"
+    (readout,) = told["recordingAt"]
+    assert _held(readout, "stage")["tilt"]["quantity"] == "60 degree"
+    assert _held(readout, "gun")["voltage"]["quantity"] == "300 kilovolt"
+    assert _held(readout, "small")["in_beam"]["flag"] is False
+    assert _held(readout, "haadf")["signal"]["text"] == "HIGH_ANGLE_DARK_FIELD"
+    assert told["recording"]["stated"][0]["dependsOn"] == ["tilt"]
+
+    wide = read("haadf", settings=[{**dark, "innerAngle": q("300 mrad")}])
+    assert "never smaller" in await _refusal(ctx, series, recording=wide)
+    loud = read("haadf", settings=[ring(signal=constant(text="LOUD"))])
+    assert "'LOUD'" in await _refusal(ctx, series, recording=loud)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_ct_turns_a_thousand_times_for_one_volume(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """The projections are in no axis of the volume, and are still told."""
+    ctx = authenticated_context
+    scan = await _scan(ctx, "energy", 2)
+    scanner = {
+        "kind": "CT",
+        "ct": {
+            "acquisition": "SPIRAL",
+            "contrastAgent": "iohexol",
+            "reconstruction": {"id": "volume", "method": "ITERATIVE"},
+            "hardware": {
+                "components": [
+                    {"kind": "SCANNER", "id": "scanner", "manufacturer": "Siemens"},
+                    {"kind": "TUBE", "id": "tube", "anode": "W"},
+                    {"kind": "GANTRY", "id": "gantry", "bore": "70 cm"},
+                    {"kind": "TABLE", "id": "table"},
+                    {"kind": "DETECTOR", "id": "rows"},
+                    {"kind": "CUSTOM", "id": "pump", "customKind": "injector"},
+                ]
+            },
+        },
+    }
+    turned = {"kind": "LINEAR", "axis": "projection", "start": "0 deg", "step": "1 deg"}
+    tube = of("CT_TUBE", "tube", voltage=listed("energy", 80, 140, unit="kV"))
+    rate = {"name": "rate", "value": q("3 ml/s")}
+    root = hold(
+        of("CT_TABLE", "table", pitch=constant(number=0.8)),
+        {"kind": "CUSTOM", "part": "pump", "named": [rate]},
+        do=[
+            loop(
+                "energy",
+                do=[
+                    {
+                        "kind": "LOOP",
+                        "name": "projection",
+                        "times": 1000,
+                        "do": [
+                            hold(
+                                of("CT_GANTRY", "gantry", angle=turned),
+                                tube,
+                                do=[read("rows", duration=q("1 ms"))],
+                            )
+                        ],
+                    }
+                ],
+            )
+        ],
+    )
+    stated = [
+        {"kind": "CT_DOSE_INDEX", "value": q("12 mGy")},
+        {"kind": "TUBE_CHARGE", "part": "tube", "value": q("125 mA*s")},
+        {
+            "kind": "RECONSTRUCTION_KERNEL",
+            "part": "volume",
+            "value": constant(text="B30f"),
+        },
+    ]
+    await _state(ctx, scan, recordedWith=scanner, recording=root, stated=stated)
+
+    told = await _read(ctx, scan, energy=1)
+    ct = told["recordedWith"]["ct"]
+    assert ct["acquisition"] == "SPIRAL"
+    assert ct["reconstruction"] == {"id": "volume", "method": "ITERATIVE"}
+    assert ct["hardware"]["components"][1]["anode"] == "W"
+    (readout,) = told["recordingAt"]
+    assert _held(readout, "tube")["voltage"]["quantity"] == "140 kilovolt"
+    assert _held(readout, "gantry")["angle"]["needs"] == ["projection"]
+    assert _held(readout, "pump")["rate"]["quantity"] == "3 milliliter / second"
+    assert len(told["recording"]["stated"]) == 3
+    (one,) = (await _read(ctx, scan, energy=1, projection=90))["recordingAt"]
+    assert _held(one, "gantry")["angle"]["quantity"] == "90 degree"

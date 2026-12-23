@@ -1,8 +1,8 @@
 """What an MR dataset was recorded with: the scanner, and the sequence it played.
 
-The sequence says which steps there were and in which order, not when or how strong: each step
-and the sequence itself have an id, and a fact says how it was set, over the dataset's axes.
-TE is when a READ was, TI how long before the excitation a PREPARE was.
+The sequence says which steps there were, not when or how strong: each step and the sequence
+itself have an id, and the recording says when it was played and how it was set. TE is when a
+READ was, TI how long before the excitation a PREPARE was.
 """
 
 from collections.abc import Iterator
@@ -139,7 +139,7 @@ class MrRecordingModel(BaseModel):
         return self
 
     def named(self) -> Iterator[tuple[str, str]]:
-        """Every id a fact can be about, and what it is."""
+        """Every id settings can be of, and what it is."""
         for part in self.hardware.components if self.hardware else []:
             yield part.id, part.kind
         if self.sequence is not None:
@@ -148,10 +148,13 @@ class MrRecordingModel(BaseModel):
                 yield step.id, StepKind(getattr(step, "kind", None)).value
 
     def listening(self) -> Iterator[str]:
-        """The parts that can have recorded a position."""
+        """What can have made data: a readout of the sequence, or a coil that receives."""
         for part in self.hardware.components if self.hardware else []:
             if isinstance(part, CoilModel) and part.receives is not False:
                 yield part.id
+        for step in self.sequence.steps if self.sequence else []:
+            if isinstance(step, ReadPlayed):
+                yield step.id
 
     def axes(self) -> Iterator[str]:
         """The axes of the dataset it names."""

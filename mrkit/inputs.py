@@ -783,7 +783,7 @@ class SequenceInput:
 @pydantic.input(
     recorded.MrRecordingModel,
     name="MrRecordingInput",
-    description="The MR scanner a dataset was recorded with, and the sequence it played. How they were set is in `facts`",
+    description="The MR scanner a dataset was recorded with, and the sequence it played. How they were set is in the `recording`",
 )
 class MrRecordingInput:
     hardware: MrHardwareInput | None = strawberry.field(

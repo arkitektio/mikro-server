@@ -262,7 +262,7 @@ def _bootstrap_image_layers(
     # from the lens, so both are keyed by the dataset's position and translated once here.
     kept = _kept_channels(dataset, lens, render.intensity)
     recorded = (
-        lens_names_logic.position_names(dataset, render.intensity)
+        _channel_labels(dataset, render.intensity)
         if render.intensity is not None
         else {}
     )
@@ -1526,6 +1526,32 @@ def _infer_kind(
     return enums.BootstrapLayerKind.INTENSITY
 
 
+def _channel_labels(dataset: "models.ArrayDataset", axis: str) -> dict[int, str]:
+    """What each channel is called, keyed by channel index: a person's name for it (`setPositionLabel`) over the one ingest recorded.
+
+    An anchor pinning the channel and nothing else is read first -- it is the one the channel's
+    lens is named by (:mod:`core.logic.lens_names`), so a layer and the lens it draws through are
+    called alike -- then, as before, the first other anchor pinning it.
+    """
+    labels: dict[int, str] = {}
+    query = (
+        models.CoordinateAnchor.objects.filter(
+            dataset=dataset, coordinates__has_key=axis
+        )
+        .select_related("position_label", "channel_label")
+        .order_by("pk")
+    )
+    anchors = sorted(query, key=lambda anchor: len(anchor.coordinates) != 1)
+    for anchor in anchors:
+        index = anchor.coordinates.get(axis)
+        if not isinstance(index, int) or index in labels:
+            continue
+        label = lens_names_logic.anchor_label(anchor)
+        if label:
+            labels[index] = label
+    return labels
+
+
 def _value_windows(
     dataset: "models.ArrayDataset", axis: str | None
 ) -> dict[int | None, tuple[float | None, float | None]]:
@@ -1541,7 +1567,7 @@ def _value_windows(
     channel black. The percentiles are the same choice every viewer's auto-contrast makes.
 
     Keyed by channel index, with ``None`` for a histogram taken over the whole array (an anchor
-    that pins nothing). First anchor wins per index, matching :func:`core.logic.lens_names.position_names` -- the two
+    that pins nothing). First anchor wins per index, matching :func:`_channel_labels` -- the two
     read the same spokes and must not disagree about which one they mean.
     """
     windows: dict[int | None, tuple[float | None, float | None]] = {}

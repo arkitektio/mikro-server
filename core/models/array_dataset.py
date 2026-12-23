@@ -236,10 +236,10 @@ class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith, Keyed):
         return [axis.name for axis in self.axes]
 
     @property
-    def extent(self) -> dict[str, tuple[int, int]]:
-        """Every axis, from its first position to past its last."""
+    def extent(self) -> dict[str, range]:
+        """The positions along every axis."""
         return {
-            name: (0, size)
+            name: range(size)
             for name, size in zip(self.axis_names, self.shape_list, strict=True)
         }
 
@@ -1098,11 +1098,11 @@ class Part(models.Model):
         ]
 
 
-class Recording(models.Model):
+class RecordedWith(models.Model):
     """What a dataset was recorded with: every part, and how they were connected.
 
-    Said once per dataset. How each part was set is a :class:`Fact`, so nothing here says
-    which filter was in the beam or how strong a laser was.
+    Said once per dataset. How each part was set is in the :class:`Recording`, so nothing here
+    says which filter was in the beam or how strong a laser was.
     """
 
     id: int
@@ -1110,7 +1110,7 @@ class Recording(models.Model):
     dataset = models.OneToOneField(
         ArrayDataset,
         on_delete=models.CASCADE,
-        related_name="recording",
+        related_name="recorded_with",
         help_text="The dataset it recorded",
     )
     dataset_id: int
@@ -1123,66 +1123,68 @@ class Recording(models.Model):
     )
     parts = models.ManyToManyField(
         Part,
-        related_name="recordings",
+        related_name="recorded",
         blank=True,
         help_text="The hardware its elements are, by their identifiers",
     )
 
 
-class Fact(models.Model):
-    """How one part was set over a whole dataset: each setting, as a value over the axes.
+class Recording(models.Model):
+    """How a dataset was recorded: what was held, repeated and read, and when.
 
-    One row per part, not per setting or position. `kind` RECORDED_BY is about no part: it
-    says which detector recorded each position.
+    One row per dataset. What was so at one position is worked out on reading
+    (:mod:`core.logic.recording`).
     """
 
     id: int
-    if TYPE_CHECKING:
-        lookups: "RelatedManager[FactLookup]"
 
-    dataset = models.ForeignKey(
+    dataset = models.OneToOneField(
         ArrayDataset,
         on_delete=models.CASCADE,
-        related_name="facts",
-        help_text="The dataset it is about",
+        related_name="recording",
+        help_text="The dataset it is of",
     )
     dataset_id: int
-    kind = models.CharField(max_length=20, help_text="The kind of its part")
-    part = models.CharField(
-        max_length=1000,
-        default="",
+    root = models.JSONField(
+        null=True,
         blank=True,
-        help_text="The part's id in the dataset's recording. Empty for RECORDED_BY",
+        help_text="The outermost block, with the others in it (`recordkit.blocks`). Null when nobody said what happened",
     )
-    values = models.JSONField(help_text="Each setting's value, by the setting's name")
-    bounds = models.JSONField(
-        default=dict,
+    started_at = models.DateTimeField(
+        null=True, blank=True, help_text="When it began, which its times count from"
+    )
+    ended_at = models.DateTimeField(
+        null=True, blank=True, help_text="When it was over, as somebody said it"
+    )
+    stated = models.JSONField(
+        default=list,
         blank=True,
-        help_text="Each number's lowest and highest, in the unit it is counted in, by the setting's name",
+        help_text="What the machine claims that is no part's setting (`recordkit.claims`)",
     )
 
-    class Meta:
-        """Meta options for the fact."""
 
-        constraints = [
-            models.UniqueConstraint(
-                fields=["dataset", "kind", "part"], name="one_fact_per_part"
-            )
-        ]
+class RecordingLookup(models.Model):
+    """An array dataset a recording reads a value from, which therefore cannot be deleted."""
 
-
-class FactLookup(models.Model):
-    """An array dataset a fact reads a setting from, which therefore cannot be deleted."""
-
-    fact = models.ForeignKey(Fact, on_delete=models.CASCADE, related_name="lookups")
-    setting = models.CharField(max_length=1000, help_text="The setting it holds")
+    recording = models.ForeignKey(
+        Recording, on_delete=models.CASCADE, related_name="lookups"
+    )
     dataset = models.ForeignKey(
         ArrayDataset,
         on_delete=models.RESTRICT,
         related_name="looked_up_by",
-        help_text="Where its values are",
+        help_text="Where the values are",
     )
     dataset_id: int
+
+    class Meta:
+        """Meta options for the lookup."""
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["recording", "dataset"], name="one_lookup_per_dataset"
+            )
+        ]
 
 
 class PhasorHistogram(models.Model):

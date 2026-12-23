@@ -1,6 +1,6 @@
 """What an electron microscope dataset was recorded with: the column, and what was in it.
 
-Voltage, defocus, tilt and dose are settings: a fact says what they were, over the dataset's
+Voltage, defocus, tilt and dose are no parts: the recording says what they were, over the dataset's
 axes. The parts stand in the order the beam meets them.
 """
 
@@ -32,14 +32,14 @@ class EmRecordingModel(BaseModel):
     specimen: EmSpecimenModel | None = None
 
     def named(self) -> Iterator[tuple[str, str]]:
-        """Every id a fact can be about, and what it is."""
+        """Every id settings can be of, and what it is."""
         for part in self.hardware.components:
             yield part.id, part.kind
         if self.specimen is not None:
             yield self.specimen.id, "SPECIMEN"
 
     def listening(self) -> Iterator[str]:
-        """The parts that can have recorded a position."""
+        """The parts that can make data."""
         for part in self.hardware.components:
             if part.kind == HardwareKind.DETECTOR:
                 yield part.id

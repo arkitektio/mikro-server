@@ -1,8 +1,9 @@
 """How one setting runs over a dataset's axes: constant, linear, listed, in pieces, looked up or a sum.
 
 No axis is special: a value names the axes it depends on, and holds along every other. A value
-is stated over an *extent*, the range of each axis it covers: the whole dataset, or for a piece
-the part its `where` selects. Positions are counted from the start of that range.
+is stated over an *extent*, the positions of each axis it covers: the whole dataset, what the
+loops around it run over, or for a piece the part its `where` selects. It counts through those
+positions, first to last; a position itself is always the dataset's.
 """
 
 import math
@@ -30,14 +31,14 @@ from kanne_server.scalars import (
 MAX_LISTED = 1000
 MAX_PIECES = 1000
 
-#: From where to where a value holds along each axis: `{"z": (0, 40)}`, the end excluded.
-Extent = Mapping[str, tuple[int, int]]
+#: The positions a value covers along each axis: `{"z": range(40), "t": range(0, 60, 5)}`.
+Extent = Mapping[str, range]
 
 
 @strawberry.enum(
     description="How a value runs over the axes. CONSTANT: The same everywhere. LINEAR: In equal steps along one axis. LIST: One value per position, of one axis or several. PIECES: Another value for each part. LOOKUP: Read from an array dataset with the same axes. SUM: Several of them added, each along its own axes"
 )
-class FactValueKind(str, Enum):
+class AxisValueKind(str, Enum):
     CONSTANT = "CONSTANT"
     LINEAR = "LINEAR"
     LIST = "LIST"
@@ -182,11 +183,20 @@ def _around(numbers: Iterable[float | None]) -> Bounds:
     return (min(known), max(known)) if known else None
 
 
-def _size(axis: str, extent: Extent) -> int:
+def along(axis: str, extent: Extent) -> range:
+    """The positions there are along an axis; refuses one there is not."""
     if axis not in extent:
         raise ValueError(f"follows axis {axis!r}, but the dataset has {sorted(extent)}")
-    start, stop = extent[axis]
-    return stop - start
+    return extent[axis]
+
+
+def meet(one: range, other: range) -> range:
+    """The positions two runs share."""
+    step = math.lcm(one.step, other.step)
+    begin = max(one.start, other.start)
+    first = next((p for p in range(begin, begin + step) if p in one and p in other), 0)
+    stop = min(one.stop, other.stop)
+    return range(first, stop, step) if first in one and first in other else range(0)
 
 
 class _Strict(BaseModel):
@@ -212,7 +222,7 @@ class _Value(_Strict):
 class ConstantValue(_Value):
     """The same everywhere it is stated for."""
 
-    kind: Literal[FactValueKind.CONSTANT] = FactValueKind.CONSTANT
+    kind: Literal[AxisValueKind.CONSTANT] = AxisValueKind.CONSTANT
     quantity: quantities.GenericQuantity | None = None
     number: float | None = None
     text: str | None = None
@@ -289,7 +299,7 @@ def _in_unit(said: str, unit: str | None, *, step: bool = False) -> float:
 class LinearValue(_Value):
     """In equal steps along one axis: from `start` to `stop`, the last position, or by `step`."""
 
-    kind: Literal[FactValueKind.LINEAR] = FactValueKind.LINEAR
+    kind: Literal[AxisValueKind.LINEAR] = AxisValueKind.LINEAR
     axis: str = Field(min_length=1)
     start: quantities.GenericQuantity
     stop: quantities.GenericQuantity | None = None
@@ -318,7 +328,7 @@ class LinearValue(_Value):
 
     def check(self, takes: Takes, extent: Extent) -> Bounds:
         """Refuse what the setting does not take; its lowest and highest value."""
-        size = _size(self.axis, extent)
+        size = len(along(self.axis, extent))
         if takes.whole:
             raise ValueError("takes whole numbers: list them instead of a LINEAR")
         return _around(
@@ -333,14 +343,15 @@ class LinearValue(_Value):
         """What it is at a position."""
         if self.axis not in position:
             return Answer(needs=(self.axis,))
-        start, stop = extent[self.axis]
-        return Answer(self._scalar_at(position[self.axis] - start, stop - start))
+        covered = extent[self.axis]
+        index = covered.index(position[self.axis])
+        return Answer(self._scalar_at(index, len(covered)))
 
 
 class ListValue(_Value):
     """One value per position, the last axis fastest. Null where nobody knows."""
 
-    kind: Literal[FactValueKind.LIST] = FactValueKind.LIST
+    kind: Literal[AxisValueKind.LIST] = AxisValueKind.LIST
     axes: list[str] = Field(min_length=1)
     numbers: list[float | None] | None = None
     unit: str | None = None
@@ -389,7 +400,7 @@ class ListValue(_Value):
 
     def check(self, takes: Takes, extent: Extent) -> Bounds:
         """Refuse what the setting does not take; its lowest and highest value."""
-        sizes = [_size(axis, extent) for axis in self.axes]
+        sizes = [len(along(axis, extent)) for axis in self.axes]
         held = len(self.numbers or self.texts or self.flags or [])
         if held != math.prod(sizes):
             shape = " x ".join(
@@ -413,8 +424,8 @@ class ListValue(_Value):
             return Answer(needs=missing)
         index = 0
         for axis in self.axes:
-            start, stop = extent[axis]
-            index = index * (stop - start) + position[axis] - start
+            covered = extent[axis]
+            index = index * len(covered) + covered.index(position[axis])
         return Answer(self._scalar_at(index))
 
 
@@ -424,12 +435,12 @@ class LookupValue(_Value):
     The server does not read arrays, so whoever wrote it says its lowest and highest value.
     """
 
-    kind: Literal[FactValueKind.LOOKUP] = FactValueKind.LOOKUP
+    kind: Literal[AxisValueKind.LOOKUP] = AxisValueKind.LOOKUP
     dataset: str = Field(min_length=1)
     unit: str | None = None
     low: float
     high: float
-    #: Its axes, written when it is stored: `core.logic.facts` reads them off the dataset.
+    #: Its axes, written when it is stored: `core.logic.recording` reads them off the dataset.
     along: list[str] = Field(default_factory=list)
 
     @field_validator("unit")
@@ -463,23 +474,47 @@ class LookupValue(_Value):
         missing = tuple(axis for axis in self.along if axis not in position)
         if missing:
             return Answer(needs=missing)
-        there = {axis: position[axis] - extent[axis][0] for axis in self.along}
+        there = {axis: extent[axis].index(position[axis]) for axis in self.along}
         return Answer(lookup=(self.dataset, there))
 
 
-class Range(_Strict):
+class Selected(_Strict):
     """The positions kept along one axis, as a lens' slice says them."""
 
     axis: str = Field(min_length=1)
     start: int | None = None
     stop: int | None = None
-    step: int | None = None
+    step: int | None = Field(None, ge=1)
 
     @model_validator(mode="before")
     @classmethod
     def _as_a_slice(cls, value: object) -> object:
         """A GraphQL slice arrives as its own model."""
         return value.model_dump() if isinstance(value, BaseModel) else value
+
+    def of(self, covered: range) -> range:
+        """Which of an axis' positions it keeps."""
+        first, last = covered[0], covered[-1]
+        start = first if self.start is None else self.start
+        stop = last + 1 if self.stop is None else self.stop
+        if first <= start < stop <= last + 1:
+            kept = meet(covered, range(start, stop, self.step or 1))
+            if kept:
+                return kept
+        raise ValueError(
+            f"keeps {start} to {stop} along {self.axis!r}, where there are positions {first} to {last}"
+        )
+
+
+def each_axis_once(kept: Iterable[Selected], whose: str) -> None:
+    """Refuse a selection that names an axis twice."""
+    axes = [one.axis for one in kept]
+    if len(set(axes)) != len(axes):
+        raise ValueError(f"{whose} names an axis once, not {axes}.")
+
+
+class Range(Selected):
+    """The positions of a piece: an unbroken run."""
 
     @model_validator(mode="after")
     def _without_steps(self) -> "Range":
@@ -498,43 +533,28 @@ class Piece(_Strict):
 
     @model_validator(mode="after")
     def _each_axis_once(self) -> "Piece":
-        axes = [kept.axis for kept in self.where]
-        if len(set(axes)) != len(axes):
-            raise ValueError(f"A piece names an axis once, not {axes}.")
+        each_axis_once(self.where, "A piece")
         return self
 
-    def within(self, extent: Extent) -> dict[str, tuple[int, int]]:
+    def within(self, extent: Extent) -> dict[str, range]:
         """The part of an extent it covers."""
-        kept = dict(extent)
-        for axis in self.where:
-            size = _size(axis.axis, extent)
-            start = 0 if axis.start is None else axis.start
-            stop = size if axis.stop is None else axis.stop
-            if not 0 <= start < stop <= size:
-                raise ValueError(
-                    f"has a piece from {start} to {stop} along {axis.axis!r}, which has positions 0 to {size - 1}"
-                )
-            first = extent[axis.axis][0]
-            kept[axis.axis] = (first + start, first + stop)
-        return kept
+        kept = {one.axis: one.of(along(one.axis, extent)) for one in self.where}
+        return {**extent, **kept}
 
 
 class PiecesValue(_Value):
     """Another value for each part. No two parts overlap; between them, nobody knows."""
 
-    kind: Literal[FactValueKind.PIECES] = FactValueKind.PIECES
+    kind: Literal[AxisValueKind.PIECES] = AxisValueKind.PIECES
     pieces: list[Piece] = Field(min_length=1, max_length=MAX_PIECES)
 
     def check(self, takes: Takes, extent: Extent) -> Bounds:
         """Refuse what the setting does not take; its lowest and highest value."""
         boxes = [piece.within(extent) for piece in self.pieces]
         for one, other in combinations(boxes, 2):
-            if all(
-                one[axis][0] < other[axis][1] and other[axis][0] < one[axis][1]
-                for axis in extent
-            ):
+            if all(meet(one[axis], other[axis]) for axis in extent):
                 both = ", ".join(
-                    f"{axis} {max(one[axis][0], other[axis][0])}"
+                    f"{axis} {meet(one[axis], other[axis])[0]}"
                     for axis in extent
                     if (one[axis], other[axis]) != (extent[axis], extent[axis])
                 )
@@ -559,8 +579,7 @@ class PiecesValue(_Value):
             box = piece.within(extent)
             named = [kept.axis for kept in piece.where]
             if any(
-                axis in position and not box[axis][0] <= position[axis] < box[axis][1]
-                for axis in named
+                axis in position and position[axis] not in box[axis] for axis in named
             ):
                 continue
             open_axes = [
@@ -581,7 +600,7 @@ class SumValue(_Value):
     another is one LIST over both.
     """
 
-    kind: Literal[FactValueKind.SUM] = FactValueKind.SUM
+    kind: Literal[AxisValueKind.SUM] = AxisValueKind.SUM
     values: list["SummedValue"] = Field(min_length=2)
 
     @model_validator(mode="after")
@@ -637,7 +656,7 @@ class SumValue(_Value):
         )
 
 
-def _unit_of(value: "FactValue") -> str | None:
+def _unit_of(value: "AxisValue") -> str | None:
     """The unit a value is said in: that of its first piece, or of its first part."""
     if isinstance(value, PiecesValue):
         return _unit_of(value.pieces[0].value)
@@ -659,23 +678,27 @@ SummedValue = Annotated[
 for _model in (Piece, PiecesValue, SumValue):
     _model.model_rebuild()
 
-FactValue = Annotated[
+AxisValue = Annotated[
     ConstantValue | LinearValue | ListValue | PiecesValue | LookupValue | SumValue,
     Field(discriminator="kind"),
 ]
 
 
-def lookups(value: "FactValue") -> list[LookupValue]:
-    """The lookups in a value."""
+def lookups(value: "AxisValue", extent: Extent) -> list[tuple[LookupValue, Extent]]:
+    """The lookups in a value, and what each covers."""
     if isinstance(value, PiecesValue):
-        return [p.value for p in value.pieces if isinstance(p.value, LookupValue)]
-    return [value] if isinstance(value, LookupValue) else []
+        return [
+            (piece.value, piece.within(extent))
+            for piece in value.pieces
+            if isinstance(piece.value, LookupValue)
+        ]
+    return [(value, extent)] if isinstance(value, LookupValue) else []
 
 
 @dataclass
 class Checked:
     """A setting that was checked: as it is stored, and what it is searched by."""
 
-    value: "FactValue"
+    value: "AxisValue"
     bounds: Bounds = None
-    lookups: list[LookupValue] = field(default_factory=list)
+    lookups: list[tuple[LookupValue, Extent]] = field(default_factory=list)

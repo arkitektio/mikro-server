@@ -108,7 +108,6 @@ from rigkit.types import RigStateGraph
 if TYPE_CHECKING:
     # The picker, sparse and table types below are lazy annotations for the same reason.
     from core.types.column_options import ColorByOption
-    from core.types.facts import Fact, FactAt, MomentAt, Recording
 
     # Only for the lazy annotation on the file-link fields below; importing it at runtime
     # would be a cycle, since `core.types.file_link` references this module in return.
@@ -116,6 +115,7 @@ if TYPE_CHECKING:
 
     # Same reason: `core.types.folder` imports this module for the layer/scene types.
     from core.types.folder import File, Folder
+    from core.types.recording import ReadoutAt, RecordedWith, Recording
     from core.types.sparse_dataset import SparseDataset
     from core.types.table_dataset import ColumnSummary, TableDataset
 
@@ -368,7 +368,18 @@ class ArrayDataset(OrgScoped):
     @kante.django_field(
         description="What it was recorded with: every part, and how they were connected. Null when nobody said, and on data computed from other data: ask what it was computed from",
         graphql_type=Optional[  # noqa: UP045 -- a string cannot `|`
-            Annotated["Recording", strawberry.lazy("core.types.facts")]
+            Annotated["RecordedWith", strawberry.lazy("core.types.recording")]
+        ],
+    )
+    def recorded_with(
+        self, root: models.ArrayDataset, info: Info
+    ) -> models.RecordedWith | None:
+        return getattr(root, "recorded_with", None)
+
+    @kante.django_field(
+        description="How it was recorded: what was held, repeated and read, and when. Null when nobody said",
+        graphql_type=Optional[  # noqa: UP045 -- a string cannot `|`
+            Annotated["Recording", strawberry.lazy("core.types.recording")]
         ],
     )
     def recording(
@@ -376,31 +387,15 @@ class ArrayDataset(OrgScoped):
     ) -> models.Recording | None:
         return getattr(root, "recording", None)
 
-    facts: list[Annotated["Fact", strawberry.lazy("core.types.facts")]] = (
-        kante.django_field(
-            description="What is true along its axes: what it is called, when it was acquired, and how each part of `recording` was set"
-        )
-    )
-
     @kante.django_field(
-        description="Every fact at one position. An axis left out is named by the settings that need it"
+        description="Every read that made one position, with what was held meanwhile, when it was, and which way the light went. An axis left out is named by what needs it. `at` can also name a loop of the recording that the data does not show"
     )
-    def facts_at(
+    def recording_at(
         self, root: models.ArrayDataset, info: Info, at: list[CoordinateInput]
-    ) -> list[Annotated["FactAt", strawberry.lazy("core.types.facts")]]:
-        from core.types.facts import facts_at
+    ) -> list[Annotated["ReadoutAt", strawberry.lazy("core.types.recording")]]:
+        from core.types.recording import recording_at
 
-        return facts_at(root, at_map(at) or {})
-
-    @kante.django_field(
-        description="When one position was acquired: the ACQUIRED fact's `delay` after its `start`. Null when no fact says"
-    )
-    def acquired_at(
-        self, root: models.ArrayDataset, info: Info, at: list[CoordinateInput]
-    ) -> Annotated["MomentAt", strawberry.lazy("core.types.facts")] | None:
-        from core.types.facts import acquired_at
-
-        return acquired_at(root, at_map(at) or {})
+        return recording_at(root, at_map(at) or {})
 
     created_through_by: User | None = kante.django_field(
         description="The assigner of the creating task, if any"
@@ -1941,10 +1936,10 @@ class Lens:
         pinned = coords_logic.pins(real.selection)
         if not pinned or type(real) not in lens_names_logic.ANCHOR_FIELD:
             return []
-        named = lens_names_logic.holding(
-            pinned, lens_names_logic.labels_of(real.container)
+        named = lens_names_logic.holding_anchors(
+            pinned, lens_names_logic.labelled_anchors(real.container)
         )
-        return [one.anchor for one in named if one.anchor is not None]  # pyright: ignore[reportReturnType]
+        return named  # pyright: ignore[reportReturnType]
 
     created_at: datetime.datetime = kante.django_field(
         description="When this selection was first asked for; a whole lens, when its container was made"

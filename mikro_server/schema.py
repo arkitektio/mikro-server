@@ -49,6 +49,7 @@ from core.types.auth import Trash
 from core.types.coords import transformation_types
 from core.types.layers import layer_types
 from core.types.lenses import lens_types
+from core.types.recording import recorded_block_types
 from ctkit.inputs import hardware_union_types as ct_hardware_union_types
 from ctkit.types import hardware_types as ct_hardware_types
 from embeddings.strawberry import scalar_map as embedding_scalars
@@ -71,7 +72,6 @@ from entity import trash_api as entity_trash
 from entity import types as entity_types
 from entity import vocabulary as entity_vocabulary
 from entity.identity_types import IdentitySupport
-from factkit.inputs import fact_union_types
 from grid import filters as grid_filters
 from grid import mutations as grid_mutations
 from grid import types as grid_types
@@ -96,6 +96,7 @@ from mrkit.inputs import (
 )
 from mrkit.types import hardware_types, step_types
 from optikit.path_unions import light_path_union_types
+from recordkit.inputs import recording_union_types
 from visualization import mutations as visualization_mutations
 from visualization import queries as visualization_queries
 
@@ -1270,9 +1271,9 @@ class Mutation:
         resolver=mutations.update_array_dataset,
         description="Rename a dataset or redescribe it -- the whole of what is editable, and audited on `provenanceEntries`. Its arrays, axes and coordinate systems are fixed at creation; a recomputation is a new dataset",
     )
-    state_facts = mutation(
-        resolver=mutations.state_facts,
-        description="Say what is true along a dataset's axes, or correct it: what its positions are called, when each was acquired, and how the parts it was recorded with were set. Data computed from other data takes a LABEL only",
+    state_recording = mutation(
+        resolver=mutations.state_recording,
+        description="Say how a dataset was recorded, or correct it: with what, what was held, repeated and read, and when. Not on data computed from other data: its source says it",
     )
     set_default_scene = mutation(
         resolver=mutations.set_default_scene,
@@ -2484,7 +2485,8 @@ schema = Schema(
         *step_types,
         *step_union_types,
         *light_path_union_types,
-        *fact_union_types,
+        *recording_union_types,
+        *recorded_block_types,
         *hardware_types,
         *hardware_union_types,
         *em_hardware_types,

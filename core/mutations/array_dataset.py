@@ -8,7 +8,7 @@ import strawberry
 from arkitekt_datalayer.datalayer import get_current_datalayer
 from django.db import transaction
 from kante.types import Info
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from core import derived, enums, models, scalars, types
 from core import descriptors as descriptors_logic
@@ -27,12 +27,12 @@ from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import deletion as deletion_logic
 from core.logic import derivation_key
-from core.logic import facts as facts_logic
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
 from core.logic import instrument as instrument_logic
 from core.logic import light_path as light_path_logic
+from core.logic import recording as recording_logic
 from core.logic import scene as scene_logic
 from core.mutations._generic import (
     assert_app_may_judge,
@@ -45,12 +45,13 @@ from ctkit.inputs import CtStateInput
 from ctkit.models import CtStateInputModel, CtStateModel
 from emkit.inputs import EmStateInput
 from emkit.models import EmStateInputModel, EmStateModel
-from factkit.facts import OF_THE_DATA
-from factkit.inputs import FactInput, RecordedWithInput
-from factkit.recorded import FactSent, Instrument, RecordedWithSent
 from mrkit.inputs import MrStateInput
 from mrkit.models import MrStateInputModel, MrStateModel
 from optikit.inputs import OptikitStateInput, OptikitStateInputModel
+from recordkit.blocks import BlockSent
+from recordkit.claims import ClaimSent
+from recordkit.inputs import ClaimInput, RecordedWithInput, RecordingBlockInput
+from recordkit.instruments import RecordedWithSent
 from rigkit.inputs import RigStateInput
 from rigkit.models import RigStateInputModel, RigStateModel
 
@@ -531,7 +532,32 @@ class ScaleInput:
     )
 
 
-class CreateDatasetInputModel(BaseModel):
+class RecordedInputModel(BaseModel):
+    """What is said of how a dataset was recorded."""
+
+    recorded_with: RecordedWithSent | None = None
+    recording: BlockSent | None = None
+    started_at: datetime.datetime | None = None
+    ended_at: datetime.datetime | None = None
+    stated: list[ClaimSent] | None = None
+
+    @field_validator("started_at", "ended_at")
+    @classmethod
+    def _in_a_time_zone(
+        cls, moment: datetime.datetime | None
+    ) -> datetime.datetime | None:
+        if moment is not None and moment.tzinfo is None:
+            raise ValueError(
+                f"State a time with its time zone, e.g. '{moment.isoformat()}+02:00'."
+            )
+        return moment
+
+    def said(self) -> dict[str, Any]:
+        """All of it, as `core.logic.recording.record` takes it."""
+        return {name: getattr(self, name) for name in RecordedInputModel.model_fields}
+
+
+class CreateDatasetInputModel(RecordedInputModel):
     data: str
     scales: list[ScaleInputModel] = Field(default_factory=list)
     name: str
@@ -540,18 +566,6 @@ class CreateDatasetInputModel(BaseModel):
     anchors: list[CoordinateAnchorInputModel] | None = None
     source_files: list[SourceFileInputModel] | None = None
     source_compression: enums.SourceCompression | None = None
-    recorded_with: RecordedWithSent | None = None
-    facts: list[FactSent] | None = None
-
-    @model_validator(mode="after")
-    def _facts_are_about_something(self) -> "CreateDatasetInputModel":
-        facts: list[Any] = self.facts or []
-        about_parts = any(fact.kind not in OF_THE_DATA for fact in facts)
-        if about_parts and self.recorded_with is None:
-            raise ValueError(
-                "`facts` about parts say how those of `recordedWith` were set: state both."
-            )
-        return self
 
 
 class CreateDerivedDatasetInputModel(DerivedSources):
@@ -560,7 +574,6 @@ class CreateDerivedDatasetInputModel(DerivedSources):
     key: str
     axes: list[AxisInputModel]
     anchors: list[CoordinateAnchorInputModel] | None = None
-    facts: list[FactSent] | None = None
 
 
 @prose_errors
@@ -606,9 +619,21 @@ class CreateArrayDatasetInput:
         default=None,
         description="What it was recorded with: every part, and how they were connected, once for the whole dataset",
     )
-    facts: list[FactInput] | None = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
+    recording: RecordingBlockInput | None = strawberry.field(
         default=None,
-        description="What is true along its axes: what its positions are called (LABEL), when each was acquired (ACQUIRED), and one entry per part of `recordedWith` saying how it was set. Each setting is a value over the axes: constant, in steps, listed, in pieces, or read from an array dataset. Leave out what nobody knows",
+        description="How it was recorded: what was held, repeated and read, as a tree of blocks. Its settings are those of the parts of `recordedWith`, each a value over the axes. Leave out what nobody knows; it is not taken to have been off",
+    )
+    started_at: datetime.datetime | None = strawberry.field(
+        default=None,
+        description="When the recording began, with a time zone. Every time in `recording` counts from here",
+    )
+    ended_at: datetime.datetime | None = strawberry.field(
+        default=None,
+        description="When it was over. Left out: when the last read of the `recording` ended, if it says",
+    )
+    stated: list[ClaimInput] | None = strawberry.field(
+        default=None,
+        description="What the machine states about its own doing that is no part's setting: a dose, the angle its light met the sample at, a reconstruction kernel",
     )
 
 
@@ -643,10 +668,6 @@ class CreateDerivedArrayDatasetInput:
     anchors: list[CoordinateAnchorInput] | None = strawberry.field(
         default=None,
         description="Optional coordinate anchors, as on `createArrayDataset`",
-    )
-    facts: list[FactInput] | None = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
-        default=None,
-        description="What its positions are called, as one LABEL. What recorded it, and when, is its source's",
     )
 
 
@@ -824,8 +845,7 @@ def create_array_dataset(
         folder=model.folder,
         source_files=model.source_files or [],
         source_compression=model.source_compression,
-        recorded_with=model.recorded_with,
-        facts=model.facts,
+        recorded=model.said(),
     )
 
 
@@ -844,7 +864,6 @@ def create_derived_array_dataset(
         name=derivation_key.derived_name(info, model.key, model.derived_from),
         derived_from=model.derived_from,
         key=model.key,
-        facts=model.facts,
         origin=model.origin,
     )
 
@@ -859,8 +878,7 @@ def _create_array_dataset(
     key: str = derivation_key.ROOT,
     source_files: list | None = None,
     source_compression: enums.SourceCompression | None = None,
-    recorded_with: Instrument | None = None,
-    facts: list[Any] | None = None,
+    recorded: dict[str, Any] | None = None,
     origin: str = enums.OriginChoices.COMPUTED.value,
 ) -> types.ArrayDataset:
     """Create an array dataset, its coordinate systems and the edges placing every level in its intrinsic space."""
@@ -995,12 +1013,9 @@ def _create_array_dataset(
         info, container=dataset, source_files=source_files or [], ctx=ctx
     )
 
-    if recorded_with is not None:
-        facts_logic.record(dataset.organization, dataset, recorded_with)
-
-    # One derivation for all that is stated, not one per fact or spoke (core.derived).
+    # One derivation for all that is stated, not one per spoke (core.derived).
     with derived.deferred():
-        facts_logic.state(dataset.organization, dataset, facts or [])
+        recording_logic.record(dataset.organization, dataset, **recorded or {})
         for anchor in model.anchors or []:
             coordinate_anchor = _get_or_create_anchor(dataset, anchor.axis_anchors)
             _write_anchor_spokes(coordinate_anchor, anchor, axis_specs=axis_specs)
@@ -1626,43 +1641,45 @@ def set_default_scene(info: Info, input: SetDefaultSceneInput) -> types.ArrayDat
     return nominate_default_scene(info, dataset, scene)
 
 
-class StateFactsInputModel(BaseModel):
+class StateRecordingInputModel(RecordedInputModel):
     dataset: str
-    recorded_with: RecordedWithSent | None = None
-    facts: list[FactSent] = Field(default_factory=list)
 
 
 @prose_errors
 @kante.pydantic_input(
-    StateFactsInputModel,
-    description="Input for saying, or correcting, what is true along a dataset's axes",
+    StateRecordingInputModel,
+    description="Input for saying, or correcting, how a dataset was recorded. What is given replaces what was said before, whole; what is left out stays",
 )
-class StateFactsInput:
+class StateRecordingInput:
     dataset: strawberry.ID = strawberry.field(description="The array dataset's id")
     recorded_with: RecordedWithInput | None = strawberry.field(
         default=None,
-        description="What it was recorded with, when nobody said so yet. Once said, it stays",
+        description="What it was recorded with: every part, and how they were connected, once for the whole dataset. The `recording` said before must still fit it",
     )
-    facts: list[FactInput] = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
-        default_factory=list,
-        description="What its positions are called, when they were acquired, and how its parts were set. A part's setting stated before is replaced, over the whole dataset, and one left out stays; a LABEL or an ACQUIRED is replaced as a whole. Data computed from other data takes a LABEL only",
+    recording: RecordingBlockInput | None = strawberry.field(
+        default=None,
+        description="How it was recorded: what was held, repeated and read, as a tree of blocks. Its settings are those of the parts of `recordedWith`, each a value over the axes. Leave out what nobody knows; it is not taken to have been off",
+    )
+    started_at: datetime.datetime | None = strawberry.field(
+        default=None,
+        description="When the recording began, with a time zone. Every time in `recording` counts from here",
+    )
+    ended_at: datetime.datetime | None = strawberry.field(
+        default=None,
+        description="When it was over. Left out: when the last read of the `recording` ended, if it says",
+    )
+    stated: list[ClaimInput] | None = strawberry.field(
+        default=None,
+        description="What the machine states about its own doing that is no part's setting: a dose, the angle its light met the sample at, a reconstruction kernel",
     )
 
 
 @transaction.atomic
-def state_facts(info: Info, input: StateFactsInput) -> types.ArrayDataset:
-    """Say what is true along a dataset's axes, after it was made."""
+def state_recording(info: Info, input: StateRecordingInput) -> types.ArrayDataset:
+    """Say how a dataset was recorded, after it was made."""
     model = input.to_pydantic()
     dataset = get_for_org(models.ArrayDataset, info, id=model.dataset)
-    organization = dataset.organization
-    if model.recorded_with is not None:
-        if models.Recording.objects.filter(dataset=dataset).exists():
-            raise ValueError(
-                f"What '{dataset.name}' was recorded with is already said. Its settings can be corrected with `facts`."
-            )
-        facts_logic.assert_acquired(dataset)
-        facts_logic.record(organization, dataset, model.recorded_with)
-    facts_logic.state(organization, dataset, model.facts)
+    recording_logic.record(dataset.organization, dataset, **model.said())
     return dataset  # pyright: ignore[reportReturnType]
 
 

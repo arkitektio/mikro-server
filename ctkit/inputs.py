@@ -222,7 +222,7 @@ class ReconstructionInput:
 @pydantic.input(
     recorded.CtRecordingModel,
     name="CtRecordingInput",
-    description="The CT scanner a dataset was recorded with. How it was set -- tube voltage, tilt, pitch, kernel -- is in `facts`",
+    description="The CT scanner a dataset was recorded with. How it was set -- tube voltage, tilt, pitch, kernel -- is in the `recording`",
 )
 class CtRecordingInput:
     hardware: CtHardwareInput = strawberry.field(description="The scanner's parts")

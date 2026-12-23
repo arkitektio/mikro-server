@@ -1,10 +1,9 @@
-"""GraphQL inputs of what a dataset was recorded with, and of how its parts were set.
+"""GraphQL inputs of what a dataset was recorded with, and of its recording.
 
-GraphQL has no input unions, so a value and a fact are flat inputs with a `kind`; what each
-kind reads is published beside them (:mod:`core.input_unions`), off the strict models.
+GraphQL has no input unions, so a value, a part's settings and a block are flat inputs with a
+`kind`; what each kind reads is published beside them (:mod:`core.input_unions`), off the
+strict models.
 """
-
-import datetime
 
 import strawberry
 
@@ -13,11 +12,17 @@ from core.inputs import SliceInput
 from ctkit.inputs import CtRecordingInput
 from emkit.inputs import EmRecordingInput
 from emkit.models import Signal
-from factkit.facts import FACT_MEMBERS, SETTINGS, VENDOR_NAMED, FactKind
-from factkit.recorded import INSTRUMENT_MEMBERS, InstrumentKind
-from factkit.values import (
+from kanne_server import scalars
+from mrkit.inputs import MrRecordingInput
+from optikit.inputs import LightPathInput
+from optikit.path import LightRole
+from recordkit.blocks import BLOCK_MEMBERS, BlockKind, BlockOrder
+from recordkit.claims import ClaimKind
+from recordkit.instruments import INSTRUMENT_MEMBERS, InstrumentKind
+from recordkit.settings import SETTINGS, SETTINGS_MEMBERS, SettingsKind
+from recordkit.values import (
+    AxisValueKind,
     ConstantValue,
-    FactValueKind,
     KnownBy,
     LinearValue,
     ListValue,
@@ -25,16 +30,13 @@ from factkit.values import (
     PiecesValue,
     SumValue,
 )
-from kanne_server import scalars
-from mrkit.inputs import MrRecordingInput
-from optikit.inputs import LightPathInput
 
 
 @strawberry.input(
-    description='What one setting was, over the axes. No axis is special, and an axis it does not name changes nothing. The member inputs annotated `@unionElementOf(union: "FactValueInput")` say which fields each kind reads'
+    description='What something was, over the axes. No axis is special, and an axis it does not name changes nothing. In a loop it counts through the positions the loop runs over. The member inputs annotated `@unionElementOf(union: "AxisValueInput")` say which fields each kind reads'
 )
-class FactValueInput:
-    kind: FactValueKind = strawberry.field(description="How it runs over the axes")
+class AxisValueInput:
+    kind: AxisValueKind = strawberry.field(description="How it runs over the axes")
     quantity: scalars.GenericQuantity | None = strawberry.field(
         default=None, description="(CONSTANT) With its unit, e.g. '37 degC'"
     )
@@ -88,7 +90,7 @@ class FactValueInput:
     high: float | None = strawberry.field(
         default=None, description="(LOOKUP) The highest number in it"
     )
-    values: list["FactValueInput"] | None = strawberry.field(
+    values: list["AxisValueInput"] | None = strawberry.field(
         default=None,
         description="(SUM) What is added: two or more, no two along the same axis, of any kind but SUM and LOOKUP. What one axis adds depending on another is one LIST over both",
     )
@@ -101,29 +103,26 @@ class FactValueInput:
 @strawberry.input(description="One part of the dataset, and what a setting was there")
 class PieceInput:
     where: list[SliceInput] = strawberry.field(
-        description="Which positions, along each axis it names. `stop` is excluded"
+        description="Which of the dataset's positions, along each axis it names. `stop` is excluded"
     )
-    value: FactValueInput = strawberry.field(
-        description="What it was there: any kind but PIECES. A LINEAR or a LIST counts from the start of the part"
+    value: AxisValueInput = strawberry.field(
+        description="What it was there: any kind but PIECES. A LINEAR or a LIST counts through the part"
     )
 
 
 @strawberry.input(description="A setting only the vendor has a name for")
 class NamedSettingInput:
     name: str = strawberry.field(description="What the vendor calls it")
-    value: FactValueInput = strawberry.field(description="What it was")
+    value: AxisValueInput = strawberry.field(description="What it was")
 
 
 #: What each setting is, for the kinds that have it.
 _SAID = {
+    "open": "Whether it let light through: a shutter, or a modulator used as one",
     "in_beam": "Whether the light, or the beam, went through it; out, it goes on as if the part were not there",
-    "on": "Whether it gave light",
     "wavelength": "The wavelength it was tuned to",
     "power": "Its power. At zero it gave no light",
     "intensity": "Its share of full power, 0-1. At zero it gave no light",
-    "repetition_rate": "How often it fired",
-    "pulse_width": "How long a pulse was",
-    "pulse_delay": "When it fired, on the clock a detector's gate counts from",
     "focus": "The focus drive, when the objective moves and not the stage",
     "correction_collar": "The correction collar, as the coverslip's thickness",
     "iris": "The diameter of its iris",
@@ -131,22 +130,15 @@ _SAID = {
     "band_max": "Where the band it let through ends",
     "transmission": "The fraction let through, 0-1",
     "zoom": "The scan zoom",
-    "dwell_time": "The time spent on a pixel of a scan",
-    "averaging": "How often a line or frame was averaged",
     "bidirectional": "Whether it scanned both ways",
     "diameter": "Its diameter",
     "inner_diameter": "Up to where a ring blocks the light",
     "angle": "How it was turned, or which way a modulator's stripes run. A gantry's, for projections, runs along their axis",
-    "period": "From one stripe to the next, at the sample",
-    "phase": "How far the stripes were shifted; 360 deg is one period",
-    "frequency": "How fast it switched the beam",
-    "exposure": "Its exposure, as a time: per image, or per projection or rotation",
+    "phase": "How far its stripes were shifted; 360 deg is from one to the next",
     "gain": "Its gain",
     "offset": "Its offset",
     "voltage": "Its voltage: a detector's, or what a source or a tube accelerated through, e.g. '300 kV'",
     "binning": "Its binning",
-    "gate_delay": "When its gate opened, within each laser period",
-    "gate_width": "How long its gate was open",
     "dead_time": "How long it is blind after a photon",
     "time_resolution": "How finely a photon's arrival was timed",
     "temperature": "Its temperature, or that around it",
@@ -157,13 +149,9 @@ _SAID = {
     "z": "Where it was along z, as the stage reads",
     "slot": "The slot it was at, by its name",
     # An MR sequence, its steps and coils
-    "repetition_time": "From one excitation to the next: TR",
     "imaging_frequency": "The resonance frequency imaged at",
-    "averages": "How often the signal was averaged",
     "in_plane_acceleration": "The in-plane parallel imaging factor",
     "multiband_factor": "How many slices were excited at once",
-    "at": "When its centre was, from the centre of the first excitation. A readout's is its echo: TE. An inversion's is before zero: -TI",
-    "duration": "How long it took. A readout's runs along phase encoding, from its first echo to its last",
     "flip_angle": "The pulse's flip angle",
     "thickness": "The thickness excited: a slice, or a slab",
     "b_value": "How strongly it weighted diffusion, e.g. '1000 s/mm**2'. '0 s/mm**2': not at all",
@@ -175,7 +163,6 @@ _SAID = {
     "pixel_bandwidth": "The readout bandwidth per pixel, e.g. '240 Hz'",
     "echo_train_length": "How many k-space lines were read per excitation",
     "partial_fourier_fraction": "The part of k-space that was read, 0.5 to 1, e.g. 0.75 for 6/8",
-    "used": "Whether it was used",
     # An electron microscope
     "pressure": "The pressure in its chamber",
     "current": "The current of its beam, e.g. '50 pA', or of its tube, e.g. '250 mA'",
@@ -189,88 +176,150 @@ _SAID = {
     "signal": f"What it heard: {', '.join(signal.value for signal in Signal)}",
     "inner_angle": "The smallest scattering angle it collected",
     "outer_angle": "The largest scattering angle it collected",
-    "frames": "How many frames were taken in one exposure",
     "counting": "Whether it counted single electrons",
-    "tilt": "Its tilt: a stage's first (alpha), or a gantry's",
+    "tilt": "Its own tilt: a mirror's, a gantry's, or a stage's first (alpha). Not the angle the light met the sample at: a machine that says so makes a claim, in `stated`",
     "second_tilt": "Its second tilt (beta)",
     "rotation": "How it was turned in its plane",
     "bias": "The specimen's own voltage, negative where it slows the beam",
-    "dose": "The dose it took, e.g. '40 e/angstrom**2'",
-    "dose_rate": "The dose it took per time, e.g. '5 e/angstrom**2/s'",
     "section_thickness": "What was taken off between one section and the next",
     # A CT scanner
-    "dose_index": "The volume CT dose index (CTDIvol), e.g. '12 mGy'",
-    "charge": "The tube current-time product, e.g. '125 mA*s'",
     "focal_spot": "The size of its focal spot",
     "source_to_detector": "From the X-ray source to the detector",
     "source_to_isocenter": "From the X-ray source to the rotation axis",
     "pitch": "The spiral pitch factor: table feed per rotation over the total collimation",
-    "kernel": "The reconstruction kernel as the scanner named it, e.g. 'B30f'",
-    "slice_thickness": "The nominal thickness of a slice. Not from one slice to the next: that is the voxel size, an edge",
-    "projections": "How many projections the volume was computed from",
 }
 
 
 def _flat() -> type:
-    """Every setting of every kind: the wire form of a fact."""
+    """Every setting of every kind: the wire form of a part's settings."""
     having: dict[str, list[str]] = {}
     for kind, settings in SETTINGS.items():
         for name in settings:
             having.setdefault(name, []).append(kind.value)
     annotations: dict[str, object] = {
-        "kind": FactKind,
-        "part": strawberry.ID | None,
-        "value": FactValueInput | None,
-        "start": datetime.datetime | None,
-        "delay": FactValueInput | None,
-        "lasting": FactValueInput | None,
-        "settings": list[NamedSettingInput] | None,
+        "kind": SettingsKind,
+        "part": strawberry.ID,
+        "named": list[NamedSettingInput] | None,
     }
     fields: dict[str, object] = {
-        "kind": strawberry.field(description="What it is about"),
-        "part": strawberry.field(
+        "kind": strawberry.field(description="What kind of part it is"),
+        "part": strawberry.field(description="The part's id in `recordedWith`"),
+        "named": strawberry.field(
             default=None,
-            description="The part's id in `recordedWith`. Left out for LABEL, ACQUIRED and RECORDED_BY",
-        ),
-        "value": strawberry.field(
-            default=None,
-            description="(LABEL) What the data at each position is called. (RECORDED_BY) The id of the detector, or receiving coil, that recorded it",
-        ),
-        "start": strawberry.field(
-            default=None,
-            description="(ACQUIRED) When the `delay` counts from, with a time zone",
-        ),
-        "delay": strawberry.field(
-            default=None,
-            description="(ACQUIRED) How much later than `start` each position began. A `step` runs from the beginning of one to the beginning of the next, not the pause between. For several axes, a SUM: 1 min per frame, and 100 ms per slice",
-        ),
-        "lasting": strawberry.field(
-            default=None,
-            description="(ACQUIRED) How long each position took. Left out: not known",
-        ),
-        "settings": strawberry.field(
-            default=None,
-            description=f"({', '.join(kind.value for kind in VENDOR_NAMED)}) Settings under the vendor's own names",
+            description="Settings under the maker's own names",
         ),
     }
     for name, kinds in having.items():
-        annotations[name] = FactValueInput | None
+        annotations[name] = AxisValueInput | None
         read_by = "" if name == "in_beam" else f"({', '.join(kinds)}) "
         fields[name] = strawberry.field(
             default=None, description=f"{read_by}{_SAID[name]}"
         )
     body = {**fields, "__annotations__": annotations, "__module__": __name__}
     return strawberry.input(
-        type("FactInput", (), body),
-        description='What the data is called, when it was acquired, or how one part was set, over the whole dataset: every setting is a value over the axes. Leave out what nobody knows. The member inputs annotated `@unionElementOf(union: "FactInput")` say which settings each kind has',
+        type("SettingsInput", (), body),
+        description='How one part was set. Without any setting: that it was used, a laser that was on. A part says only its own settings, not what they did at the sample. The member inputs annotated `@unionElementOf(union: "SettingsInput")` say which settings each kind has',
     )
 
 
-FactInput = _flat()
+SettingsInput = _flat()
 
 
 @strawberry.input(
-    description='What a dataset was recorded with: what was there and how it was connected. How it was set is in `facts`. The member inputs annotated `@unionElementOf(union: "RecordedWithInput")` say which field each kind reads'
+    description='One block of a recording: a tree of what was held, repeated and read. What nobody mentions is not known; it is never taken to have been off. The member inputs annotated `@unionElementOf(union: "RecordingBlockInput")` say which fields each kind reads'
+)
+class RecordingBlockInput:
+    kind: BlockKind = strawberry.field(description="What sort of block")
+    where: list[SliceInput] | None = strawberry.field(
+        default=None,
+        description="Only at these positions, e.g. every fifth frame. `stop` is excluded. Left out: at all",
+    )
+    at: AxisValueInput | None = strawberry.field(
+        default=None,
+        description="When it began, counted from the start of what is around it: a loop's turn, a hold, or at the outside the recording's `startedAt`. Can be negative. For the pulses and readouts of an MR sequence, its middle, counted from the middle of the first excitation: TE, and -TI",
+    )
+    how: BlockOrder | None = strawberry.field(
+        default=None,
+        description="(LOOP, HOLD, BLOCK) How the blocks in `do` ran. Left out: UNKNOWN",
+    )
+    do: list["RecordingBlockInput"] | None = strawberry.field(
+        default=None, description="(LOOP, HOLD, BLOCK) The blocks in it"
+    )
+    over: list[SliceInput] | None = strawberry.field(
+        default=None,
+        description="(LOOP) The axes it runs over, the slowest first, and which of their positions. Or, when the data does not show it, a `name` or `times`",
+    )
+    name: str | None = strawberry.field(
+        default=None,
+        description="(LOOP) What a loop the data does not show is called. With `times`, values in it can follow it as they follow an axis",
+    )
+    times: int | None = strawberry.field(
+        default=None,
+        description="(LOOP) How often a loop the data does not show ran",
+    )
+    every: AxisValueInput | None = strawberry.field(
+        default=None,
+        description="(LOOP) From the start of one turn to the start of the next, e.g. '30 s'",
+    )
+    starts: AxisValueInput | None = strawberry.field(
+        default=None,
+        description="(LOOP) When each turn began, counted from the loop's start. This or `every`",
+    )
+    ordered: bool | None = strawberry.field(
+        default=None,
+        description="(LOOP) False when nobody said in which order it went. Left out: from the first position to the last",
+    )
+    settings: list[SettingsInput] | None = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
+        default=None,
+        description="(HOLD, READ) What was held, one entry per part. A READ has those of its own part. A setting a block further in holds differently is overruled there",
+    )
+    duration: AxisValueInput | None = strawberry.field(
+        default=None,
+        description="(HOLD, READ) How long it took: an exposure, a pulse, a pixel. A HOLD without one lasted as long as what is in it",
+    )
+    role: LightRole | None = strawberry.field(
+        default=None,
+        description="(HOLD) What the light was for, where the light path does not say: DEPLETION",
+    )
+    part: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="(READ) The id in `recordedWith` of what made the data: a detector, a receiving coil, or a readout of an MR sequence. Left out: not known which",
+    )
+    gives: list[str] | None = strawberry.field(
+        default=None,
+        description="(READ) The axes one readout makes at once: a camera's y and x",
+    )
+    into: list[SliceInput] | None = strawberry.field(
+        default=None,
+        description="(READ) Which positions it made, along axes no loop around it runs over: its channel",
+    )
+    measured_at: AxisValueInput | None = strawberry.field(
+        default=None,
+        description="(READ) When each readout really began, counted from the recording's `startedAt`, whatever is around it. It wins over what the blocks add up to",
+    )
+    combined: bool | None = strawberry.field(
+        default=None,
+        description="(READ) True when the data adds up what several detectors saw. Otherwise two detectors cannot have made the same data",
+    )
+
+
+@strawberry.input(
+    description="Something the machine states about its own doing that is no part's setting: a dose, the angle its light met the sample at, a reconstruction kernel"
+)
+class ClaimInput:
+    kind: ClaimKind = strawberry.field(description="What it claims")
+    value: AxisValueInput = strawberry.field(description="What it says it was")
+    part: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The id in `recordedWith` of the part it is about, if it is about one",
+    )
+    name: str | None = strawberry.field(
+        default=None, description="(OTHER) What the maker calls it"
+    )
+
+
+@strawberry.input(
+    description='What a dataset was recorded with: what was there and how it was connected. How it was set is in the `recording`. The member inputs annotated `@unionElementOf(union: "RecordedWithInput")` say which field each kind reads'
 )
 class RecordedWithInput:
     kind: InstrumentKind = strawberry.field(description="What sort of instrument")
@@ -280,7 +329,7 @@ class RecordedWithInput:
     )
     mr: MrRecordingInput | None = strawberry.field(
         default=None,
-        description="(MR) The scanner and the sequence it played. Every step has an id: TE, TI and flip angle are facts about the steps",
+        description="(MR) The scanner and the sequence it played. Every step has an id: when it was played, and its flip angle, is in the `recording`",
     )
     em: EmRecordingInput | None = strawberry.field(
         default=None,
@@ -293,11 +342,11 @@ class RecordedWithInput:
 
 
 #: Referenced by no field, so the schema must be told of them.
-fact_union_types: list[type] = [
+recording_union_types: list[type] = [
     *(
         union_member_input(
-            "FactValueInput",
-            FactValueInput,
+            "AxisValueInput",
+            AxisValueInput,
             model,
             f"{model.__name__}Input",
             model.model_fields["kind"].default.value,
@@ -314,13 +363,23 @@ fact_union_types: list[type] = [
     ),
     *(
         union_member_input(
-            "FactInput",
-            FactInput,
+            "SettingsInput",
+            SettingsInput,
             member,
-            f"{member.__name__.removesuffix('Settings')}FactInput",
+            f"{member.__name__}Input",
             kind.value,
         )
-        for kind, member in FACT_MEMBERS.items()
+        for kind, member in SETTINGS_MEMBERS.items()
+    ),
+    *(
+        union_member_input(
+            "RecordingBlockInput",
+            RecordingBlockInput,
+            member,
+            f"{kind.value.title()}Input",
+            kind.value,
+        )
+        for kind, member in BLOCK_MEMBERS.items()
     ),
     *(
         union_member_input(

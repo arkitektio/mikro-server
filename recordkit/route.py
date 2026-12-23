@@ -8,7 +8,6 @@ from collections.abc import Mapping
 
 from pydantic import TypeAdapter
 
-from factkit.facts import Settled
 from optikit.path import (
     Changer,
     Element,
@@ -22,6 +21,7 @@ from optikit.path import (
     StatedPinhole,
     all_held_by,
 )
+from recordkit.settings import Settled
 
 _ELEMENT = TypeAdapter(Element)
 _SOURCES = (PathElementKind.LASER, PathElementKind.LAMP)
@@ -155,13 +155,35 @@ def _lit(
     return [edge for edge in path.edges if id(edge) in took]
 
 
+def _for(
+    roles: Mapping[str, LightRole], elements: list[Element], edges: list[PathEdgeModel]
+) -> list[PathEdgeModel]:
+    """The edges, those leaving a source marked with what its light was for."""
+    of = {
+        top.id: roles[held.id]
+        for top in elements
+        for held in _with_held(top)
+        if held.id in roles
+    }
+    return [
+        edge.model_copy(update={"roles": [of[edge.source]]})
+        if edge.source in of and not edge.roles
+        else edge
+        for edge in edges
+    ]
+
+
 def path_at(
-    recorded: LightPathModel, settled: Mapping[str, Settled], detector: str | None
+    recorded: LightPathModel,
+    settled: Mapping[str, Settled],
+    detector: str | None,
+    roles: Mapping[str, LightRole] | None = None,
 ) -> LightPathModel | None:
     """The light path of one position: what the light met, each piece as it was set.
 
     Where nothing says which way the light went, everything that could have been in it stays.
-    None: nothing was used there.
+    `roles` are what a source's light was for, where its edges do not say. None: nothing was
+    used there.
     """
     elements = [_set(element, settled) for element in recorded.elements]
     edges = list(recorded.edges)
@@ -178,6 +200,8 @@ def path_at(
         elif gone:
             out.add(element.id)
             edges = _without(element.id, acting.kind, edges)
+        elif acting.id in settled and settled[acting.id].open is False:
+            edges = [e for e in edges if e.source != element.id]
     elements = [element for element in elements if element.id not in out]
     if not elements:
         return None
@@ -204,7 +228,7 @@ def path_at(
     return LightPathModel(
         identifiers=recorded.identifiers,
         elements=elements,
-        edges=edges,
+        edges=_for(roles or {}, elements, edges),
         stated=[
             stated
             for stated in recorded.stated

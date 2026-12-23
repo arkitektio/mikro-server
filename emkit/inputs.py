@@ -382,7 +382,7 @@ class SpecimenInput:
 @pydantic.input(
     recorded.EmRecordingModel,
     name="EmRecordingInput",
-    description="The electron microscope a dataset was recorded with. How it was set -- voltage, defocus, tilt, which aperture was in -- is in `facts`",
+    description="The electron microscope a dataset was recorded with. How it was set -- voltage, defocus, tilt, which aperture was in -- is in the `recording`",
 )
 class EmRecordingInput:
     hardware: EmHardwareInput = strawberry.field(
