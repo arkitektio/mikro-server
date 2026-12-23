@@ -784,3 +784,15 @@ async def test_a_value_says_how_it_is_known(
     await _run(ctx, _STATE, {"dataset": stack, "facts": [again]})
     mixed = _settings(await _read(ctx, stack, c=0, z=1), "left")["exposure"]
     assert (mixed["quantity"], mixed["knownBy"]) == ("6 millisecond", None)
+
+
+def test_what_a_kind_needs_is_published_as_needed() -> None:
+    """A generated client must not think the pieces or the parts of a sum optional."""
+    sdl = schema.as_str()
+    for member, field in (
+        ("PiecesValueInput", "pieces: [PieceInput!]!"),
+        ("SumValueInput", "values: [FactValueInput!]!"),
+        ("ListValueInput", "axes: [String!]!"),
+    ):
+        body = sdl.split(f"input {member} ")[1].split("\n}")[0]
+        assert field in body, member

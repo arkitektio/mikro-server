@@ -70,7 +70,7 @@ class FactValueInput:
     flags: list[bool | None] | None = strawberry.field(
         default=None, description="(LIST) One yes or no per position"
     )
-    pieces: "list[PieceInput] | None" = strawberry.field(
+    pieces: list["PieceInput"] | None = strawberry.field(
         default=None,
         description="(PIECES) The parts, none overlapping another. Between them, nobody knows",
     )
@@ -84,7 +84,7 @@ class FactValueInput:
     high: float | None = strawberry.field(
         default=None, description="(LOOKUP) The highest number in it"
     )
-    values: "list[FactValueInput] | None" = strawberry.field(
+    values: list["FactValueInput"] | None = strawberry.field(
         default=None,
         description="(SUM) What is added: two or more, no two along the same axis, of any kind but SUM and LOOKUP. What one axis adds depending on another is one LIST over both",
     )
