@@ -255,7 +255,9 @@ def _converted(
         raise ValueError(apart)
     registry = get_registry()
     try:
-        if step and not registry.Quantity(1, unit)._is_multiplicative:
+        if step and not all(
+            registry.Quantity(1, one)._is_multiplicative for one in (unit, scalar.unit)
+        ):
             raise ValueError(
                 f"State a difference in {unit}, as the value it is added to: in another unit it is ambiguous."
             )
@@ -499,7 +501,8 @@ class Piece(_Strict):
                 raise ValueError(
                     f"has a piece from {start} to {stop} along {axis.axis!r}, which has positions 0 to {size - 1}"
                 )
-            kept[axis.axis] = (start, stop)
+            first = extent[axis.axis][0]
+            kept[axis.axis] = (first + start, first + stop)
         return kept
 
 

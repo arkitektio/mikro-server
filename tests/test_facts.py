@@ -13,6 +13,7 @@ from kante.context import HttpContext
 from core import enums, models
 from core.logic import instrument as instrument_logic
 from core.logic import lens_names, vouch
+from factkit.values import LinearValue, PiecesValue
 from mikro_server.schema import schema
 from tests import seed
 
@@ -796,3 +797,28 @@ def test_what_a_kind_needs_is_published_as_needed() -> None:
     ):
         body = sdl.split(f"input {member} ")[1].split("\n}")[0]
         assert field in body, member
+
+
+def test_pieces_in_a_piece_count_from_its_start() -> None:
+    """As every other value in a piece does."""
+    inner = [
+        {"where": [{"axis": "z", "start": 0, "stop": 2}], "value": constant(number=1)},
+        {"where": [{"axis": "z", "start": 2, "stop": 4}], "value": constant(number=2)},
+    ]
+    added = [{"kind": "PIECES", "pieces": inner}, constant(number=10)]
+    piece = {
+        "where": [{"axis": "z", "start": 2, "stop": 6}],
+        "value": {"kind": "SUM", "values": added},
+    }
+    value = PiecesValue.model_validate({"kind": "PIECES", "pieces": [piece]})
+    answers = [value.at({"z": z}, {"z": (0, 8)}).scalar for z in range(8)]
+    assert [a and a.number for a in answers] == [None, None, 11, 11, 12, 12, None, None]
+
+
+@pytest.mark.parametrize(
+    ("start", "step"), [("300 kelvin", "2 degC"), ("20 degC", "2 kelvin")]
+)
+def test_a_step_between_temperature_scales_is_refused(start: str, step: str) -> None:
+    """2 degC more is not 275 K more."""
+    with pytest.raises(ValueError, match="ambiguous"):
+        LinearValue.model_validate({"axis": "z", "start": start, "step": step})
