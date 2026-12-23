@@ -577,14 +577,19 @@ async def test_a_label_said_again_renames_the_lenses_there_are(
     assert await models.Fact.objects.acount() == 1
 
 
+_SECONDS = {"start": "0 s", "step": "1 s"}
+
 #: 100 ms per slice, the second channel 2 s after the first, 50 ms each.
 ACQUIRED = {
     "kind": "ACQUIRED",
     "start": "2026-03-01T10:00:00+01:00",
-    "delays": [
-        {"kind": "LINEAR", "axis": "z", "start": "0 ms", "step": "100 ms"},
-        {"kind": "LIST", "axes": ["c"], "numbers": [0, 2], "unit": "s"},
-    ],
+    "delay": {
+        "kind": "SUM",
+        "values": [
+            {"kind": "LINEAR", "axis": "z", "start": "0 ms", "step": "100 ms"},
+            {"kind": "LIST", "axes": ["c"], "numbers": [0, 2], "unit": "s"},
+        ],
+    },
     "lasting": constant(quantity="50 ms"),
 }
 
@@ -628,13 +633,27 @@ async def test_names_and_times_that_cannot_be_so_are_refused(
 ) -> None:
     ctx = authenticated_context
     stack = await _stack(ctx)
-    twice = [ACQUIRED["delays"][0]] * 2
+    slices, channels = ACQUIRED["delay"]["values"]
+    held = {"kind": "LOOKUP", "dataset": stack, "unit": "s", "low": 0, "high": 1}
+
+    def adding(*values: dict) -> dict:
+        return {**ACQUIRED, "delay": {"kind": "SUM", "values": list(values)}}
+
     for fact, words in (
         ({"kind": "LABEL", "value": along_c("DAPI")}, "2 along c"),
         ({"kind": "LABEL", "value": constant(number=3)}, "takes a text"),
         ({**ACQUIRED, "start": "2026-03-01T10:00:00"}, "no time zone"),
-        ({**ACQUIRED, "delays": twice}, "axis 'z'"),
-        ({**ACQUIRED, "delays": [constant(quantity="3 mW")]}, "unit like"),
+        ({**ACQUIRED, "delay": constant(quantity="3 mW")}, "unit like"),
+        (adding(slices, slices), "axis 'z'"),
+        (adding(slices), "at least 2"),
+        (adding(slices, constant(quantity="3 mW")), "same kind of unit"),
+        (adding(slices, constant(text="soon")), "are numbers"),
+        (adding(slices, held), "LOOKUP"),
+        (adding(slices, adding(slices, channels)["delay"]), "SUM"),
+        (
+            {"kind": "LABEL", "value": adding(slices, channels)["delay"]},
+            "a SUM adds numbers",
+        ),
         ({**ACQUIRED, "lasting": constant(quantity="-1 s")}, "less than nothing"),
     ):
         assert words in await _refusal(ctx, stack, [fact]), fact
@@ -645,3 +664,65 @@ async def test_names_and_times_that_cannot_be_so_are_refused(
     await models.ArrayDataset.objects.filter(pk=stack).aupdate(key="ratio")
     await _run(ctx, _STATE, {"dataset": stack, "facts": [label]})
     assert "computed from" in await _refusal(ctx, stack, [ACQUIRED])
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_any_number_may_be_a_sum(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """A tile and a slice make a stage position; a rise is added in its own unit's steps."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+
+    def added(*values: dict) -> dict:
+        return {"kind": "SUM", "values": list(values)}
+
+    tiles = {"kind": "LIST", "axes": ["c"], "numbers": [1, 2], "unit": "mm"}
+    slices = {"kind": "LINEAR", "axis": "z", "start": "0 um", "step": "2 um"}
+    warmer = {"kind": "LIST", "axes": ["c"], "numbers": [0, 2], "unit": "degC"}
+    # A pause before the last slice, and the second channel after it all.
+    paused = {
+        "kind": "PIECES",
+        "pieces": [
+            {"where": [{"axis": "z", "stop": 4}], "value": slices | _SECONDS},
+            {"where": [{"axis": "z", "start": 4}], "value": constant(quantity="1 min")},
+        ],
+    }
+    channels = {"kind": "LIST", "axes": ["c"], "numbers": [0, 90], "unit": "s"}
+    path = {
+        "elements": [
+            {"kind": "SAMPLE", "id": "cells"},
+            {"kind": "STAGE", "id": "stage"},
+        ],
+        "edges": [],
+    }
+    stage = {"kind": "STAGE", "part": "stage", "z": added(tiles, slices)}
+    cells = {"kind": "SAMPLE", "part": "cells"}
+    await _run(
+        ctx,
+        _STATE,
+        {
+            "dataset": stack,
+            "with": {"kind": "LIGHT_PATH", "lightPath": path},
+            "facts": [
+                stage,
+                {**cells, "temperature": added(constant(quantity="35 degC"), warmer)},
+                {**ACQUIRED, "delay": added(paused, channels)},
+            ],
+        },
+    )
+    read = await _read(ctx, stack, c=1, z=3)
+    assert _settings(read, "stage")["z"]["quantity"] == "2.006 millimeter"
+    assert _settings(read, "cells")["temperature"]["quantity"] == "37 degree_Celsius"
+    assert _settings(await _read(ctx, stack, c=1), "stage")["z"]["needs"] == ["z"]
+    held = await models.Fact.objects.aget(part="cells")
+    assert held.bounds["temperature"] == pytest.approx([308.15e9, 310.15e9])
+    moment = (await _times(ctx, stack, c=1, z=4))["acquiredAt"]["start"]
+    assert moment.startswith("2026-03-01T10:02:30")
+
+    # The limits are the total's.
+    share = {"kind": "SAMPLE", "part": "cells", "humidity": None}
+    half = constant(number=0.5)
+    share["humidity"] = added(half, {**tiles, "numbers": [0.1, 0.6], "unit": None})
+    assert "at most 1" in await _refusal(ctx, stack, [share])

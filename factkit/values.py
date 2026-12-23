@@ -1,4 +1,4 @@
-"""How one setting runs over a dataset's axes: constant, linear, listed, in pieces or looked up.
+"""How one setting runs over a dataset's axes: constant, linear, listed, in pieces, looked up or a sum.
 
 No axis is special: a value names the axes it depends on, and holds along every other. A value
 is stated over an *extent*, the range of each axis it covers: the whole dataset, or for a piece
@@ -34,7 +34,7 @@ Extent = Mapping[str, tuple[int, int]]
 
 
 @strawberry.enum(
-    description="How a value runs over the axes. CONSTANT: The same everywhere. LINEAR: In equal steps along one axis. LIST: One value per position, of one axis or several. PIECES: Another value for each part. LOOKUP: Read from an array dataset with the same axes"
+    description="How a value runs over the axes. CONSTANT: The same everywhere. LINEAR: In equal steps along one axis. LIST: One value per position, of one axis or several. PIECES: Another value for each part. LOOKUP: Read from an array dataset with the same axes. SUM: Several of them added, each along its own axes"
 )
 class FactValueKind(str, Enum):
     CONSTANT = "CONSTANT"
@@ -42,6 +42,7 @@ class FactValueKind(str, Enum):
     LIST = "LIST"
     PIECES = "PIECES"
     LOOKUP = "LOOKUP"
+    SUM = "SUM"
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,20 @@ class Takes:
         return float(scalar.number)
 
 
+@dataclass(frozen=True)
+class _Adds(Takes):
+    """What a part of a SUM is given as: anything that can be added to a number in `unit`."""
+
+    unit: str | None = None
+
+    def canonical(self, scalar: Scalar) -> float | None:
+        """Its number in the sum's unit. The setting's own limits are for the total."""
+        number = _converted(scalar, self.unit, "The parts of a SUM", step=True)
+        if self.whole and not float(number).is_integer():
+            raise ValueError(f"adds whole numbers, not {scalar.spelled()!r}")
+        return number
+
+
 Bounds = tuple[float, float] | None
 
 
@@ -201,28 +216,33 @@ def _scalar(quantity: str) -> Scalar:
     )
 
 
-def _in_unit(said: str, unit: str | None, *, step: bool = False) -> float:
-    """A quantity's number in another's unit. A step is a difference: 2 degC is not 275 K."""
-    scalar = _scalar(said)
-    if scalar.unit == unit and scalar.number is not None:
+def _converted(
+    scalar: Scalar, unit: str | None, whose: str, *, step: bool = False
+) -> float:
+    """A number in another unit. A step is a difference: 2 degC is not 275 K."""
+    if scalar.number is not None and scalar.unit == unit:
         return scalar.number
+    apart = f"{whose} are in the same kind of unit, not {unit or 'none'} and {scalar.unit or 'none'}."
+    if scalar.number is None:
+        raise ValueError(f"{whose} are numbers, not {scalar.spelled()!r}.")
     if scalar.unit is None or unit is None or ARBITRARY_UNIT in (scalar.unit, unit):
-        raise ValueError(
-            f"A LINEAR's `start` and end are in the same kind of unit, not {unit or 'none'} and {scalar.unit or 'none'}."
-        )
+        raise ValueError(apart)
     registry = get_registry()
     try:
         if step and not registry.Quantity(1, unit)._is_multiplicative:
             raise ValueError(
-                f"State `step` in {unit}, as `start` is: a difference in another unit is ambiguous."
+                f"State a difference in {unit}, as the value it is added to: in another unit it is ambiguous."
             )
         return float(registry.Quantity(scalar.number, scalar.unit).to(unit).magnitude)
     except ValueError:
         raise
     except Exception as error:
-        raise ValueError(
-            f"A LINEAR's `start` and end are in the same kind of unit, not {unit} and {scalar.unit}."
-        ) from error
+        raise ValueError(apart) from error
+
+
+def _in_unit(said: str, unit: str | None, *, step: bool = False) -> float:
+    """A LINEAR's end or step, in the unit of its start."""
+    return _converted(_scalar(said), unit, "A LINEAR's `start` and end", step=step)
 
 
 class LinearValue(_Value):
@@ -429,16 +449,11 @@ class Range(_Value):
         return self
 
 
-PieceValue = Annotated[
-    ConstantValue | LinearValue | ListValue | LookupValue, Field(discriminator="kind")
-]
-
-
 class Piece(_Value):
     """One part, and what holds there."""
 
     where: list[Range] = Field(min_length=1)
-    value: PieceValue
+    value: "PieceValue"
 
     @model_validator(mode="after")
     def _each_axis_once(self) -> "Piece":
@@ -517,8 +532,89 @@ class PiecesValue(_Value):
         return Answer(needs=tuple(dict.fromkeys(needs)))
 
 
+class SumValue(_Value):
+    """Values added together, each along its own axes: a delay per frame and one per slice.
+
+    Adding is for what the axes contribute independently. What one axis adds depending on
+    another is one LIST over both.
+    """
+
+    kind: Literal[FactValueKind.SUM] = FactValueKind.SUM
+    values: list["SummedValue"] = Field(min_length=2)
+
+    @model_validator(mode="after")
+    def _each_along_its_own(self) -> "SumValue":
+        seen: set[str] = set()
+        for value in self.values:
+            if isinstance(value, PiecesValue) and any(
+                isinstance(piece.value, SumValue | LookupValue)
+                for piece in value.pieces
+            ):
+                raise ValueError("The PIECES in a SUM hold no SUM and no LOOKUP.")
+            # Which is also what makes the lowest and the highest total exact.
+            again = seen & set(value.follows())
+            if again:
+                raise ValueError(
+                    f"Two values of a SUM follow axis {min(again)!r}: put them in one, a LIST or PIECES."
+                )
+            seen |= set(value.follows())
+        return self
+
+    def check(self, takes: Takes, extent: Extent) -> Bounds:
+        """Refuse what the setting does not take; its lowest and highest value."""
+        if takes.text or takes.flag:
+            raise ValueError(f"takes {takes.says()}, and a SUM adds numbers")
+        unit = _unit_of(self.values[0])
+        adds = _Adds(whole=takes.whole, unit=unit)
+        bounds = [value.check(adds, extent) for value in self.values]
+        known = [bound for bound in bounds if bound is not None]
+        if len(known) < len(bounds):
+            return None  # one of them is known nowhere, and so is the sum
+        return _around(
+            takes.canonical(Scalar(number=sum(ends), unit=unit))
+            for ends in zip(*known, strict=True)
+        )
+
+    def follows(self) -> tuple[str, ...]:
+        """The axes it depends on."""
+        return tuple(axis for value in self.values for axis in value.follows())
+
+    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+        """What it is at a position."""
+        answers = [value.at(position, extent) for value in self.values]
+        needs = tuple(axis for answer in answers for axis in answer.needs)
+        parts = [answer.scalar for answer in answers if answer.scalar is not None]
+        if needs or len(parts) < len(answers):
+            return Answer(needs=needs)
+        adds = _Adds(unit=_unit_of(self.values[0]))
+        total = sum(adds.canonical(part) or 0 for part in parts)
+        return Answer(Scalar(number=total, unit=adds.unit))
+
+
+def _unit_of(value: "FactValue") -> str | None:
+    """The unit a value is said in: that of its first piece, or of its first part."""
+    if isinstance(value, PiecesValue):
+        return _unit_of(value.pieces[0].value)
+    if isinstance(value, SumValue):
+        return _unit_of(value.values[0])
+    if isinstance(value, ConstantValue):
+        return value.scalar().unit
+    return _scalar(value.start).unit if isinstance(value, LinearValue) else value.unit
+
+
+PieceValue = Annotated[
+    ConstantValue | LinearValue | ListValue | LookupValue | SumValue,
+    Field(discriminator="kind"),
+]
+#: A LOOKUP is left out: the server does not read arrays, and could not add it.
+SummedValue = Annotated[
+    ConstantValue | LinearValue | ListValue | PiecesValue, Field(discriminator="kind")
+]
+for _model in (Piece, PiecesValue, SumValue):
+    _model.model_rebuild()
+
 FactValue = Annotated[
-    ConstantValue | LinearValue | ListValue | PiecesValue | LookupValue,
+    ConstantValue | LinearValue | ListValue | PiecesValue | LookupValue | SumValue,
     Field(discriminator="kind"),
 ]
 

@@ -19,6 +19,7 @@ from factkit.values import (
     ListValue,
     LookupValue,
     PiecesValue,
+    SumValue,
 )
 from kanne_server import scalars
 from optikit.inputs import LightPathInput
@@ -81,6 +82,10 @@ class FactValueInput:
     )
     high: float | None = strawberry.field(
         default=None, description="(LOOKUP) The highest number in it"
+    )
+    values: "list[FactValueInput] | None" = strawberry.field(
+        default=None,
+        description="(SUM) What is added: two or more, no two along the same axis, of any kind but SUM and LOOKUP. What one axis adds depending on another is one LIST over both",
     )
 
 
@@ -156,7 +161,7 @@ def _flat() -> type:
         "part": strawberry.ID | None,
         "value": FactValueInput | None,
         "start": datetime.datetime | None,
-        "delays": list[FactValueInput] | None,
+        "delay": FactValueInput | None,
         "lasting": FactValueInput | None,
         "settings": list[NamedSettingInput] | None,
     }
@@ -172,11 +177,11 @@ def _flat() -> type:
         ),
         "start": strawberry.field(
             default=None,
-            description="(ACQUIRED) When the delays count from, with a time zone",
+            description="(ACQUIRED) When the `delay` counts from, with a time zone",
         ),
-        "delays": strawberry.field(
+        "delay": strawberry.field(
             default=None,
-            description="(ACQUIRED) How much later than `start` each position was. They add up, so say one per axis: 2 s per frame, and 100 ms per slice",
+            description="(ACQUIRED) How much later than `start` each position began. A `step` runs from the beginning of one to the beginning of the next, not the pause between. For several axes, a SUM: 1 min per frame, and 100 ms per slice",
         ),
         "lasting": strawberry.field(
             default=None,
@@ -224,7 +229,14 @@ fact_union_types: list[type] = [
             model.model_fields["kind"].default.value,
             without=frozenset({"along"}),
         )
-        for model in (ConstantValue, LinearValue, ListValue, PiecesValue, LookupValue)
+        for model in (
+            ConstantValue,
+            LinearValue,
+            ListValue,
+            PiecesValue,
+            LookupValue,
+            SumValue,
+        )
     ),
     *(
         union_member_input(

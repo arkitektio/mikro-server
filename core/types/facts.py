@@ -93,8 +93,15 @@ class LookupValue:
     high: float = strawberry.field(description="The highest number in it")
 
 
+@strawberry.type(description="Several values added, each along its own axes")
+class SumValue:
+    values: list[Annotated["FactValue", strawberry.lazy("core.types.facts")]] = (
+        strawberry.field(description="What is added")
+    )
+
+
 FactValue = Annotated[
-    ConstantValue | LinearValue | ListValue | PiecesValue | LookupValue,
+    ConstantValue | LinearValue | ListValue | PiecesValue | LookupValue | SumValue,
     strawberry.union("FactValue", description="What a setting was, over the axes"),
 ]
 
@@ -130,6 +137,8 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `factkit.values.
             low=value.low,
             high=value.high,
         )
+    if isinstance(value, values.SumValue):
+        return SumValue(values=[_value(added) for added in value.values])
     return PiecesValue(
         pieces=[
             Piece(
@@ -209,7 +218,7 @@ class Fact:
         return strawberry.ID(self.part) if self.part else None
 
     @kante.django_field(
-        description="Its settings. One that is not here, nobody stated. A LABEL and a RECORDED_BY have a `value`; an ACQUIRED has a `start`, `delay_1` and on, which add up, and `lasting`",
+        description="Its settings. One that is not here, nobody stated. A LABEL and a RECORDED_BY have a `value`; an ACQUIRED has a `start`, a `delay` and `lasting`",
         graphql_type=list[StatedSetting],
     )
     def settings(self, root: models.Fact, info: Info) -> list[StatedSetting]:
@@ -271,7 +280,7 @@ class Recording:
 @strawberry.type(description="When one position was acquired")
 class MomentAt:
     start: datetime.datetime | None = strawberry.field(
-        description="From when. Null when it `needs` another axis, or a delay is not known or is held in an array dataset, which `factsAt` names"
+        description="From when. Null when it `needs` another axis, or the delay is not known or is held in an array dataset, which `factsAt` names"
     )
     end: datetime.datetime | None = strawberry.field(
         description="Until when. Null when nobody said how long it lasted"

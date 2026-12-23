@@ -241,11 +241,11 @@ class Label(_Fact):
 
 
 class Acquired(_Fact):
-    """When each position was acquired: `start`, and every delay that applies to it added."""
+    """When each position was acquired: `delay` after `start`."""
 
     kind: Literal[FactKind.ACQUIRED] = FactKind.ACQUIRED
     start: datetime
-    delays: list[FactValue] = Field(default_factory=list)
+    delay: Optional[FactValue] = None  # noqa: UP045 -- as in `_member`
     lasting: Optional[FactValue] = None  # noqa: UP045 -- as in `_member`
 
     @field_validator("start")
@@ -256,18 +256,6 @@ class Acquired(_Fact):
                 f"`start` ({start.isoformat()}) has no time zone. State it with an offset, e.g. {start.isoformat()}+00:00 for UTC."
             )
         return start
-
-    @model_validator(mode="after")
-    def _one_delay_per_axis(self) -> "Acquired":
-        seen: set[str] = set()
-        for delay in self.delays:
-            again = seen & set(delay.follows())
-            if again:
-                raise ValueError(
-                    f"Two `delays` follow axis {min(again)!r}: put them in one, a LIST or PIECES."
-                )
-            seen |= set(delay.follows())
-        return self
 
 
 #: Each kind's strict member, by its kind.
@@ -286,8 +274,8 @@ def _about(fact: Any) -> str:  # noqa: ANN401 -- any fact
 def _stated(fact: Any) -> Iterator[tuple[str, Setting, FactValue]]:  # noqa: ANN401 -- as above
     if fact.kind is FactKind.ACQUIRED:
         yield START, _NAME, ConstantValue(text=fact.start.isoformat())
-        for number, delay in enumerate(fact.delays, 1):
-            yield f"{DELAY}_{number}", _LATER, delay
+        if fact.delay is not None:
+            yield DELAY, _LATER, fact.delay
         if fact.lasting is not None:
             yield LASTING, _LATER, fact.lasting
         return
@@ -409,7 +397,7 @@ def fact_of(kind: FactKind, part: str, values: Mapping[str, Any]) -> Any:  # noq
     data: dict[str, Any] = {"kind": kind.value}
     if kind is FactKind.ACQUIRED:
         data["start"] = values[START]["text"]
-        data["delays"] = [v for k, v in values.items() if k.startswith(DELAY)]
+        data["delay"] = values.get(DELAY)
         data["lasting"] = values.get(LASTING)
         return Acquired.model_validate(data)
     if kind in PARTLESS:
@@ -435,9 +423,8 @@ def _later(start: datetime, picoseconds: float) -> datetime:
 def span_of(values: Mapping[str, Any], bounds: Mapping[str, list[float]]) -> Span:
     """From the first moment a stored ACQUIRED says to the last."""
     start = datetime.fromisoformat(values[START]["text"])
-    delays = [bound for name, bound in bounds.items() if name.startswith(DELAY)]
-    first, last = sum(low for low, _ in delays), sum(high for _, high in delays)
-    return _later(start, first), _later(start, last + bounds.get(LASTING, [0, 0])[1])
+    low, high = bounds.get(DELAY, (0, 0))
+    return _later(start, low), _later(start, high + bounds.get(LASTING, (0, 0))[1])
 
 
 @dataclass
@@ -450,29 +437,23 @@ class Moment:
 
 
 def moment_at(
-    values: Mapping[str, FactValue], position: Mapping[str, int], extent: Extent
+    values: Mapping[str, Any], position: Mapping[str, int], extent: Extent
 ) -> Moment:
     """When one position was acquired, off an ACQUIRED's values."""
     answers = {name: value.at(position, extent) for name, value in values.items()}
     needs = [axis for answer in answers.values() for axis in answer.needs]
     known = {
-        name: _LATER.takes.canonical(answer.scalar)
+        name: _LATER.takes.canonical(answer.scalar) or 0
         for name, answer in answers.items()
         if name != START and answer.scalar is not None
     }
-    first = answers[START].scalar
-    delays = [name for name in answers if name.startswith(DELAY)]
-    if first is None or first.text is None or any(n not in known for n in delays):
-        return Moment(needs=tuple(dict.fromkeys(needs)))
-    start = _later(
-        datetime.fromisoformat(first.text), sum(known[name] or 0 for name in delays)
-    )
-    lasted = known.get(LASTING)
-    return Moment(
-        start,
-        None if lasted is None else _later(start, lasted),
-        tuple(dict.fromkeys(needs)),
-    )
+    moment = Moment(needs=tuple(dict.fromkeys(needs)))
+    if DELAY in known or DELAY not in values:
+        start = datetime.fromisoformat(values[START].text)
+        moment.start = _later(start, known.get(DELAY, 0))
+        if LASTING in known:
+            moment.end = _later(moment.start, known[LASTING])
+    return moment
 
 
 def _slot(scalar: Scalar) -> dict[str, Any]:

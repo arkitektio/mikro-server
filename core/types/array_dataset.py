@@ -393,7 +393,7 @@ class ArrayDataset(OrgScoped):
         return facts_at(root, at_map(at) or {})
 
     @kante.django_field(
-        description="When one position was acquired: the ACQUIRED fact's `start`, and every delay added. Null when no fact says"
+        description="When one position was acquired: the ACQUIRED fact's `delay` after its `start`. Null when no fact says"
     )
     def acquired_at(
         self, root: models.ArrayDataset, info: Info, at: list[CoordinateInput]
