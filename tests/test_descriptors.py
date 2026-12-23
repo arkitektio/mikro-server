@@ -68,7 +68,8 @@ async def test_an_object_answers_the_descriptors_its_structure_declares(
         "@mikro/n_timepoints": 5,
         "@mikro/size": 61440,
         "@mikro/value_kind": "intensity",
-        # Seeded without a zarr store, so with no element type to state, and no @mikro/dsize.
+        # Seeded without a zarr store, so with no element type to state, and no @mikro/dsize; nobody said how it was
+        # compressed, so no @mikro/source_compression.
         "@mikro/dtype": "",
         "@mikro/spec": ["IMAGE", "TIMESERIES", "MULTICHANNEL"],
         "@mikro/is_whole": True,
@@ -91,11 +92,12 @@ async def test_an_object_answers_the_descriptors_its_structure_declares(
         s["identifier"]: [d["key"] for d in s["descriptors"]]
         for s in service.manifest()["structures"]
     }
+    unsaid = {"@mikro/dsize", "@mikro/source_compression"}
     # Every computed key is declared and every declared key is computed: nothing is merely stated.
-    assert set(result.data["arrayDataset"]["descriptors"]) | {"@mikro/dsize"} == set(
+    assert set(result.data["arrayDataset"]["descriptors"]) | unsaid == set(
         declared["@mikro/arraydataset"]
     )
-    assert set(result.data["lens"]["descriptors"]) | {"@mikro/dsize"} == set(
+    assert set(result.data["lens"]["descriptors"]) | unsaid == set(
         declared["@mikro/arraylens"]
     )
 

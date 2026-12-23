@@ -195,7 +195,24 @@ def write_file_links(
                     **ctx.provenance_kwargs(),
                 )
             )
+        if (
+            isinstance(container, models.ArrayDataset)
+            and container.source_compression is None
+            and any(lossy_file(file) for file in files)
+        ):
+            say_source_compression(container, enums.SourceCompressionChoices.LOSSY)
     return links
+
+
+def say_source_compression(
+    dataset: "models.ArrayDataset", said: "enums.SourceCompressionChoices"
+) -> None:
+    """Record what compression had done to a dataset's values, on it and on its lenses."""
+    from core import descriptors as descriptors_logic
+
+    dataset.source_compression = said
+    dataset.save(update_fields=["source_compression"])
+    descriptors_logic.restore_source_compression(dataset)
 
 
 def write_export_links(
@@ -319,6 +336,18 @@ _PHOTOGRAPHIC_MEDIA_TYPES = frozenset(
 #: The same answer from the file's name, for an uploader that recorded no media type. Suffixes
 #: rather than a parse: a name is a string a person typed, and ".JPEG" is the same picture.
 _PHOTOGRAPHIC_SUFFIXES = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif")
+
+
+def lossy_file(file: "models.File") -> bool:
+    """Whether these bytes hold values a lossy compression changed: a JPEG.
+
+    Only what the format itself settles. A TIFF or an SVS may hold either, a WebP too, so of
+    those the converter says it (`sourceCompression`).
+    """
+    kind = (file.content_type or "").split(";")[0].strip().lower()
+    return kind in {"image/jpeg", "image/jpg"} or (file.name or "").lower().endswith(
+        (".jpg", ".jpeg")
+    )
 
 
 def is_photographic_source(container: LinkedContainer) -> bool:

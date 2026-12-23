@@ -281,6 +281,10 @@ class ArrayDataset(OrgScoped):
         )
     )
 
+    source_compression: enums.SourceCompression | None = kante.django_field(
+        description="What compression had done to its values before they came here: LOSSY for a JPEG photograph or most slide scans, whatever they are stored as now. Null when nobody said, and on data computed from other data: ask what it was computed from"
+    )
+
     @kante.django_field(
         description=(
             "The files this dataset was converted from -- the CZI a converter read to write these arrays, named per series. **Read this alongside `derivedFrom`, not instead of "

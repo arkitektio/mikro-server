@@ -224,6 +224,7 @@ def test_the_manifest_declares_every_key_mikro_sends(settings: SettingsWrapper) 
         DSIZE,
         DTYPE,
         IS_WHOLE,
+        SOURCE_COMPRESSION,
         SPEC,
         VALUE_KIND,
     )
@@ -247,5 +248,5 @@ def test_the_manifest_declares_every_key_mikro_sends(settings: SettingsWrapper) 
     assert (
         set(declared["descriptors"])
         == {descriptor.key for descriptor in ARRAY_DESCRIPTORS}
-        == counted | {VALUE_KIND, DTYPE, DSIZE, SPEC, IS_WHOLE}
+        == counted | {VALUE_KIND, DTYPE, DSIZE, SOURCE_COMPRESSION, SPEC, IS_WHOLE}
     )

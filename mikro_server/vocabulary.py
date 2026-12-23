@@ -70,6 +70,7 @@ N_ANNOTATIONS = "@mikro/n_annotations"
 #: The element type of an array's level-0 zarr store, as numpy spells it (uint8, uint16, float32, ...).
 DTYPE = "@mikro/dtype"
 CONTAINER_KIND = "@mikro/container_kind"
+SOURCE_COMPRESSION = "@mikro/source_compression"
 
 
 def _axis_counts(axis_types: Sequence[str]) -> list[Descriptor]:
@@ -129,6 +130,11 @@ ARRAY_DESCRIPTORS = [
         key=DTYPE,
         type="STRING",
         description="The element (pixel) type of its values, as numpy spells it (uint8, uint16, float32, ...): an action typed on integers (labels, thresholds) or on floats asks for it",
+    ),
+    Descriptor(
+        key=SOURCE_COMPRESSION,
+        type="STRING",
+        description="What compression had done to its values before it came here: LOSSLESS or LOSSY (a JPEG photograph, most slide scans). Absent while nobody said, and on data computed from other data",
     ),
     _spec(
         "one spatial member (SCALAR, PROFILE, IMAGE, VOLUME, HYPERVOLUME), a modifier per non-spatial axis it has more than one position along, and TRACE for a curve",

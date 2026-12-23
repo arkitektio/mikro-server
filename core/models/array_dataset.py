@@ -57,17 +57,18 @@ class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith, Keyed):
     :func:`core.logic.coords.specs_for_axes`; the column is materialized *from* it by the
     axis writer, never re-derived on read.
 
-    **Only ``name`` and ``description`` are editable**, through ``updateArrayDataset``. Everything
+    **Only ``name``, ``description`` and ``source_compression`` (what is *said* about it) are
+    editable**, through ``updateArrayDataset``. Everything
     that says where the data *is* -- the arrays, the axes, the systems built from them -- is
     written at creation and never after: ``Axis.order`` is written by enumeration and the rest
     of the graph is measured against it, so an axis edit is a different space rather than a
     correction, and ``updateCoordinateSystem`` refuses a dataset's own system for that reason
     (it serves shared spaces alone). A recomputation is a new dataset.
 
-    Both editable fields are audited. ``provenance`` records a history row per save, attributed
+    The editable fields are audited. ``provenance`` records a history row per save, attributed
     to the client, user and task the change happened under, and reads back as
-    ``provenanceEntries``. A rename is the only thing about a dataset that can change, which is
-    exactly why it is worth knowing who changed it.
+    ``provenanceEntries``. So little about a dataset can change that it is worth knowing who
+    changed it.
 
     The derived columns (``acquisition_start``, ``acquisition_end``) are the other exception:
     no client writes them, :func:`core.derived.rederive` does, whenever the anchor spokes they
@@ -169,6 +170,13 @@ class ArrayDataset(EmbeddedDescriptionMixin, Described, MadeWith, Keyed):
             "cannot disagree with them. Read it back as enum members through the `spec` property. Empty "
             "while the intrinsic system does not exist yet."
         ),
+    )
+
+    source_compression = TextChoicesField(
+        choices_enum=enums.SourceCompressionChoices,  # pyright: ignore[reportCallIssue]
+        null=True,
+        blank=True,
+        help_text="What compression had done to its values before it came here. Null means nobody said. A root's: data computed here is what its sources are",
     )
 
     comments = Comments()

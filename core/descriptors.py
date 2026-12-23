@@ -52,6 +52,7 @@ from mikro_server.vocabulary import (
     N_ANNOTATIONS,
     RECORD_AXIS_TYPES,
     SIZE,
+    SOURCE_COMPRESSION,
     SPEC,
     VALUE_KIND,
 )
@@ -109,6 +110,12 @@ def element_descriptors(dtype: str) -> Descriptors:
         return {DTYPE: dtype}
 
 
+def compression_descriptors(dataset: models.ArrayDataset) -> Descriptors:
+    """What compression had done to a dataset's values before it came here; nothing while nobody said."""
+    said = dataset.source_compression
+    return {SOURCE_COMPRESSION: str(said)} if said else {}
+
+
 def array_value_kind(dataset: models.ArrayDataset) -> str:
     """What an array's values mean, from what its author stated -- never guessed from the pixels.
 
@@ -147,6 +154,7 @@ def dataset_descriptors(dataset: models.ArrayDataset) -> Descriptors:
         **counted,
         VALUE_KIND: array_value_kind(dataset),
         **element_descriptors(array_dtype(dataset)),
+        **compression_descriptors(dataset),
         SPEC: spec,
         IS_WHOLE: True,
     }
@@ -169,6 +177,7 @@ def array_lens_descriptors(lens: models.ArrayLens) -> Descriptors:
         **counted,
         VALUE_KIND: array_value_kind(lens.dataset),
         **element_descriptors(array_dtype(lens.dataset)),
+        **compression_descriptors(lens.dataset),
         SPEC: [member.value for member in lens.derive_spec()],
         IS_WHOLE: lens.is_whole,
     }
@@ -481,6 +490,12 @@ def restore_value_kind(system_ids: Sequence[int]) -> None:
         restore(
             models.ArrayLens.objects.filter(dataset_id__in=dataset_ids).order_by("pk")
         )
+
+
+def restore_source_compression(dataset: models.ArrayDataset) -> None:
+    """Restore a dataset and its array lenses: what is said of its compression changed."""
+    restore(dataset)
+    restore(models.ArrayLens.objects.filter(dataset_id=dataset.pk).order_by("pk"))
 
 
 def restore_annotation_counts(collection_ids: Sequence[int]) -> None:

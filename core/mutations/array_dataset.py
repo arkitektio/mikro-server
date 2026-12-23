@@ -10,6 +10,7 @@ from kante.types import Info
 from pydantic import BaseModel, Field, model_validator
 
 from core import derived, enums, models, scalars, types
+from core import descriptors as descriptors_logic
 from core.creation import CreationContext
 from core.input_unions import prose_errors
 from core.inputs.coords import (
@@ -533,6 +534,7 @@ class CreateDatasetInputModel(BaseModel):
     folder: str | None = None
     anchors: list[CoordinateAnchorInputModel] | None = None
     source_files: list[SourceFileInputModel] | None = None
+    source_compression: enums.SourceCompression | None = None
 
 
 class CreateDerivedDatasetInputModel(DerivedSources):
@@ -576,6 +578,10 @@ class CreateArrayDatasetInput:
             "`derivedFrom` entry, deliberately**: a derivation is an edge of the coordinate graph and every one of them relates two spaces, while a file has no space at all. "
             "This records lineage between bytes and data, claims no geometry, and leaves the graph untouched"
         ),
+    )
+    source_compression: enums.SourceCompression | None = strawberry.field(
+        default=None,
+        description="What compression had done to these values before they came here: LOSSY for a JPEG photograph or a slide scan stored as JPEG, LOSSLESS when every value is as it was measured. Leave it out when you do not know; a JPEG among `sourceFiles` says LOSSY by itself",
     )
 
 
@@ -786,6 +792,7 @@ def create_array_dataset(
         name=model.name,
         folder=model.folder,
         source_files=model.source_files or [],
+        source_compression=model.source_compression,
     )
 
 
@@ -817,6 +824,7 @@ def _create_array_dataset(
     derived_from: list | None = None,
     key: str = derivation_key.ROOT,
     source_files: list | None = None,
+    source_compression: enums.SourceCompression | None = None,
     origin: str = enums.OriginChoices.COMPUTED.value,
 ) -> types.ArrayDataset:
     """Create an array dataset, its coordinate systems and the edges placing every level in its intrinsic space."""
@@ -858,6 +866,7 @@ def _create_array_dataset(
         coordinate_system=intrinsic,
         folder=folder_logic.folder_for_new_container(info, ctx, folder, derived_from),
         key=key,
+        source_compression=source_compression.value if source_compression else None,
         creator=ctx.user,
         organization=ctx.organization,
         **ctx.provenance_kwargs(),
@@ -1460,11 +1469,12 @@ class UpdateArrayDatasetInputModel(BaseModel):
     id: str
     name: str | None = None
     description: str | None = None
+    source_compression: enums.SourceCompression | None = None
 
 
 @kante.pydantic_input(
     UpdateArrayDatasetInputModel,
-    description="Input for renaming or redescribing a dataset. These two fields are the whole of what is editable: the arrays, the axes and the coordinate systems built from them are fixed at creation, and a recomputation is a new dataset",
+    description="Input for renaming or redescribing a dataset, or saying what compression had done to its values. These fields are the whole of what is editable: the arrays, the axes and the coordinate systems built from them are fixed at creation, and a recomputation is a new dataset",
 )
 class UpdateArrayDatasetInput:
     """Input for updating a dataset."""
@@ -1474,12 +1484,17 @@ class UpdateArrayDatasetInput:
     description: str | None = strawberry.field(
         default=None, description="A new description"
     )
+    source_compression: enums.SourceCompression | None = strawberry.field(
+        default=None,
+        description="What compression had done to its values before they came here. Refused on data computed from other data: say it on its source",
+    )
 
 
+@transaction.atomic
 def update_array_dataset(
     info: Info, input: UpdateArrayDatasetInput
 ) -> types.ArrayDataset:
-    """Rename a dataset, or redescribe it. Those two fields are the whole of what is editable.
+    """Rename a dataset, redescribe it, or say what compression had done to its values. That is the whole of what is editable.
 
     Deliberately not here: the arrays, the axes, and the coordinate systems derived from them.
     The dataset's geometry is not a set of columns to be corrected -- its dimensions live on
@@ -1488,7 +1503,7 @@ def update_array_dataset(
     one. ``updateCoordinateSystem`` refuses a dataset's own system for that reason; it serves
     anchors alone. A recomputation is a new dataset.
 
-    Both fields are audited: ``ArrayDataset.provenance`` records a history row per save, attributed
+    They are audited: ``ArrayDataset.provenance`` records a history row per save, attributed
     to the client, user and task the change happened under, and ``ArrayDataset.provenanceEntries``
     reads them back. That is the whole point of routing a rename through a mutation rather than
     leaving the column writable by whatever happens to hold the row.
@@ -1499,7 +1514,17 @@ def update_array_dataset(
         dataset.name = model.name
     if model.description is not None:
         dataset.description = model.description
+    if model.source_compression is not None:
+        if dataset.key not in (derivation_key.ROOT, derivation_key.PENDING):
+            raise ValueError(
+                f"'{dataset.name}' was computed from other data: say what compression did on what it was computed from"
+            )
+        dataset.source_compression = enums.SourceCompressionChoices(
+            model.source_compression.value
+        )
     dataset.save()
+    if model.source_compression is not None:
+        descriptors_logic.restore_source_compression(dataset)
     return dataset
 
 

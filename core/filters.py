@@ -845,6 +845,14 @@ class ArrayDatasetFilter(
         return axes_filtered(queryset, value, prefix)
 
     @kante.filter_field(
+        description="Only the datasets said to be this: what compression had done to their values before they came here. One nobody said anything of is neither"
+    )
+    def source_compression(
+        self, info: Info, value: enums.SourceCompression, prefix: str
+    ) -> Q:
+        return Q(**{f"{prefix}source_compression": value.value})
+
+    @kante.filter_field(
         description="Filter by whether the dataset carries a resolution pyramid: true for the multiscale ones, false for those with a single level"
     )
     def multiscale(

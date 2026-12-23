@@ -61,6 +61,13 @@ class ValueRelationChoices(TextChoices):
     )
 
 
+class SourceCompressionChoices(TextChoices):
+    """What compression had done to an array dataset's values before it came here."""
+
+    LOSSLESS = "LOSSLESS", "Lossless (every value as it was measured)"
+    LOSSY = "LOSSY", "Lossy (values changed to make it smaller: a JPEG)"
+
+
 class ScaleMethodChoices(TextChoices):
     """How a pyramid level's voxels were computed from the level above it.
 
@@ -1290,6 +1297,16 @@ class ValueRelation(str, Enum):
     TRANSFORMED = "TRANSFORMED"
     CATEGORIZED = "CATEGORIZED"
     MEASURED = "MEASURED"
+
+
+@strawberry.enum(
+    description="What compression had done to a dataset's values before it came here: LOSSLESS (every value as it was measured) or LOSSY (values changed to make it smaller: a phone's JPEG, most slide scans). A statement about where the values come from, never about how they are stored"
+)
+class SourceCompression(str, Enum):
+    """What compression had done to an array dataset's values before it came here."""
+
+    LOSSLESS = "LOSSLESS"
+    LOSSY = "LOSSY"
 
 
 @strawberry.enum(
