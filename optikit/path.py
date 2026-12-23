@@ -381,6 +381,13 @@ class Custom(_Element):
     config: CustomConfig | None = None
 
 
+class ChangerSlot(_Model):
+    """One slot of a changer, and what is in it. Nothing: an empty slot."""
+
+    name: str = Field(min_length=1)
+    holds: Element | None = None
+
+
 class Changer(_Element):
     """A turret, wheel or slider: stands in the path for what it had in the beam."""
 
@@ -388,9 +395,19 @@ class Changer(_Element):
     slot: str | None = None
     active: Element | None = None
     empty: bool = False  # an empty slot; neither: not stated
+    # Of a dataset's `recordedWith`: every slot it used. Which one, when, is a fact.
+    slots: list[ChangerSlot] | None = None
 
     @model_validator(mode="after")
     def _one_answer(self) -> Changer:
+        if self.slots is not None:
+            if self.empty or self.active is not None or self.slot is not None:
+                raise ValueError(
+                    f"Changer {self.id!r} has `slots`: which one was in the beam is a fact, not `slot`, `active` or `empty`."
+                )
+            names = [slot.name for slot in self.slots]
+            if len(set(names)) != len(names):
+                raise ValueError(f"Changer {self.id!r} has two slots of one name.")
         if self.empty and self.active is not None:
             raise ValueError(
                 f"Changer {self.id!r} is `empty` and has an `active` element; say one."
@@ -589,11 +606,10 @@ class LightPathModel(_Model):
         while stack:
             element = stack.pop(0)
             yield element
-            held = held_by(element)
-            if held is not None:
-                stack.insert(0, held)
+            stack[:0] = all_held_by(element)
 
 
+ChangerSlot.model_rebuild()
 Changer.model_rebuild()
 LightPathModel.model_rebuild()
 
@@ -603,6 +619,14 @@ def held_by(element: Any) -> Any | None:  # noqa: ANN401 -- any member of Elemen
     if isinstance(element, Changer):
         return element.active
     return element.holds if isinstance(element, Stage) else None
+
+
+def all_held_by(element: Any) -> list[Any]:  # noqa: ANN401 -- as above
+    """What an element holds, in any of its slots."""
+    if isinstance(element, Changer) and element.slots is not None:
+        return [slot.holds for slot in element.slots if slot.holds is not None]
+    held = held_by(element)
+    return [] if held is None else [held]
 
 
 def _held(element: Any) -> Iterator[Any]:  # noqa: ANN401 -- as above

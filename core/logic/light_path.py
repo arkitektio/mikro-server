@@ -133,8 +133,8 @@ def standing(part: models.Part) -> models.Part:
 Parts = dict[tuple[str, str, str], models.Part]
 
 
-def parts_of(instrument: models.Instrument) -> Parts:
-    """The parts an instrument names, by app, scope and key."""
+def parts_of(instrument: "models.Instrument | models.Recording") -> Parts:
+    """The parts an instrument or a recording names, by app, scope and key."""
     return {
         (part.app, part.scope, part.key): part
         for part in instrument.parts.select_related("alias")  # pyright: ignore[reportAttributeAccessIssue]
@@ -151,7 +151,7 @@ def named(parts: Parts, identifiers: Iterable[IdentifierModel]) -> list[models.P
     return [part for part in found if part is not None]
 
 
-def _fill(element: Any, parts: Parts) -> None:  # noqa: ANN401 -- any path element
+def fill(element: Any, parts: Parts) -> None:  # noqa: ANN401 -- any path element
     """Complete an element's nominal values from its parts; a part wins over the file."""
     member = NOMINAL_BY_KIND.get(element.kind.value)
     if member is None:
@@ -187,53 +187,64 @@ def check_facts(kind: str, facts: dict[str, Any]) -> dict[str, Any]:
 # ---- Storing and reading ----
 
 
+def register_parts(
+    organization: "Organization", path: LightPathModel
+) -> tuple[LightPathModel, list[models.Part]]:
+    """The parts a path names, made or updated, and the path without what they now hold."""
+    app, release = caller()
+    path = path.model_copy(deep=True)
+    parts: list[models.Part] = []
+    for identifier in path.identifiers:
+        identifier.app = identifier.app or app
+        whole = identifier.scope != PartScope.SCHEMATIC
+        parts.append(
+            ensure_part(organization, identifier, "BODY" if whole else "SCHEMATIC")
+        )
+    for element in path.walk():
+        nominal = getattr(element, "nominal", None)
+        for identifier in element.identifiers:
+            identifier.app = identifier.app or app
+        holder = next(
+            (
+                identifier
+                for scope in (PartScope.PRODUCT, PartScope.UNIT)
+                for identifier in element.identifiers
+                if identifier.scope == scope
+            ),
+            None,
+        )
+        for identifier in element.identifiers:
+            facts = None
+            if identifier is holder and nominal is not None:
+                facts = {"nominal": nominal.model_dump(mode="json", exclude_none=True)}
+            parts.append(
+                ensure_part(
+                    organization,
+                    identifier,
+                    element.kind.value,
+                    element.label,
+                    facts,
+                    release,
+                )
+            )
+        if holder is not None and nominal is not None:
+            element.nominal = None
+    return path, parts
+
+
 def store_path(
     organization: "Organization",
     path: LightPathModel,
     creator: "AbstractBaseUser | None" = None,
 ) -> tuple[models.Instrument, dict[str, dict]]:
     """The instrument holding this path's content, and how its elements were set."""
-    app, release = caller()
-    path = path.model_copy(deep=True)
-    parts: list[models.Part] = []
+    turning = [e.id for e in path.walk() if getattr(e, "slots", None) is not None]
+    if turning:
+        raise ValueError(
+            f"Changer {turning[0]!r} has `slots`, which only a dataset's `recordedWith` takes: here, say its `slot` and what was `active`."
+        )
     with transaction.atomic():
-        for identifier in path.identifiers:
-            identifier.app = identifier.app or app
-            whole = identifier.scope != PartScope.SCHEMATIC
-            parts.append(
-                ensure_part(organization, identifier, "BODY" if whole else "SCHEMATIC")
-            )
-        for element in path.walk():
-            nominal = getattr(element, "nominal", None)
-            for identifier in element.identifiers:
-                identifier.app = identifier.app or app
-            holder = next(
-                (
-                    identifier
-                    for scope in (PartScope.PRODUCT, PartScope.UNIT)
-                    for identifier in element.identifiers
-                    if identifier.scope == scope
-                ),
-                None,
-            )
-            for identifier in element.identifiers:
-                facts = None
-                if identifier is holder and nominal is not None:
-                    facts = {
-                        "nominal": nominal.model_dump(mode="json", exclude_none=True)
-                    }
-                parts.append(
-                    ensure_part(
-                        organization,
-                        identifier,
-                        element.kind.value,
-                        element.label,
-                        facts,
-                        release,
-                    )
-                )
-            if holder is not None and nominal is not None:
-                element.nominal = None
+        path, parts = register_parts(organization, path)
         content, configs = split(path)
         instrument = store_content(organization, content, creator)
         instrument.parts.add(*parts)  # pyright: ignore[reportAttributeAccessIssue]
@@ -305,7 +316,7 @@ def read_path(
         path = join(path, state.path_config or {}, state.stated)
     parts = parts_of(instrument)
     for element in path.walk():
-        _fill(element, parts)
+        fill(element, parts)
     return path
 
 
@@ -378,7 +389,10 @@ def taken_with(held: models.SetupPart) -> Q:
         anchor__dataset__isnull=False,
         state__instrument__in=list(refs),
     ).values("anchor__dataset_id")
-    return Q(id__in=named_by)
+    recorded = models.Recording.objects.filter(
+        _joined(held.part), dataset__organization_id=organization_id
+    ).values("dataset_id")
+    return Q(id__in=named_by) | Q(id__in=recorded)
 
 
 def in_time(held: models.SetupPart) -> Q:
@@ -397,13 +411,9 @@ def setup_parts(setup: models.Setup) -> list[models.SetupPart]:
     return sorted(rows, key=lambda r: (r.since is not None, r.since, r.pk))
 
 
-def part_setups(
-    refs: set[str], taken: datetime | None, organization_id: int
-) -> set[int]:
-    """The setups with a part of these instruments, at the time a dataset was taken."""
-    parts = models.Part.objects.filter(instruments__ref__in=refs).filter(
-        organization_id=organization_id
-    )
+def part_setups(named_by: Q, taken: datetime | None, organization_id: int) -> set[int]:
+    """The setups with one of the parts `named_by` finds, at the time a dataset was taken."""
+    parts = models.Part.objects.filter(named_by, organization_id=organization_id)
     stands = {part.alias_id or part.pk for part in parts}  # pyright: ignore[reportAttributeAccessIssue]
     rows = models.SetupPart.objects.filter(
         Q(part__in=stands) | Q(part__alias__in=stands),

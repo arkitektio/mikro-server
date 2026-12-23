@@ -1,0 +1,446 @@
+"""What a dataset was recorded with, and how its parts were set over the axes."""
+
+import json
+from unittest.mock import patch
+
+import pytest
+from arkitekt_datalayer.models import ZarrStore
+from asgiref.sync import sync_to_async
+from django.db.models import RestrictedError
+from kante.context import HttpContext
+
+from core import enums, models
+from core.logic import instrument as instrument_logic
+from core.logic import vouch
+from mikro_server.schema import schema
+from tests import seed
+
+AXES = [
+    seed.axis("c", enums.AxisType.CHANNEL),
+    seed.axis("z", enums.AxisType.SPACE),
+    seed.axis("y", enums.AxisType.SPACE),
+    seed.axis("x", enums.AxisType.SPACE),
+]
+
+_STATE = """
+    mutation State($dataset: ID!, $with: RecordedWithInput, $facts: [FactInput!]!) {
+        stateFacts(input: { dataset: $dataset, recordedWith: $with, facts: $facts }) { id }
+    }
+"""
+
+_READ = """
+    query Read($dataset: ID!, $at: [CoordinateInput!]!) {
+        arrayDataset(id: $dataset) {
+            recording {
+                kind
+                parts { key }
+                lightPath { elements { id slots { name holds { id } } } }
+                lightPathAt(at: $at) {
+                    elements { id slot empty active { id } config { power exposure wavelength } }
+                    edges { source target }
+                }
+                imagingAt(at: $at) { magnification { value } }
+            }
+            facts { kind part settings { name dependsOn value {
+                __typename
+                ... on PiecesValue { pieces { where { axis start stop } value {
+                    ... on LinearValue { axis start stop }
+                } } }
+            } } }
+            factsAt(at: $at) { kind part settings {
+                name quantity number text flag needs lookup { dataset axes indices }
+            } }
+        }
+    }
+"""
+
+
+def constant(**value: object) -> dict:
+    return {"kind": "CONSTANT", **value}
+
+
+def along_c(*texts: str) -> dict:
+    return {"kind": "LIST", "axes": ["c"], "texts": list(texts)}
+
+
+def edge(source: str, target: str, *roles: str) -> dict:
+    return {"source": source, "target": target, "roles": list(roles)}
+
+
+OUT, BACK = "EXCITATION", "EMISSION"
+
+#: A widefield: two lasers, a filter wheel, two cameras.
+WIDEFIELD = {
+    "kind": "LIGHT_PATH",
+    "lightPath": {
+        "elements": [
+            {"kind": "LASER", "id": "violet"},
+            {
+                "kind": "LASER",
+                "id": "blue",
+                "identifiers": [{"scope": "UNIT", "value": "laser-7"}],
+            },
+            {"kind": "OBJECTIVE", "id": "objective", "nominal": {"magnification": 60}},
+            {
+                "kind": "STAGE",
+                "id": "stage",
+                "holds": {"kind": "SAMPLE", "id": "sample"},
+            },
+            {
+                "kind": "CHANGER",
+                "id": "wheel",
+                "slots": [
+                    {"name": "DAPI", "holds": {"kind": "FILTER", "id": "dapi"}},
+                    {"name": "GFP", "holds": {"kind": "FILTER", "id": "gfp"}},
+                    {"name": "open"},
+                ],
+            },
+            {"kind": "CCD", "id": "left", "nominal": {"pixelSize": "6.5 um"}},
+            {"kind": "CCD", "id": "right"},
+        ],
+        "edges": [
+            edge("violet", "objective", OUT),
+            edge("blue", "objective", OUT),
+            edge("objective", "stage", OUT),
+            edge("stage", "objective", BACK),
+            edge("objective", "wheel", BACK),
+            edge("wheel", "left", BACK),
+            edge("wheel", "right", BACK),
+        ],
+    },
+}
+
+#: The blue laser is off for DAPI and gets stronger with depth for GFP.
+RAMP = {
+    "kind": "PIECES",
+    "pieces": [
+        {
+            "where": [{"axis": "c", "start": 0, "stop": 1}],
+            "value": constant(quantity="0 mW"),
+        },
+        {
+            "where": [{"axis": "c", "start": 1, "stop": 2}],
+            "value": {"kind": "LINEAR", "axis": "z", "start": "5 mW", "stop": "40 mW"},
+        },
+    ],
+}
+FACTS = [
+    {"kind": "LASER", "part": "blue", "power": RAMP},
+    {
+        "kind": "LASER",
+        "part": "violet",
+        "on": {"kind": "LIST", "axes": ["c"], "flags": [True, False]},
+    },
+    {"kind": "CHANGER", "part": "wheel", "slot": along_c("DAPI", "GFP")},
+    {
+        "kind": "CCD",
+        "part": "left",
+        "exposure": {"kind": "LIST", "axes": ["c"], "numbers": [10, 50], "unit": "ms"},
+    },
+    {"kind": "RECORDED_BY", "value": constant(text="left")},
+]
+
+
+async def _run(ctx: HttpContext, query: str, variables: dict) -> dict:
+    result = await schema.execute(query, variable_values=variables, context_value=ctx)
+    assert not result.errors, result.errors
+    assert result.data is not None
+    return result.data
+
+
+async def _refusal(ctx: HttpContext, dataset: str, facts: list, **more: object) -> str:
+    variables = {"dataset": dataset, "facts": facts, **more}
+    result = await schema.execute(_STATE, variable_values=variables, context_value=ctx)
+    assert result.errors
+    return result.errors[0].message
+
+
+async def _stack(ctx: HttpContext, name: str = "stack") -> str:
+    dataset = await seed.create_array_dataset(
+        ctx, name, axes=AXES, shapes=[[2, 5, 8, 8]]
+    )
+    return str(dataset.pk)
+
+
+async def _read(ctx: HttpContext, dataset: str, **at: int) -> dict:
+    pins = [{"name": axis, "value": index} for axis, index in at.items()]
+    return (await _run(ctx, _READ, {"dataset": dataset, "at": pins}))["arrayDataset"]
+
+
+def _settings(read: dict, part: str | None) -> dict:
+    (fact,) = [fact for fact in read["factsAt"] if fact["part"] == part]
+    return {setting["name"]: setting for setting in fact["settings"]}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_one_recording_answers_for_every_position(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """Two colours through depth: said once, read at any channel and slice."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    await _run(ctx, _STATE, {"dataset": stack, "with": WIDEFIELD, "facts": FACTS})
+
+    deep = await _read(ctx, stack, c=1, z=2)
+    recording = deep["recording"]
+    assert [part["key"] for part in recording["parts"]] == ["laser-7"]
+    wheel = next(e for e in recording["lightPath"]["elements"] if e["id"] == "wheel")
+    assert [slot["name"] for slot in wheel["slots"]] == ["DAPI", "GFP", "open"]
+
+    met = {e["id"]: e for e in recording["lightPathAt"]["elements"]}
+    assert set(met) == {"blue", "objective", "stage", "wheel", "left"}
+    assert met["blue"]["config"]["power"] == "22.5 mW"
+    assert met["wheel"]["slot"] == "GFP"
+    assert met["wheel"]["active"] == {"id": "gfp"}
+    assert met["left"]["config"]["exposure"] == "50 ms"
+    assert recording["imagingAt"][0]["magnification"][0]["value"] == 60
+
+    first = (await _read(ctx, stack, c=0, z=2))["recording"]["lightPathAt"]
+    assert {e["id"] for e in first["elements"]} == set(met) - {"blue"} | {"violet"}
+
+    ramp = next(f for f in deep["facts"] if f["part"] == "blue")["settings"][0]
+    assert ramp["dependsOn"] == ["c", "z"]
+    assert ramp["value"]["__typename"] == "PiecesValue"
+    assert await sync_to_async(models.Fact.objects.count)() == len(FACTS)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_position_left_open_names_what_it_needs(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    await _run(ctx, _STATE, {"dataset": stack, "with": WIDEFIELD, "facts": FACTS})
+    read = await _read(ctx, stack, c=1)
+    assert _settings(read, "blue")["power"]["needs"] == ["z"]
+    assert _settings(read, "wheel")["slot"]["text"] == "GFP"
+    assert _settings(read, None)["value"]["text"] == "left"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_detector_per_channel_and_a_tuned_laser(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """A confocal's two detectors, and a scan of the excitation: one light path for both."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    path = {
+        "elements": [
+            {"kind": "LASER", "id": "white"},
+            {"kind": "SAMPLE", "id": "sample"},
+            {"kind": "DETECTOR", "id": "one"},
+            {"kind": "DETECTOR", "id": "two"},
+        ],
+        "edges": [
+            edge("white", "sample", OUT),
+            edge("sample", "one", BACK),
+            edge("sample", "two", BACK),
+        ],
+    }
+    tuned = {"kind": "LINEAR", "axis": "z", "start": "470 nm", "step": "10 nm"}
+    await _run(
+        ctx,
+        _STATE,
+        {
+            "dataset": stack,
+            "with": {"kind": "LIGHT_PATH", "lightPath": path},
+            "facts": [
+                {"kind": "LASER", "part": "white", "wavelength": tuned},
+                {"kind": "RECORDED_BY", "value": along_c("one", "two")},
+            ],
+        },
+    )
+    met = (await _read(ctx, stack, c=1, z=3))["recording"]["lightPathAt"]["elements"]
+    assert [e["id"] for e in met] == ["white", "sample", "two"]
+    assert met[0]["config"]["wavelength"] == "500 nm"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_what_cannot_be_so_is_refused(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    assert "recorded with" in await _refusal(ctx, stack, [FACTS[0]])
+
+    configured = json.loads(json.dumps(WIDEFIELD))
+    configured["lightPath"]["elements"][0]["config"] = {"power": "1 mW"}
+    said = await _refusal(ctx, stack, [], **{"with": configured})
+    assert "`facts`" in said
+    assert not await sync_to_async(models.Recording.objects.exists)()
+
+    await _run(ctx, _STATE, {"dataset": stack, "with": WIDEFIELD, "facts": FACTS})
+    power = {"kind": "LASER", "part": "blue"}
+    for fact, words in (
+        ({**power, "part": "red", "power": constant(quantity="1 mW")}, "'red'"),
+        ({**power, "kind": "LAMP", "power": constant(quantity="1 mW")}, "is a LASER"),
+        ({**power, "power": constant(quantity="1 ms")}, "unit like watt"),
+        ({**power, "gain": constant(number=1)}, "gain"),
+        ({**power, "power": {**RAMP["pieces"][1]["value"], "axis": "t"}}, "axis 't'"),
+        ({**FACTS[2], "slot": constant(text="Cy5")}, "'Cy5'"),
+        ({**FACTS[4], "value": constant(text="blue")}, "'blue'"),
+    ):
+        assert words in await _refusal(ctx, stack, [fact]), fact
+    assert "already said" in await _refusal(ctx, stack, [], **{"with": WIDEFIELD})
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_setting_said_again_replaces_only_itself(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    await _run(ctx, _STATE, {"dataset": stack, "with": WIDEFIELD, "facts": FACTS})
+    gain = {"kind": "CCD", "part": "left", "gain": constant(number=2)}
+    await _run(ctx, _STATE, {"dataset": stack, "facts": [gain]})
+    camera = _settings(await _read(ctx, stack, c=0), "left")
+    assert camera["gain"]["number"] == 2
+    assert camera["exposure"]["quantity"] == "10 millisecond"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_lookup_follows_its_dataset_and_keeps_it(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    measured = await seed.create_array_dataset(
+        ctx, "powers", axes=AXES[:2], shapes=[[2, 5]]
+    )
+    other = await seed.create_array_dataset(
+        ctx, "short", axes=AXES[:2], shapes=[[2, 4]]
+    )
+
+    def reads(dataset: models.ArrayDataset) -> list:
+        value = {"kind": "LOOKUP", "dataset": str(dataset.pk), "unit": "mW"}
+        value |= {"low": 1, "high": 9}
+        return [{"kind": "LASER", "part": "blue", "power": value}]
+
+    refused = await _refusal(ctx, stack, reads(other), **{"with": WIDEFIELD})
+    assert "4 positions along 'z'" in refused
+    await _run(
+        ctx, _STATE, {"dataset": stack, "with": WIDEFIELD, "facts": reads(measured)}
+    )
+    power = _settings(await _read(ctx, stack, c=1, z=4), "blue")["power"]
+    assert power["lookup"] == {
+        "dataset": str(measured.pk),
+        "axes": ["c", "z"],
+        "indices": [1, 4],
+    }
+    with pytest.raises(RestrictedError):
+        await sync_to_async(measured.delete)()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_recording_is_found_by_its_parts_and_not_signed_yet(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    stack = int(await _stack(ctx))
+    await _run(ctx, _STATE, {"dataset": str(stack), "with": WIDEFIELD, "facts": FACTS})
+
+    def found() -> tuple[list[int], set[int], int]:
+        laser = models.Part.objects.get(key="laser-7")
+        setup = models.Setup.objects.create(
+            name="Room 2", organization_id=laser.organization_id
+        )
+        models.SetupPart.objects.create(setup=setup, part=laser)
+        by_part = instrument_logic.part_dataset_ids(laser)
+        by_setup = models.ArrayDataset.objects.filter(
+            instrument_logic.setup_datasets(setup)
+        )
+        assert [d.pk for d in by_setup] == [stack]
+        setups = instrument_logic.setups_of_datasets([stack], laser.organization_id)
+        return [row["id"] for row in by_part], setups, setup.pk
+
+    by_part, setups, setup = await sync_to_async(found)()
+    assert by_part == [stack]
+    assert setups == {setup}
+
+    def problems() -> list[str]:
+        organization = models.ArrayDataset.objects.get(pk=stack).organization
+        built = vouch.manifest([("dataset", stack)], organization=organization)
+        assert not built.exportable
+        return [said for node in built.nodes for said in node.problems]
+
+    assert any("recorded with" in said for said in await sync_to_async(problems)())
+
+
+_CREATE = """
+    mutation Create($input: CreateArrayDatasetInput!) {
+        createArrayDataset(input: $input) { id }
+    }
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_an_upload_says_it_all_or_makes_nothing(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """One call makes the dataset, its recording and its facts; a wrong fact makes none of them."""
+    ctx = authenticated_context
+    store = await ZarrStore.objects.acreate(
+        organization=ctx.request.organization,
+        key="stack",
+        bucket="zarr",
+        shape=[2, 5, 8, 8],
+        chunks=[1, 1, 8, 8],
+        version="3",
+        dtype="uint16",
+        populated=True,
+    )
+    given = {
+        "name": "Uploaded",
+        "data": str(store.pk),
+        "axes": [{"name": a.name, "type": a.type.value} for a in AXES],
+        "facts": FACTS,
+    }
+
+    async def refused(sent: dict) -> str:
+        result = await schema.execute(
+            _CREATE, variable_values={"input": sent}, context_value=ctx
+        )
+        assert result.errors
+        return result.errors[0].message
+
+    with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
+        assert "state both" in await refused(given)
+        given["recordedWith"] = WIDEFIELD
+        short = {**FACTS[2], "slot": along_c("DAPI")}
+        assert "2 along c" in await refused({**given, "facts": [short]})
+        assert not await models.ArrayDataset.objects.filter(name="Uploaded").aexists()
+        made = await _run(ctx, _CREATE, {"input": given})
+
+    uploaded = made["createArrayDataset"]["id"]
+    read = await _read(ctx, uploaded, c=1, z=4)
+    assert _settings(read, "blue")["power"]["quantity"] == "40 milliwatt"
+
+    await models.ArrayDataset.objects.filter(pk=uploaded).aupdate(key="mask")
+    assert "computed from" in await _refusal(ctx, uploaded, [FACTS[0]])
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_an_anchor_takes_no_slots(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """The per-anchor form says what one image had in the beam, not what there was."""
+    ctx = authenticated_context
+    result = await schema.execute(
+        """mutation Anchor($dataset: ID!, $path: LightPathInput!) {
+            createCoordinateAnchor(input: { dataset: $dataset, anchor: {
+                axisAnchors: [], microscope: { lightPath: $path }
+            }}) { id }
+        }""",
+        variable_values={"dataset": await _stack(ctx), "path": WIDEFIELD["lightPath"]},
+        context_value=ctx,
+    )
+    assert result.errors and "`recordedWith`" in result.errors[0].message

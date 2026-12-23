@@ -1,6 +1,7 @@
 import datetime
 import json
 import logging
+from typing import Any
 
 import kante
 import strawberry
@@ -26,6 +27,7 @@ from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import deletion as deletion_logic
 from core.logic import derivation_key
+from core.logic import facts as facts_logic
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
@@ -43,6 +45,8 @@ from ctkit.inputs import CtStateInput
 from ctkit.models import CtStateInputModel, CtStateModel
 from emkit.inputs import EmStateInput
 from emkit.models import EmStateInputModel, EmStateModel
+from factkit.inputs import FactInput, RecordedWithInput
+from factkit.recorded import FactSent, LightPathInstrument, RecordedWithSent
 from mrkit.inputs import MrStateInput
 from mrkit.models import MrStateInputModel, MrStateModel
 from optikit.inputs import OptikitStateInput, OptikitStateInputModel
@@ -535,6 +539,16 @@ class CreateDatasetInputModel(BaseModel):
     anchors: list[CoordinateAnchorInputModel] | None = None
     source_files: list[SourceFileInputModel] | None = None
     source_compression: enums.SourceCompression | None = None
+    recorded_with: RecordedWithSent | None = None
+    facts: list[FactSent] | None = None
+
+    @model_validator(mode="after")
+    def _facts_are_about_something(self) -> "CreateDatasetInputModel":
+        if self.facts and self.recorded_with is None:
+            raise ValueError(
+                "`facts` say how the parts of `recordedWith` were set: state both."
+            )
+        return self
 
 
 class CreateDerivedDatasetInputModel(DerivedSources):
@@ -545,6 +559,7 @@ class CreateDerivedDatasetInputModel(DerivedSources):
     anchors: list[CoordinateAnchorInputModel] | None = None
 
 
+@prose_errors
 @kante.pydantic_input(
     CreateDatasetInputModel,
     description="Input type for creating a root array dataset: an acquisition or an import. Data computed from other data is created with `createDerivedArrayDataset`. Its axes are structural (name and kind); physical units, if known, arrive afterwards through createCoordinateSystem with a registrations entry naming the dataset",
@@ -582,6 +597,14 @@ class CreateArrayDatasetInput:
     source_compression: enums.SourceCompression | None = strawberry.field(
         default=None,
         description="What compression had done to these values before they came here: LOSSY for a JPEG photograph or a slide scan stored as JPEG, LOSSLESS when every value is as it was measured. Leave it out when you do not know; a JPEG among `sourceFiles` says LOSSY by itself",
+    )
+    recorded_with: RecordedWithInput | None = strawberry.field(
+        default=None,
+        description="What it was recorded with: every part, and how they were connected, once for the whole dataset",
+    )
+    facts: list[FactInput] | None = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
+        default=None,
+        description="How the parts of `recordedWith` were set, one entry per part, each setting a value over the axes: constant, in steps, listed, in pieces, or read from an array dataset. Leave out what nobody knows",
     )
 
 
@@ -793,6 +816,8 @@ def create_array_dataset(
         folder=model.folder,
         source_files=model.source_files or [],
         source_compression=model.source_compression,
+        recorded_with=model.recorded_with,
+        facts=model.facts,
     )
 
 
@@ -825,6 +850,8 @@ def _create_array_dataset(
     key: str = derivation_key.ROOT,
     source_files: list | None = None,
     source_compression: enums.SourceCompression | None = None,
+    recorded_with: LightPathInstrument | None = None,
+    facts: list[Any] | None = None,
     origin: str = enums.OriginChoices.COMPUTED.value,
 ) -> types.ArrayDataset:
     """Create an array dataset, its coordinate systems and the edges placing every level in its intrinsic space."""
@@ -958,6 +985,10 @@ def _create_array_dataset(
     file_link_logic.write_file_links(
         info, container=dataset, source_files=source_files or [], ctx=ctx
     )
+
+    if recorded_with is not None:
+        facts_logic.record(dataset.organization, dataset, recorded_with.light_path)
+        facts_logic.state(dataset.organization, dataset, facts or [])
 
     # One derivation for every anchor stated, not one per spoke (core.derived).
     with derived.deferred():
@@ -1584,6 +1615,46 @@ def set_default_scene(info: Info, input: SetDefaultSceneInput) -> types.ArrayDat
     dataset = get_for_org(models.ArrayDataset, info, id=model.dataset)
     scene = get_for_org(models.Scene, info, id=model.scene) if model.scene else None
     return nominate_default_scene(info, dataset, scene)
+
+
+class StateFactsInputModel(BaseModel):
+    dataset: str
+    recorded_with: RecordedWithSent | None = None
+    facts: list[FactSent] = Field(default_factory=list)
+
+
+@prose_errors
+@kante.pydantic_input(
+    StateFactsInputModel,
+    description="Input for saying, or correcting, how the parts of a dataset were set",
+)
+class StateFactsInput:
+    dataset: strawberry.ID = strawberry.field(description="The array dataset's id")
+    recorded_with: RecordedWithInput | None = strawberry.field(
+        default=None,
+        description="What it was recorded with, when nobody said so yet. Once said, it stays",
+    )
+    facts: list[FactInput] = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
+        default_factory=list,
+        description="How its parts were set. A setting stated before is replaced, over the whole dataset; one left out stays as it is",
+    )
+
+
+@transaction.atomic
+def state_facts(info: Info, input: StateFactsInput) -> types.ArrayDataset:
+    """Say how a dataset's parts were set, after it was made."""
+    model = input.to_pydantic()
+    dataset = get_for_org(models.ArrayDataset, info, id=model.dataset)
+    organization = dataset.organization
+    if model.recorded_with is not None:
+        if models.Recording.objects.filter(dataset=dataset).exists():
+            raise ValueError(
+                f"What '{dataset.name}' was recorded with is already said. Its settings can be corrected with `facts`."
+            )
+        facts_logic.assert_acquired(dataset)
+        facts_logic.record(organization, dataset, model.recorded_with.light_path)
+    facts_logic.state(organization, dataset, model.facts)
+    return dataset  # pyright: ignore[reportReturnType]
 
 
 class DeleteArrayDatasetInputModel(BaseModel):

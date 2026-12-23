@@ -1090,6 +1090,93 @@ class Part(models.Model):
         ]
 
 
+class Recording(models.Model):
+    """What a dataset was recorded with: every part, and how they were connected.
+
+    Said once per dataset. How each part was set is a :class:`Fact`, so nothing here says
+    which filter was in the beam or how strong a laser was.
+    """
+
+    id: int
+
+    dataset = models.OneToOneField(
+        ArrayDataset,
+        on_delete=models.CASCADE,
+        related_name="recording",
+        help_text="The dataset it recorded",
+    )
+    dataset_id: int
+    kind = models.CharField(
+        max_length=20,
+        help_text="What sort of instrument it is, and so what `content` holds: LIGHT_PATH",
+    )
+    content = models.JSONField(
+        help_text="Its parts and how they were connected, without any setting"
+    )
+    parts = models.ManyToManyField(
+        Part,
+        related_name="recordings",
+        blank=True,
+        help_text="The hardware its elements are, by their identifiers",
+    )
+
+
+class Fact(models.Model):
+    """How one part was set over a whole dataset: each setting, as a value over the axes.
+
+    One row per part, not per setting or position. `kind` RECORDED_BY is about no part: it
+    says which detector recorded each position.
+    """
+
+    id: int
+    if TYPE_CHECKING:
+        lookups: "RelatedManager[FactLookup]"
+
+    dataset = models.ForeignKey(
+        ArrayDataset,
+        on_delete=models.CASCADE,
+        related_name="facts",
+        help_text="The dataset it is about",
+    )
+    dataset_id: int
+    kind = models.CharField(max_length=20, help_text="The kind of its part")
+    part = models.CharField(
+        max_length=1000,
+        default="",
+        blank=True,
+        help_text="The part's id in the dataset's recording. Empty for RECORDED_BY",
+    )
+    values = models.JSONField(help_text="Each setting's value, by the setting's name")
+    bounds = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Each number's lowest and highest, in the unit it is counted in, by the setting's name",
+    )
+
+    class Meta:
+        """Meta options for the fact."""
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["dataset", "kind", "part"], name="one_fact_per_part"
+            )
+        ]
+
+
+class FactLookup(models.Model):
+    """An array dataset a fact reads a setting from, which therefore cannot be deleted."""
+
+    fact = models.ForeignKey(Fact, on_delete=models.CASCADE, related_name="lookups")
+    setting = models.CharField(max_length=1000, help_text="The setting it holds")
+    dataset = models.ForeignKey(
+        ArrayDataset,
+        on_delete=models.RESTRICT,
+        related_name="looked_up_by",
+        help_text="Where its values are",
+    )
+    dataset_id: int
+
+
 class PhasorHistogram(models.Model):
     """N:1 Spoke (Phasor Distribution).
 

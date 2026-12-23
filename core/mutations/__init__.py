@@ -18,6 +18,7 @@ from .array_dataset import (
     create_phasor_histogram,
     delete_array_dataset,
     set_default_scene,
+    state_facts,
     update_array_dataset,
 )
 from .coordinate_anchor import create_coordinate_anchor

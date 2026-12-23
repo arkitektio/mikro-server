@@ -69,6 +69,7 @@ from entity import trash_api as entity_trash
 from entity import types as entity_types
 from entity import vocabulary as entity_vocabulary
 from entity.identity_types import IdentitySupport
+from factkit.inputs import fact_union_types
 from grid import filters as grid_filters
 from grid import mutations as grid_mutations
 from grid import types as grid_types
@@ -1262,6 +1263,10 @@ class Mutation:
     update_array_dataset = mutation(
         resolver=mutations.update_array_dataset,
         description="Rename a dataset or redescribe it -- the whole of what is editable, and audited on `provenanceEntries`. Its arrays, axes and coordinate systems are fixed at creation; a recomputation is a new dataset",
+    )
+    state_facts = mutation(
+        resolver=mutations.state_facts,
+        description="Say how the parts a dataset was recorded with were set, or correct it. Refused on data computed from other data",
     )
     set_default_scene = mutation(
         resolver=mutations.set_default_scene,
@@ -2473,6 +2478,7 @@ schema = Schema(
         *step_types,
         *step_union_types,
         *light_path_union_types,
+        *fact_union_types,
         *hardware_types,
         *hardware_union_types,
         *em_hardware_types,

@@ -506,6 +506,11 @@ def _facts(
         has_store = any(field.name == "store" for field in model._meta.fields)
         query = model._default_manager.filter(pk__in=pks)
         rows: Any = query.select_related("store") if has_store else query
+        # Left out silently, an export would look whole without its settings.
+        stated: set[int] = set()
+        if kind == "dataset":
+            recorded = models.Recording.objects.filter(dataset_id__in=pks)
+            stated = set(recorded.values_list("dataset_id", flat=True))
         for row in rows:
             fields = {
                 name: value
@@ -516,6 +521,10 @@ def _facts(
             problems: list[str] = []
             if has_store:
                 payloads["store"], problems = _payload(row.store)
+            if row.pk in stated:
+                problems.append(
+                    "What it was recorded with and how that was set have no statement yet"
+                )
             out[(kind, row.pk)] = (fields, payloads, problems)
 
         if kind in PARTS:

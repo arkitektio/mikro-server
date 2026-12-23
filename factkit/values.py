@@ -1,0 +1,539 @@
+"""How one setting runs over a dataset's axes: constant, linear, listed, in pieces or looked up.
+
+No axis is special: a value names the axes it depends on, and holds along every other. A value
+is stated over an *extent*, the range of each axis it covers: the whole dataset, or for a piece
+the part its `where` selects. Positions are counted from the start of that range.
+"""
+
+import math
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from enum import Enum
+from itertools import combinations
+from typing import Annotated, Literal
+
+import strawberry
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from kanne_server import quantities
+from kanne_server.scalars import (
+    ARBITRARY_UNIT,
+    SCALAR_MAP,
+    PintQuantity,
+    generic_quantity_string,
+    generic_quantity_struct,
+    get_registry,
+)
+
+#: More than this is an array: it belongs in a dataset, named by a LOOKUP.
+MAX_LISTED = 1000
+MAX_PIECES = 1000
+
+#: From where to where a value holds along each axis: `{"z": (0, 40)}`, the end excluded.
+Extent = Mapping[str, tuple[int, int]]
+
+
+@strawberry.enum(
+    description="How a value runs over the axes. CONSTANT: The same everywhere. LINEAR: In equal steps along one axis. LIST: One value per position, of one axis or several. PIECES: Another value for each part. LOOKUP: Read from an array dataset with the same axes"
+)
+class FactValueKind(str, Enum):
+    CONSTANT = "CONSTANT"
+    LINEAR = "LINEAR"
+    LIST = "LIST"
+    PIECES = "PIECES"
+    LOOKUP = "LOOKUP"
+
+
+@dataclass(frozen=True)
+class Scalar:
+    """One value: a number (with its unit, if it has one), a text or a flag."""
+
+    number: float | None = None
+    unit: str | None = None
+    text: str | None = None
+    flag: bool | None = None
+
+    def spelled(self) -> str | float | bool | None:
+        """As a config takes it: a quantity as `5 milliwatt`, anything else as it is."""
+        if self.number is not None:
+            if self.unit is None:
+                return self.number
+            whole = float(self.number).is_integer() and abs(self.number) < 1e15
+            return f"{int(self.number) if whole else self.number} {self.unit}"
+        return self.text if self.text is not None else self.flag
+
+
+@dataclass(frozen=True)
+class Answer:
+    """What a value is at one position."""
+
+    scalar: Scalar | None = None  # None: not known there
+    #: The axes the position leaves out and the value depends on.
+    needs: tuple[str, ...] = ()
+    #: Where to read it: the dataset, and the position in it.
+    lookup: tuple[str, dict[str, int]] | None = None
+
+
+@dataclass(frozen=True)
+class Takes:
+    """What a setting is given as."""
+
+    quantity: type[PintQuantity] | None = None
+    number: bool = False
+    whole: bool = False
+    text: bool = False
+    flag: bool = False
+    least: float | None = None
+    most: float | None = None
+    above: float | None = None
+    choices: frozenset[str] | None = None
+    anything: bool = False  # a vendor's own setting
+
+    def says(self) -> str:
+        """What it takes, for a message."""
+        if self.quantity is not None:
+            return f"a quantity in a unit like {self.quantity.reference_unit}"
+        if self.text:
+            return "a text"
+        if self.flag:
+            return "true or false"
+        return "a whole number" if self.whole else "a number without a unit"
+
+    def canonical(self, scalar: Scalar) -> float | None:
+        """A number to search by; None for a text or a flag. Refuses what the setting does not take."""
+        said = scalar.spelled()
+        if self.anything:
+            return None
+        if self.text or self.flag:
+            fits = scalar.text is not None if self.text else scalar.flag is not None
+            if not fits:
+                raise ValueError(f"takes {self.says()}, not {said!r}")
+            if self.choices is not None and scalar.text not in self.choices:
+                raise ValueError(
+                    f"names {scalar.text!r}, which is not one of {sorted(self.choices)}"
+                )
+            return None
+        if scalar.number is None:
+            raise ValueError(f"takes {self.says()}, not {said!r}")
+        if self.quantity is not None:
+            parse = SCALAR_MAP[self.quantity].parse_value
+            if scalar.unit is None or parse is None:
+                raise ValueError(f"takes {self.says()}, and {said!r} has no unit")
+            try:
+                return float(parse(said))
+            except Exception as error:
+                raise ValueError(f"takes {self.says()}, not {said!r}") from error
+        if scalar.unit not in (None, "dimensionless"):
+            raise ValueError(f"takes {self.says()}, not {said!r}")
+        if self.whole and not float(scalar.number).is_integer():
+            raise ValueError(f"takes {self.says()}, not {said!r}")
+        if self.least is not None and scalar.number < self.least:
+            raise ValueError(f"is at least {self.least:g}, not {scalar.number:g}")
+        if self.above is not None and scalar.number <= self.above:
+            raise ValueError(f"is above {self.above:g}, not {scalar.number:g}")
+        if self.most is not None and scalar.number > self.most:
+            raise ValueError(f"is at most {self.most:g}, not {scalar.number:g}")
+        return float(scalar.number)
+
+
+Bounds = tuple[float, float] | None
+
+
+def _around(numbers: Iterable[float | None]) -> Bounds:
+    known = [number for number in numbers if number is not None]
+    return (min(known), max(known)) if known else None
+
+
+def _size(axis: str, extent: Extent) -> int:
+    if axis not in extent:
+        raise ValueError(f"follows axis {axis!r}, but the dataset has {sorted(extent)}")
+    start, stop = extent[axis]
+    return stop - start
+
+
+class _Value(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ConstantValue(_Value):
+    """The same everywhere it is stated for."""
+
+    kind: Literal[FactValueKind.CONSTANT] = FactValueKind.CONSTANT
+    quantity: quantities.GenericQuantity | None = None
+    number: float | None = None
+    text: str | None = None
+    flag: bool | None = None
+
+    @model_validator(mode="after")
+    def _one_slot(self) -> "ConstantValue":
+        filled = [self.quantity, self.number, self.text, self.flag]
+        if sum(slot is not None for slot in filled) != 1:
+            raise ValueError(
+                "A CONSTANT is exactly one of `quantity`, `number`, `text` and `flag`."
+            )
+        return self
+
+    def scalar(self) -> Scalar:
+        """The one value."""
+        if self.quantity is not None:
+            return _scalar(self.quantity)
+        return Scalar(number=self.number, text=self.text, flag=self.flag)
+
+    def check(self, takes: Takes, extent: Extent) -> Bounds:
+        """Refuse what the setting does not take; its lowest and highest value."""
+        number = takes.canonical(self.scalar())
+        return None if number is None else (number, number)
+
+    def follows(self) -> tuple[str, ...]:
+        """The axes it depends on."""
+        return ()
+
+    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+        """What it is at a position."""
+        return Answer(self.scalar())
+
+
+def _scalar(quantity: str) -> Scalar:
+    struct = generic_quantity_struct(quantity)
+    unit = struct["unit"]
+    return Scalar(
+        number=struct["magnitude"], unit=None if unit == "dimensionless" else unit
+    )
+
+
+def _in_unit(said: str, unit: str | None, *, step: bool = False) -> float:
+    """A quantity's number in another's unit. A step is a difference: 2 degC is not 275 K."""
+    scalar = _scalar(said)
+    if scalar.unit == unit and scalar.number is not None:
+        return scalar.number
+    if scalar.unit is None or unit is None or ARBITRARY_UNIT in (scalar.unit, unit):
+        raise ValueError(
+            f"A LINEAR's `start` and end are in the same kind of unit, not {unit or 'none'} and {scalar.unit or 'none'}."
+        )
+    registry = get_registry()
+    try:
+        if step and not registry.Quantity(1, unit)._is_multiplicative:
+            raise ValueError(
+                f"State `step` in {unit}, as `start` is: a difference in another unit is ambiguous."
+            )
+        return float(registry.Quantity(scalar.number, scalar.unit).to(unit).magnitude)
+    except ValueError:
+        raise
+    except Exception as error:
+        raise ValueError(
+            f"A LINEAR's `start` and end are in the same kind of unit, not {unit} and {scalar.unit}."
+        ) from error
+
+
+class LinearValue(_Value):
+    """In equal steps along one axis: from `start` to `stop`, the last position, or by `step`."""
+
+    kind: Literal[FactValueKind.LINEAR] = FactValueKind.LINEAR
+    axis: str = Field(min_length=1)
+    start: quantities.GenericQuantity
+    stop: quantities.GenericQuantity | None = None
+    step: quantities.GenericQuantity | None = None
+
+    @model_validator(mode="after")
+    def _one_end(self) -> "LinearValue":
+        if (self.stop is None) == (self.step is None):
+            raise ValueError("A LINEAR has a `start` and either a `stop` or a `step`.")
+        self._number(0, 2)
+        return self
+
+    def _number(self, index: int, size: int) -> float:
+        first = _scalar(self.start)
+        assert first.number is not None
+        if self.step is not None:
+            return first.number + index * _in_unit(self.step, first.unit, step=True)
+        assert self.stop is not None
+        last = _in_unit(self.stop, first.unit)
+        if index == size - 1 and size > 1:
+            return last
+        return first.number + (last - first.number) * index / max(size - 1, 1)
+
+    def _scalar_at(self, index: int, size: int) -> Scalar:
+        return Scalar(number=self._number(index, size), unit=_scalar(self.start).unit)
+
+    def check(self, takes: Takes, extent: Extent) -> Bounds:
+        """Refuse what the setting does not take; its lowest and highest value."""
+        size = _size(self.axis, extent)
+        if takes.whole:
+            raise ValueError("takes whole numbers: list them instead of a LINEAR")
+        return _around(
+            takes.canonical(self._scalar_at(index, size)) for index in (0, size - 1)
+        )
+
+    def follows(self) -> tuple[str, ...]:
+        """The axes it depends on."""
+        return (self.axis,)
+
+    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+        """What it is at a position."""
+        if self.axis not in position:
+            return Answer(needs=(self.axis,))
+        start, stop = extent[self.axis]
+        return Answer(self._scalar_at(position[self.axis] - start, stop - start))
+
+
+class ListValue(_Value):
+    """One value per position, the last axis fastest. Null where nobody knows."""
+
+    kind: Literal[FactValueKind.LIST] = FactValueKind.LIST
+    axes: list[str] = Field(min_length=1)
+    numbers: list[float | None] | None = None
+    unit: str | None = None
+    texts: list[str | None] | None = None
+    flags: list[bool | None] | None = None
+
+    @field_validator("axes")
+    @classmethod
+    def _each_axis_once(cls, axes: list[str]) -> list[str]:
+        if len(set(axes)) != len(axes):
+            raise ValueError(f"A LIST names an axis once, not {axes}.")
+        return axes
+
+    @field_validator("unit")
+    @classmethod
+    def _a_unit(cls, unit: str | None) -> str | None:
+        return (
+            None if unit is None else _scalar(generic_quantity_string(f"1 {unit}")).unit
+        )
+
+    @model_validator(mode="after")
+    def _one_slot(self) -> "ListValue":
+        filled = [slot for slot in (self.numbers, self.texts, self.flags) if slot]
+        if len(filled) != 1:
+            raise ValueError(
+                "A LIST is exactly one of `numbers`, `texts` and `flags`, and not empty."
+            )
+        if self.unit is not None and not self.numbers:
+            raise ValueError("Only the `numbers` of a LIST have a `unit`.")
+        if len(filled[0]) > MAX_LISTED:
+            raise ValueError(
+                f"A LIST holds up to {MAX_LISTED} values, not {len(filled[0])}: store them as an array dataset and name it with a LOOKUP."
+            )
+        return self
+
+    def _scalar_at(self, index: int) -> Scalar | None:
+        if self.numbers:
+            number = self.numbers[index]
+            return None if number is None else Scalar(number=number, unit=self.unit)
+        if self.texts:
+            text = self.texts[index]
+            return None if text is None else Scalar(text=text)
+        assert self.flags
+        flag = self.flags[index]
+        return None if flag is None else Scalar(flag=flag)
+
+    def check(self, takes: Takes, extent: Extent) -> Bounds:
+        """Refuse what the setting does not take; its lowest and highest value."""
+        sizes = [_size(axis, extent) for axis in self.axes]
+        held = len(self.numbers or self.texts or self.flags or [])
+        if held != math.prod(sizes):
+            shape = " x ".join(
+                f"{size} along {axis}"
+                for axis, size in zip(self.axes, sizes, strict=True)
+            )
+            raise ValueError(
+                f"lists {held} value{'s' if held != 1 else ''}, but there are {shape}"
+            )
+        scalars = (self._scalar_at(index) for index in range(held))
+        return _around(takes.canonical(s) for s in scalars if s is not None)
+
+    def follows(self) -> tuple[str, ...]:
+        """The axes it depends on."""
+        return tuple(self.axes)
+
+    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+        """What it is at a position."""
+        missing = tuple(axis for axis in self.axes if axis not in position)
+        if missing:
+            return Answer(needs=missing)
+        index = 0
+        for axis in self.axes:
+            start, stop = extent[axis]
+            index = index * (stop - start) + position[axis] - start
+        return Answer(self._scalar_at(index))
+
+
+class LookupValue(_Value):
+    """Read from an array dataset, whose axes say what it depends on.
+
+    The server does not read arrays, so whoever wrote it says its lowest and highest value.
+    """
+
+    kind: Literal[FactValueKind.LOOKUP] = FactValueKind.LOOKUP
+    dataset: str = Field(min_length=1)
+    unit: str | None = None
+    low: float
+    high: float
+    #: Its axes, written when it is stored: `core.logic.facts` reads them off the dataset.
+    along: list[str] = Field(default_factory=list)
+
+    @field_validator("unit")
+    @classmethod
+    def _a_unit(cls, unit: str | None) -> str | None:
+        return (
+            None if unit is None else _scalar(generic_quantity_string(f"1 {unit}")).unit
+        )
+
+    @model_validator(mode="after")
+    def _low_first(self) -> "LookupValue":
+        if self.low > self.high:
+            raise ValueError("A LOOKUP's `low` is not above its `high`.")
+        return self
+
+    def check(self, takes: Takes, extent: Extent) -> Bounds:
+        """Refuse what the setting does not take; its lowest and highest value."""
+        if takes.text or takes.flag:
+            raise ValueError(f"takes {takes.says()}, and a LOOKUP holds numbers")
+        return _around(
+            takes.canonical(Scalar(number=number, unit=self.unit))
+            for number in (self.low, self.high)
+        )
+
+    def follows(self) -> tuple[str, ...]:
+        """The axes it depends on."""
+        return tuple(self.along)
+
+    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+        """Where to read it for a position."""
+        missing = tuple(axis for axis in self.along if axis not in position)
+        if missing:
+            return Answer(needs=missing)
+        there = {axis: position[axis] - extent[axis][0] for axis in self.along}
+        return Answer(lookup=(self.dataset, there))
+
+
+class Range(_Value):
+    """The positions kept along one axis, as a lens' slice says them."""
+
+    axis: str = Field(min_length=1)
+    start: int | None = None
+    stop: int | None = None
+    step: int | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _as_a_slice(cls, value: object) -> object:
+        """A GraphQL slice arrives as its own model."""
+        return value.model_dump() if isinstance(value, BaseModel) else value
+
+    @model_validator(mode="after")
+    def _without_steps(self) -> "Range":
+        if self.step not in (None, 1):
+            raise ValueError(
+                "A piece keeps every position of its range: leave `step` out, or state one piece per position."
+            )
+        return self
+
+
+PieceValue = Annotated[
+    ConstantValue | LinearValue | ListValue | LookupValue, Field(discriminator="kind")
+]
+
+
+class Piece(_Value):
+    """One part, and what holds there."""
+
+    where: list[Range] = Field(min_length=1)
+    value: PieceValue
+
+    @model_validator(mode="after")
+    def _each_axis_once(self) -> "Piece":
+        axes = [kept.axis for kept in self.where]
+        if len(set(axes)) != len(axes):
+            raise ValueError(f"A piece names an axis once, not {axes}.")
+        return self
+
+    def within(self, extent: Extent) -> dict[str, tuple[int, int]]:
+        """The part of an extent it covers."""
+        kept = dict(extent)
+        for axis in self.where:
+            size = _size(axis.axis, extent)
+            start = 0 if axis.start is None else axis.start
+            stop = size if axis.stop is None else axis.stop
+            if not 0 <= start < stop <= size:
+                raise ValueError(
+                    f"has a piece from {start} to {stop} along {axis.axis!r}, which has positions 0 to {size - 1}"
+                )
+            kept[axis.axis] = (start, stop)
+        return kept
+
+
+class PiecesValue(_Value):
+    """Another value for each part. No two parts overlap; between them, nobody knows."""
+
+    kind: Literal[FactValueKind.PIECES] = FactValueKind.PIECES
+    pieces: list[Piece] = Field(min_length=1, max_length=MAX_PIECES)
+
+    def check(self, takes: Takes, extent: Extent) -> Bounds:
+        """Refuse what the setting does not take; its lowest and highest value."""
+        boxes = [piece.within(extent) for piece in self.pieces]
+        for one, other in combinations(boxes, 2):
+            if all(
+                one[axis][0] < other[axis][1] and other[axis][0] < one[axis][1]
+                for axis in extent
+            ):
+                both = ", ".join(
+                    f"{axis} {max(one[axis][0], other[axis][0])}"
+                    for axis in extent
+                    if (one[axis], other[axis]) != (extent[axis], extent[axis])
+                )
+                raise ValueError(
+                    f"has two pieces for the same place ({both or 'everywhere'}): it has one value there"
+                )
+        found: list[float | None] = []
+        for piece, box in zip(self.pieces, boxes, strict=True):
+            found.extend(piece.value.check(takes, box) or ())
+        return _around(found)
+
+    def follows(self) -> tuple[str, ...]:
+        """The axes it depends on."""
+        named = [kept.axis for piece in self.pieces for kept in piece.where]
+        named += [axis for piece in self.pieces for axis in piece.value.follows()]
+        return tuple(dict.fromkeys(named))
+
+    def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
+        """What it is at a position."""
+        needs: list[str] = []
+        for piece in self.pieces:
+            box = piece.within(extent)
+            named = [kept.axis for kept in piece.where]
+            if any(
+                axis in position and not box[axis][0] <= position[axis] < box[axis][1]
+                for axis in named
+            ):
+                continue
+            open_axes = [
+                axis
+                for axis in named
+                if axis not in position and box[axis] != extent[axis]
+            ]
+            if not open_axes:
+                return piece.value.at(position, box)
+            needs += open_axes
+        return Answer(needs=tuple(dict.fromkeys(needs)))
+
+
+FactValue = Annotated[
+    ConstantValue | LinearValue | ListValue | PiecesValue | LookupValue,
+    Field(discriminator="kind"),
+]
+
+
+def lookups(value: "FactValue") -> list[LookupValue]:
+    """The lookups in a value."""
+    if isinstance(value, PiecesValue):
+        return [p.value for p in value.pieces if isinstance(p.value, LookupValue)]
+    return [value] if isinstance(value, LookupValue) else []
+
+
+@dataclass
+class Checked:
+    """A setting that was checked: as it is stored, and what it is searched by."""
+
+    value: "FactValue"
+    bounds: Bounds = None
+    lookups: list[LookupValue] = field(default_factory=list)

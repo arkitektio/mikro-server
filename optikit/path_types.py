@@ -246,6 +246,18 @@ class LightPathElement:
     holds: "LightPathElement | None" = strawberry.field(
         description="(STAGE) The sample on it"
     )
+    slots: "list[ChangerSlot] | None" = strawberry.field(
+        default=None,
+        description="(CHANGER) Every slot the dataset used, in `Recording.lightPath`. Null at a position: `slot` and `active` say which",
+    )
+
+
+@strawberry.type(description="One slot of a turret, wheel or slider")
+class ChangerSlot:
+    name: str = strawberry.field(description="What the machine calls it")
+    holds: LightPathElement | None = strawberry.field(
+        description="What is in it; null for an empty slot"
+    )
 
 
 @strawberry.type(description="Light going from one element of the path to the next")
@@ -436,6 +448,12 @@ def element(member: Any) -> LightPathElement:  # noqa: ANN401 -- any member of E
         active=inner if changer else None,
         empty=getattr(member, "empty", False),
         holds=None if changer else inner,
+        slots=None
+        if getattr(member, "slots", None) is None
+        else [
+            ChangerSlot(name=s.name, holds=element(s.holds) if s.holds else None)
+            for s in member.slots
+        ],
     )
 
 

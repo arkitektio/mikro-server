@@ -110,14 +110,22 @@ def part_instruments(part: models.Part) -> QuerySet:
 
 
 def part_dataset_ids(part: models.Part) -> QuerySet:
-    """The ids of the array datasets acquired on an instrument with this part, as a subquery."""
-    return models.OptikitState.objects.filter(
+    """The ids of the array datasets recorded with this part, as a subquery."""
+    named_by = models.OptikitState.objects.filter(
         anchor__organization_id=part.organization_id,
         anchor__dataset__isnull=False,
         state__instrument__in=list(
             part_instruments(part).values_list("ref", flat=True)
         ),
     ).values("anchor__dataset_id")
+    part = standing_for(part)
+    recorded = models.Recording.objects.filter(
+        Q(parts=part) | Q(parts__alias=part),
+        dataset__organization_id=part.organization_id,
+    ).values("dataset_id")
+    return models.ArrayDataset.objects.filter(
+        Q(id__in=named_by) | Q(id__in=recorded)
+    ).values("id")
 
 
 def ensure_device_instrument(
@@ -261,7 +269,15 @@ def setups_of_datasets(dataset_ids: list[int], organization_id: int) -> set[int]
         ).values_list("setup_id", flat=True)
     )
     for (_, taken), named in refs.items():
-        setups |= light_path_logic.part_setups(named, taken, organization_id)
+        setups |= light_path_logic.part_setups(
+            Q(instruments__ref__in=named), taken, organization_id
+        )
+    for dataset, taken in models.Recording.objects.filter(
+        dataset__organization_id=organization_id, dataset_id__in=dataset_ids
+    ).values_list("dataset_id", "dataset__acquisition_start"):
+        setups |= light_path_logic.part_setups(
+            Q(recordings__dataset_id=dataset), taken, organization_id
+        )
     return setups
 
 

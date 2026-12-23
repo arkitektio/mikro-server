@@ -455,6 +455,18 @@ class LightPathElementInput:
     holds: "LightPathElementInput | None" = strawberry.field(
         default=None, description="(STAGE) The SAMPLE on it"
     )
+    slots: "list[ChangerSlotInput] | None" = strawberry.field(
+        default=None,
+        description="(CHANGER) Every slot the dataset used, instead of `slot`, `active` and `empty`. Only in `recordedWith`: which slot, when, is a fact",
+    )
+
+
+@strawberry.input(description="One slot of a turret, wheel or slider")
+class ChangerSlotInput:
+    name: str = strawberry.field(description="What the machine calls it")
+    holds: LightPathElementInput | None = strawberry.field(
+        default=None, description="What is in it. Leave it out for an empty slot"
+    )
 
 
 @strawberry.input(

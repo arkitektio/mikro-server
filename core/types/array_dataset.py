@@ -108,6 +108,7 @@ from rigkit.types import RigStateGraph
 if TYPE_CHECKING:
     # The picker, sparse and table types below are lazy annotations for the same reason.
     from core.types.column_options import ColorByOption
+    from core.types.facts import Fact, FactAt, Recording
 
     # Only for the lazy annotation on the file-link fields below; importing it at runtime
     # would be a cycle, since `core.types.file_link` references this module in return.
@@ -363,6 +364,34 @@ class ArrayDataset(OrgScoped):
     anchors: list["CoordinateAnchor"] = kante.django_field(
         description="The coordinate anchors of this dataset, each pinning metadata spokes -- a microscope state, OME metadata, a value histogram, a channel label -- to some of its level-0 coordinates"
     )
+
+    @kante.django_field(
+        description="What it was recorded with: every part, and how they were connected. Null when nobody said, and on data computed from other data: ask what it was computed from",
+        graphql_type=Optional[  # noqa: UP045 -- a string cannot `|`
+            Annotated["Recording", strawberry.lazy("core.types.facts")]
+        ],
+    )
+    def recording(
+        self, root: models.ArrayDataset, info: Info
+    ) -> models.Recording | None:
+        return getattr(root, "recording", None)
+
+    facts: list[Annotated["Fact", strawberry.lazy("core.types.facts")]] = (
+        kante.django_field(
+            description="How the parts of `recording` were set, one entry per part, each setting a value over the axes"
+        )
+    )
+
+    @kante.django_field(
+        description="How every part was set at one position. An axis left out is named by the settings that need it"
+    )
+    def facts_at(
+        self, root: models.ArrayDataset, info: Info, at: list[CoordinateInput]
+    ) -> list[Annotated["FactAt", strawberry.lazy("core.types.facts")]]:
+        from core.types.facts import facts_at
+
+        return facts_at(root, at_map(at) or {})
+
     created_through_by: User | None = kante.django_field(
         description="The assigner of the creating task, if any"
     )
