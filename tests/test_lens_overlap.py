@@ -593,7 +593,7 @@ async def test_both_directions_agree_and_a_shape_is_placed_on_a_crop(
         ctx, SQUARE, collection=await _collection_over(ctx, dataset)
     )
 
-    for relation in ("DRAWN_ON", "REACHABLE", "OVERLAPS", "INSIDE", "CROSSES_EDGE"):
+    for relation in ("REACHABLE", "OVERLAPS", "INSIDE", "CROSSES_EDGE"):
         reached = await schema.execute(
             REACHABLE,
             context_value=_fresh_request(ctx),

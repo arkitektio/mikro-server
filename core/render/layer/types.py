@@ -594,15 +594,3 @@ class LabelRender:
     active_filter_bys: list[int] = strawberry.field(
         description="Which entries of `filterBys` are applied, as indices into it. They combine with AND: an object is drawn when every active rule keeps it. Empty applies none of them, so everything draws"
     )
-
-    @strawberry.field(
-        description="The colouring currently drawn: `colorBys[activeColorBy]`, or null when each id is hashed to a colour. Derived, never stored -- there is one copy of the choice, and it is the index",
-        deprecation_reason="Read `colorBys` and `activeColorBy` instead: a label layer now publishes a picker rather than a single colouring, and this field can only ever show one of its entries.",
-    )
-    def color_by(self) -> LabelColorBy | None:
-        """The active entry of the picker, or null when the ids are hashed."""
-        entries = self.color_bys or []
-        index = self.active_color_by
-        if index is None or index >= len(entries):
-            return None
-        return entries[index]

@@ -38,7 +38,6 @@ LAYER_FIELDS = """
     activeColorBy
     activeFilterBys
     colorBys { table column colormap min max label joinPath { table column } }
-    colorBy { table column colormap min max label joinPath { table column } }
     filterBys { table column min max values exclude label joinPath { table column } }
 """
 
@@ -213,9 +212,6 @@ async def test_a_mesh_layer_colours_by_a_keyed_table(
         }
     ]
     assert layer["activeColorBy"] == 0
-    assert layer["colorBy"] == layer["colorBys"][0], (
-        "the derived field is the active entry, never a second copy of it"
-    )
     assert layer["materialColor"] == [255, 255, 255, 255], (
         "the material is still there; colouring by a column does not erase it"
     )
@@ -298,9 +294,7 @@ async def test_a_picker_keeps_the_order_it_was_published_in(
     layer = result.data["createMeshLayer"]
     assert [entry["column"] for entry in layer["colorBys"]] == ["cell_type", "volume"]
     assert [entry["label"] for entry in layer["colorBys"]] == ["Cell type", "Volume"]
-    assert layer["colorBy"]["column"] == "volume", (
-        "the second entry is the one being drawn"
-    )
+    assert layer["activeColorBy"] == 1, "the second entry is the one being drawn"
 
 
 @pytest.mark.django_db(transaction=True)
@@ -324,7 +318,6 @@ async def test_a_mesh_layer_without_a_colour_by_reads_back_empty(
     layer = result.data["createMeshLayer"]
     assert layer["colorBys"] == []
     assert layer["activeColorBy"] is None
-    assert layer["colorBy"] is None
     assert layer["materialColor"] == [10, 20, 30, 255]
     assert layer["shading"] == "SMOOTH", (
         "the default flatters an isosurface; nothing was said, so nothing was chosen"
@@ -932,7 +925,6 @@ async def test_an_empty_picker_removes_the_colouring(
     assert updated["activeColorBy"] is None, (
         "nothing is left to draw, so the material color is what is drawn"
     )
-    assert updated["colorBy"] is None
 
 
 @pytest.mark.django_db(transaction=True)
@@ -990,7 +982,6 @@ async def test_shortening_the_picker_past_the_active_entry_falls_back(
     assert updated["activeColorBy"] is None, (
         "the entry it pointed at is gone, so nothing is drawn but the material"
     )
-    assert updated["colorBy"] is None
 
     # Naming the new index in the same call is how you keep something drawn.
     repointed = await schema.execute(
@@ -1001,7 +992,7 @@ async def test_shortening_the_picker_past_the_active_entry_falls_back(
         },
     )
     assert not repointed.errors, repointed.errors
-    assert repointed.data["updateMeshLayer"]["colorBy"]["column"] == "volume"
+    assert repointed.data["updateMeshLayer"]["activeColorBy"] == 0
 
 
 @pytest.mark.django_db(transaction=True)

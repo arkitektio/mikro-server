@@ -1273,19 +1273,6 @@ class AnnotationFilter(
             }
         )
 
-    @kante.filter_field(
-        description="Filter by the dataset the annotations are drawn over, following the collection's derivation edge",
-        deprecation_reason="Use `relatedTo: {lens: <the dataset's whole lens>, relation: DRAWN_ON}`. Kept because clients built on mikro < 16 still send it.",
-    )
-    def dataset(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return Q(
-            **{
-                f"{prefix}collection__coordinate_system__in": _systems_derived_from_dataset(
-                    value
-                )
-            }
-        )
-
     @kante.filter_field(description="Search by name (case-insensitive substring)")
     def search(self, info: Info, value: str, prefix: str) -> Q:
         return Q(**{f"{prefix}name__icontains": value})
@@ -1645,24 +1632,6 @@ class LensFilter(
             return Q()
         return _lenses_related(
             info, strawberry.ID(spec.annotation), spec.relation, prefix
-        )
-
-    @kante.filter_field(
-        description="Filter to the lenses whose extent overlaps this annotation",
-        deprecation_reason="Use `relatedTo: {annotation, relation: OVERLAPS}`. Kept because widget queries registered with mikro < 16 still send it.",
-    )
-    def overlaps_annotation(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return _lenses_related(
-            info, value, enums.AnnotationLensRelation.OVERLAPS, prefix
-        )
-
-    @kante.filter_field(
-        description="Filter to the lenses co-registered with this annotation, without comparing geometry",
-        deprecation_reason="Use `relatedTo: {annotation, relation: REACHABLE}`. Kept because widget queries registered with mikro < 16 still send it.",
-    )
-    def reachable_from(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        return _lenses_related(
-            info, value, enums.AnnotationLensRelation.REACHABLE, prefix
         )
 
 

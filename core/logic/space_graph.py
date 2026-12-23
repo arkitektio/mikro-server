@@ -941,18 +941,6 @@ def _overlapping(
     return overlapping
 
 
-def _drawn_on_keys(system: "models.CoordinateSystem") -> set[tuple]:
-    """The containers a collection's edges land in: the data it was drawn on."""
-    outputs = models.Transformation.objects.filter(
-        input=system, output__isnull=False
-    ).values_list("output_id", flat=True)
-    return {
-        key
-        for key in graph_logic.container_map(set(outputs)).values()
-        if key[0] != "system"
-    }
-
-
 def lenses_related_to(
     info: "Info",
     annotation: "models.Annotation",
@@ -962,11 +950,6 @@ def lenses_related_to(
     system = annotation.collection.coordinate_system_or_none
     if system is None:
         return Q(pk__in=[])
-    if relation == enums.AnnotationLensRelation.DRAWN_ON:
-        keys = _drawn_on_keys(system)
-        if not keys:
-            return Q(pk__in=[])
-        return graph_logic.container_q(keys, field="coordinate_system")
     if relation == enums.AnnotationLensRelation.REACHABLE:
         return Q(pk__in=_reachable_lens_ids(info, system))
     found = _overlapping(info, annotation)
@@ -1013,15 +996,6 @@ def annotations_related_to(
     lens_system = lens.coordinate_system
     if lens_system is None:
         return Q(pk__in=[])
-    if relation == enums.AnnotationLensRelation.DRAWN_ON:
-        key = graph_logic.container_map([lens_system.pk]).get(lens_system.pk)
-        if key is None or key[0] == "system":
-            return Q(pk__in=[])
-        drawn = models.Transformation.objects.filter(
-            graph_logic.container_q([key], field="output"),
-            input__annotation_collections__isnull=False,
-        ).values("input_id")
-        return Q(collection__coordinate_system__in=drawn)
 
     organization = organization_row(info.context.request.organization)
     systems = models.CoordinateSystem.objects.filter(

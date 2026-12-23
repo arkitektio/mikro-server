@@ -455,7 +455,7 @@ async def test_create_label_layer_without_channel_axis(
                 id
                 kind
                 blending
-                labelRender { background showUnselected selected colorBy { table } }
+                labelRender { background showUnselected selected colorBys { table } activeColorBy }
             }
         }
     """
@@ -474,7 +474,7 @@ async def test_create_label_layer_without_channel_axis(
         "0 is the conventional 'not an object' value, drawn transparent"
     )
     assert render["selected"] == [] and render["showUnselected"] is True
-    assert render["colorBy"] is None, (
+    assert render["colorBys"] == [] and render["activeColorBy"] is None, (
         "nothing was keyed off this mask, so there is nothing to color by"
     )
 

@@ -1016,10 +1016,6 @@ async def test_annotation_filters(db: None, authenticated_context: HttpContext) 
     data = await execute(ctx, query, {"kind": "RECTANGLE"})
     assert {r["name"] for r in data["annotations"]} == {"LeftRect"}
 
-    # `dataset` still filters, now through the collection's derivation edge.
-    data = await execute(ctx, query, {"dataset": str(ds_a.id)})
-    assert {r["name"] for r in data["annotations"]} == {"LeftRect"}
-
     data = await execute(ctx, query, {"coordinateSystem": str(system_b.id)})
     assert {r["name"] for r in data["annotations"]} == {"RightPoly"}
 

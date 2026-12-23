@@ -717,52 +717,6 @@ async def test_a_picker_publishes_several_colourings_and_draws_one(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_the_deprecated_color_by_reads_the_active_entry(
-    authenticated_context: HttpContext,
-) -> None:
-    """One copy of the choice, and it is the index -- the old field is a view onto it.
-
-    Kept because clients selecting `colorBy` predate the picker. It is derived on every read,
-    so it cannot drift from `colorBys`/`activeColorBy` the way a stored duplicate could.
-    """
-    mask, scene, lens = await _mask_scene_lens(authenticated_context)
-    table = await _object_table(authenticated_context, mask)
-
-    query = "mutation C($input: CreateLabelLayerInput!) { createLabelLayer(input: $input) { labelRender { colorBy { column } } } }"
-    variables = {
-        "input": {
-            "scene": str(scene.id),
-            "lens": str(lens.id),
-            "render": {
-                "colorBys": [
-                    {"table": table, "column": "area", "colormap": "VIRIDIS"},
-                    {"table": table, "column": "cell_type", "colormap": "HUES"},
-                ],
-                "activeColorBy": 1,
-            },
-        }
-    }
-    result = await schema.execute(
-        query, context_value=authenticated_context, variable_values=variables
-    )
-    assert not result.errors, result.errors
-    assert (
-        result.data["createLabelLayer"]["labelRender"]["colorBy"]["column"]
-        == "cell_type"
-    )
-
-    variables["input"]["render"].pop("activeColorBy")
-    result = await schema.execute(
-        query, context_value=authenticated_context, variable_values=variables
-    )
-    assert not result.errors, result.errors
-    assert result.data["createLabelLayer"]["labelRender"]["colorBy"] is None, (
-        "a published picker nobody has chosen from draws the hash"
-    )
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
 async def test_an_active_index_that_points_at_nothing_is_refused(
     authenticated_context: HttpContext,
 ) -> None:

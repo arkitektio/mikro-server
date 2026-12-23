@@ -4030,18 +4030,6 @@ class MeshLayer(Layer):
             for entry in (self.mesh_filter_bys or [])
         ]
 
-    @kante.django_field(
-        description="The colouring currently drawn: `colorBys[activeColorBy]`, or null when nothing is selected. Derived, never stored -- there is one copy of the choice, and it is the index",
-        deprecation_reason="Read `colorBys` and `activeColorBy` instead: a layer now publishes a picker rather than a single colouring, and this field can only ever show one of its entries.",
-    )
-    def color_by(self, info: Info) -> MeshColorBy | None:
-        """The active entry of the picker, or null when the material color is what is drawn."""
-        entries = self.mesh_color_bys or []
-        index = self.active_color_by
-        if index is None or index >= len(entries):
-            return None
-        return color_by_models.MeshColorByModel(**entries[index])
-
     @classmethod
     def is_type_of(cls, obj: object, info: Info) -> bool:
         return isinstance(obj, models.Layer) and obj.kind == enums.LayerKind.MESH.value
