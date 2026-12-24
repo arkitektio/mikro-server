@@ -18,7 +18,6 @@ class MrRecordingModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     hardware: MrHardwareModel
-    contrast_agent: str | None = None
 
     def named(self) -> Iterator[tuple[str, str]]:
         """Every id settings can be of, and what it is."""

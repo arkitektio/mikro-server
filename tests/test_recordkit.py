@@ -301,9 +301,16 @@ def test_an_echo_is_told_by_its_middle() -> None:
 
 def pulse(role: str, angle: dict | None = None, **more: Any) -> dict:
     """A pulse of the body coil."""
-    turned = {} if angle is None else {"flip_angle": angle}
-    held = {"kind": "MR_COIL", "part": "body", **turned}
-    return {"kind": "HOLD", "role": role, "settings": [held], **more}
+    turn = {"kind": "FLIP_ANGLE", "part": "body", "value": angle}
+    turned = [] if angle is None else [turn]
+    held = {"kind": "MR_COIL", "part": "body"}
+    return {
+        "kind": "HOLD",
+        "role": role,
+        "settings": [held],
+        "stated": turned,
+        **more,
+    }
 
 
 def weighting(role: str, **more: Any) -> dict:
@@ -448,8 +455,8 @@ def until(readout: Readout) -> dict[str, float | None]:
                                     pulse("EXCITATION", q("90 deg"), at=q("0 ms")),
                                     weighting(
                                         "DIFFUSION",
-                                        b_value=listed(
-                                            "t", 0, *([1000] * 64), unit="s/mm**2"
+                                        strength=listed(
+                                            "t", 0, *([40] * 64), unit="mT/m"
                                         ),
                                     ),
                                     pulse("REFOCUSING", q("180 deg"), at=q("44 ms")),
@@ -632,7 +639,7 @@ def until(readout: Readout) -> dict[str, float | None]:
                                             ),
                                             weighting(
                                                 "FLOW_ENCODING",
-                                                velocity_encoding=q("150 cm/s"),
+                                                strength=q("20 mT/m"),
                                                 direction_x=listed("flow", 0, 1, 0, 0),
                                                 direction_y=listed("flow", 0, 0, 1, 0),
                                                 direction_z=listed("flow", 0, 0, 0, 1),
@@ -973,7 +980,8 @@ def test_slabs_are_calculated_each_for_itself() -> None:
 def test_two_coils_an_image_was_calculated_from_need_no_word_more() -> None:
     reads = group("TOGETHER", echo("0 ms"), read("camera", gives=["kx"]))
     root = made_of(raw("ky", 8, "y"), KX, do=[loop("ky", do=[reads])])
-    assert len(seen(root, dict(IMAGE), {})) == 2
+    coils = {**SCANNER, "camera": "MR_COIL"}
+    assert len(seen(root, dict(IMAGE), {}, coils)) == 2
 
 
 Y = raw("ky", 8, "y")

@@ -22,6 +22,7 @@ from mrkit.recorded import MrRecordingModel
 from mrkit.train import Preparation
 from optikit.path import Camera, Changer, Detector, LightPathModel, said
 from recordkit.blocks import Hold, HoldRole
+from recordkit.claims import ClaimKind
 from recordkit.route import detectors
 from recordkit.settings import MODE, SLOT
 from rigkit.recorded import RigRecordingModel
@@ -182,9 +183,11 @@ class MrInstrument(_Machine):
         parts = {part.id: part for part in self.mr.hardware.components}
         held = [parts.get(settings.part) for settings in hold.settings]
         pulsed = hold.role is not None and hold.role not in _BY_GRADIENTS
+        tipped = [one for one in hold.stated if one.kind is ClaimKind.FLIP_ANGLE]
         for settings, part in zip(hold.settings, held, strict=True):
             if isinstance(part, CoilModel) and part.transmits is False:
-                if pulsed or "flip_angle" in settings.values():
+                drove = "voltage" in settings.values()
+                if pulsed or drove or any(c.part in (None, part.id) for c in tipped):
                     return f"{part.id!r} does not transmit."
         if hold.role is None:
             return None

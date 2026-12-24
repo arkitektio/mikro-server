@@ -396,36 +396,18 @@ class EmStateGraph:
 
 
 @strawberry.type(
-    name="EmSpecimen",
-    description="What was imaged. Its dose, temperature and section thickness are in the recording",
-)
-class Specimen:
-    id: strawberry.ID = strawberry.field(description="Its id in the recording")
-    label: str | None = strawberry.field(description="A display label")
-    sectioning: RemovalMethod | None = strawberry.field(
-        description="How a volume's sections were taken"
-    )
-
-
-@strawberry.type(
-    description="The electron microscope, how its beam met the specimen, and the specimen"
+    description="The electron microscope, and how its beam met the specimen"
 )
 class EmRecording:
     hardware: EmHardware = strawberry.field(
         description="Its parts, in the order the beam meets them"
     )
     mode: Mode | None = strawberry.field(description="How the beam met the specimen")
-    specimen: Specimen | None = strawberry.field(description="What was imaged")
 
 
 def em_recording(model: recorded.EmRecordingModel) -> EmRecording:
     """A recorded electron microscope, as GraphQL reads it."""
-    held = model.specimen
     return EmRecording(
         hardware=EmHardware.from_pydantic(model.hardware),  # pyright: ignore[reportAttributeAccessIssue]
         mode=model.mode,
-        specimen=held
-        and Specimen(
-            id=strawberry.ID(held.id), label=held.label, sectioning=held.sectioning
-        ),
     )

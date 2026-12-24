@@ -16,7 +16,6 @@ from emkit.models import Signal
 from kanne_server import scalars
 from mrkit.inputs import MrRecordingInput
 from mrkit.nucleus import Nucleus
-from mrkit.train import Trajectory
 from optikit.inputs import LightPathInput
 from recordkit.blocks import (
     BLOCK_MEMBERS,
@@ -31,7 +30,6 @@ from recordkit.instruments import INSTRUMENT_MEMBERS, InstrumentKind
 from recordkit.settings import (
     SETTINGS,
     SETTINGS_MEMBERS,
-    Selects,
     SettingsKind,
 )
 from recordkit.values import (
@@ -154,13 +152,13 @@ _SAID = {
     "mode": f"What made it report: {', '.join(mode.value for mode in DetectorMode)}. One of the `modes` its part has, where those are known; a part that has only one need not say it",
     "gain": "Its gain",
     "offset": "Its offset",
-    "voltage": "Its voltage: a detector's, or what a source or a tube accelerated through, e.g. '300 kV', or what a cell was held at, e.g. '-70 mV'",
+    "voltage": "Its voltage: a detector's, or what an MR pulse was sent with, or what a source or a tube accelerated through, e.g. '300 kV', or what a cell was held at, e.g. '-70 mV'",
     "binning": "Its binning",
     "dead_time": "How long it is blind after a photon",
     "time_resolution": "How finely a photon's arrival was timed",
-    "temperature": "Its temperature, or that around it",
-    "humidity": "The relative humidity around it, 0-1",
-    "co2": "The fraction of CO2 around it",
+    "temperature": "The temperature it kept",
+    "humidity": "The relative humidity it kept, 0-1",
+    "co2": "The fraction of CO2 it kept",
     "x": "Where it was along x, as the stage reads",
     "y": "Where it was along y, as the stage reads",
     "z": "Where it was along z, as the stage reads",
@@ -168,54 +166,36 @@ _SAID = {
     # An MR scanner
     "imaging_frequency": "The resonance frequency it was tuned to",
     "nucleus": f"The nucleus it was tuned to: {', '.join(nucleus.value for nucleus in Nucleus)}",
-    "multiband_factor": "How many slices its pulse excited at once",
     "elements": "Which of its elements were used, as the scanner names them, e.g. 'HEA;HEP'",
     "reference_voltage": "What it was calibrated to need for a standard pulse, e.g. '213.4 V'",
-    "selects": f"What its pulse excited alone: {', '.join(what.value for what in Selects)}",
-    "velocity_encoding": "The speed that turns the phase by half a turn, e.g. '150 cm/s'",
-    "flow_compensated": "Whether it was played so that steady flow leaves no trace",
-    "trajectory": f"The path it took through the frequencies: {', '.join(path.value for path in Trajectory)}",
-    "flip_angle": "How far its pulse tipped the magnetization, as it was asked for",
-    "thickness": "The thickness excited: a slice, or a slab",
-    "b_value": "How strongly it weighted diffusion, e.g. '1000 s/mm**2'. '0 s/mm**2': not at all",
     "direction_x": "The x of the unit gradient direction, in SCANNER space and not the image's",
     "direction_y": "The y of the unit gradient direction, in SCANNER space and not the image's",
     "direction_z": "The z of the unit gradient direction, in SCANNER space and not the image's",
+    "strength": "How strong a gradient it made, e.g. '40 mT/m'",
     "gradient_duration": "How long each gradient lobe lasted (delta)",
     "gradient_separation": "The time between the lobes' leading edges (big delta)",
-    "pixel_bandwidth": "The readout bandwidth per pixel, e.g. '240 Hz'",
     # An electron microscope
     "pressure": "The pressure in its chamber",
-    "current": "The current of its beam, e.g. '50 pA', or of its tube, e.g. '250 mA', or what a cell was held at, e.g. '-50 pA'",
-    "defocus": "How far out of focus it was; negative is underfocus",
-    "working_distance": "From the lens to the specimen",
-    "convergence_angle": "The half-angle of the beam's cone at the specimen",
-    "magnification": "The nominal magnification",
-    "camera_length": "The camera length of a diffraction pattern",
+    "current": "The current of its beam, e.g. '50 pA', of its tube, e.g. '250 mA', or through its lens, or what a cell was held at, e.g. '-50 pA'",
     "energy_loss": "The energy loss at the centre of its window, e.g. '20 eV'. '0 eV' keeps the zero-loss peak",
     "energy_width": "How wide its window was",
     "signal": f"What it heard: {', '.join(signal.value for signal in Signal)}",
-    "inner_angle": "The smallest scattering angle it collected",
-    "outer_angle": "The largest scattering angle it collected",
-    "tilt": "Its own tilt: a mirror's, a gantry's, or a stage's first (alpha). Not the angle the light met the sample at: a machine that says so makes a claim, in `stated`",
+    "tilt": "Its own tilt: a mirror's, a gantry's, or a stage's first (alpha). Not the angle the light met the sample at, which is `stated`",
     "second_tilt": "Its second tilt (beta)",
     "rotation": "How it was turned in its plane",
     "bias": "The specimen's own voltage, negative where it slows the beam",
-    "section_thickness": "What was taken off between one section and the next",
     # A CT scanner
     "focal_spot": "The size of its focal spot",
     "source_to_detector": "From the X-ray source to the detector",
     "source_to_isocenter": "From the X-ray source to the rotation axis",
     "patient_position": "How the subject lay on it, as DICOM (0018,5100) names it, e.g. 'HFS' for head first, on the back",
     "current_modulation": "How its current followed the subject, as the scanner names it",
-    "row_width": "How wide one of its rows was, at the axis it turned around",
-    "collimation": "How wide all the rows it used were together, at the axis it turned around",
-    "pitch": "The spiral pitch factor: table feed per rotation over the total collimation",
     # An electrophysiology rig
     "clamp": f"What it held, and so what it left to the cell: {', '.join(mode.value for mode in ClampMode)}",
     "high_pass": "What is slower than this it took out of the signal, e.g. '300 Hz'",
     "low_pass": "What is faster than this it took out of the signal, e.g. '10 kHz'",
     "series_compensation": "The share of the series resistance it made up for, 0-1",
+    "capacitance_compensation": "The capacitance of the cell it was set to make up for, e.g. '25 pF'",
     "solution": "The solution that ran through it, as the lab names it",
 }
 
@@ -248,7 +228,7 @@ def _flat() -> type:
     body = {**fields, "__annotations__": annotations, "__module__": __name__}
     return strawberry.input(
         type("SettingsInput", (), body),
-        description='How one part was set. Without any setting: that it was used, a laser that was on. A part says only its own settings, not what they did at the sample. The member inputs annotated `@unionElementOf(union: "SettingsInput")` say which settings each kind has',
+        description='How one part was set. Without any setting: that it was used, a laser that was on. A part says only what it did itself. What came of it is `stated`. The member inputs annotated `@unionElementOf(union: "SettingsInput")` say which settings each kind has',
     )
 
 
@@ -295,6 +275,25 @@ class RawAxisInput:
     fraction: float | None = strawberry.field(
         default=None,
         description="Which part was read, the rest filled in by symmetry, e.g. 0.75 for 6/8",
+    )
+
+
+@strawberry.input(
+    description="What the machine says its settings came to, and no part's setting: a flip angle, a magnification, a dose. It stands where it holds: on the HOLD or the READ it came of, or on the whole recording"
+)
+class ClaimInput:
+    kind: ClaimKind = strawberry.field(description="What it claims")
+    value: AxisValueInput = strawberry.field(description="What it says it was")
+    part: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The id in `recordedWith` of the part it is about, if it is about one. In a HOLD or a READ, one of those it has settings of",
+    )
+    name: str | None = strawberry.field(
+        default=None, description="(OTHER) What the maker calls it"
+    )
+    of: str | None = strawberry.field(
+        default=None,
+        description="What it is of, where the machine states several: 'whole body' and 'head', '32 cm phantom'",
     )
 
 
@@ -355,6 +354,10 @@ class RecordingBlockInput:
         default=None,
         description="(HOLD, READ) What was held, one entry per part. A READ has those of its own part. A setting a block further in holds differently is overruled there",
     )
+    stated: list[ClaimInput] | None = strawberry.field(
+        default=None,
+        description="(HOLD, READ) What the machine says came of those settings: the flip angle of a pulse, the magnification of a lens. One a block further in states differently is overruled there",
+    )
     duration: AxisValueInput | None = strawberry.field(
         default=None,
         description="(HOLD, READ, ROUTINE) How long it took: an exposure, a pulse, a pixel, a search. A HOLD without one lasted as long as what is in it; with nothing in it, nobody said how long",
@@ -414,25 +417,6 @@ class RecordingBlockInput:
 
 
 @strawberry.input(
-    description="Something the machine states about its own doing that is no part's setting: a dose, the angle its light met the sample at, what it calls its sequence"
-)
-class ClaimInput:
-    kind: ClaimKind = strawberry.field(description="What it claims")
-    value: AxisValueInput = strawberry.field(description="What it says it was")
-    part: strawberry.ID | None = strawberry.field(
-        default=None,
-        description="The id in `recordedWith` of the part it is about, if it is about one",
-    )
-    name: str | None = strawberry.field(
-        default=None, description="(OTHER) What the maker calls it"
-    )
-    of: str | None = strawberry.field(
-        default=None,
-        description="What it is of, where the machine states several: 'whole body' and 'head', '32 cm phantom'",
-    )
-
-
-@strawberry.input(
     description='What a dataset was recorded with: what was there and how it was connected. How it was set is in the `recording`. The member inputs annotated `@unionElementOf(union: "RecordedWithInput")` say which field each kind reads'
 )
 class RecordedWithInput:
@@ -447,7 +431,7 @@ class RecordedWithInput:
     )
     em: EmRecordingInput | None = strawberry.field(
         default=None,
-        description="(EM) The electron microscope's parts, and the specimen",
+        description="(EM) The electron microscope's parts",
     )
     ct: CtRecordingInput | None = strawberry.field(
         default=None,

@@ -712,6 +712,3 @@ class MrRecordingInput:
     hardware: MrHardwareInput = strawberry.field(
         description="The scanner's parts: what the `recording` holds and reads. A file that names no coils still had one that transmitted and one that received",
     )
-    contrast_agent: str | None = strawberry.field(
-        default=None, description="What the subject was given, e.g. 'gadobutrol'"
-    )

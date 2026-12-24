@@ -21,6 +21,7 @@ from optikit import path_types
 from optikit.path import LightPathModel
 from optikit.path_types import Imaging, LightPath
 from recordkit import blocks, reading, values
+from recordkit import claims as claims_
 from recordkit.blocks import HoldRole
 from recordkit.claims import ClaimKind
 from recordkit.instruments import (
@@ -301,6 +302,40 @@ class HeldSettings:
     )
 
 
+@strawberry.type(
+    description="What the machine says its settings came to, and no part's setting: a flip angle, a magnification, a dose"
+)
+class Claim:
+    kind: ClaimKind = strawberry.field(description="What it claims")
+    name: str | None = strawberry.field(
+        description="What the maker calls it, when it is an OTHER"
+    )
+    of: str | None = strawberry.field(
+        description="What it is of, where the machine states several, e.g. 'whole body'"
+    )
+    part: strawberry.ID | None = strawberry.field(
+        description="The id in `recordedWith` of the part it is about, if it is about one"
+    )
+    value: AxisValue = strawberry.field(description="What it says it was")
+    depends_on: list[str] = strawberry.field(
+        description="The axes it changes along; empty when it was the same everywhere"
+    )
+
+
+def _claims(claims: Iterable[claims_.Claim]) -> list[Claim]:
+    return [
+        Claim(
+            kind=claim.kind,
+            name=claim.name,
+            of=claim.of,
+            part=strawberry.ID(claim.part) if claim.part else None,
+            value=_value(claim.value),
+            depends_on=list(claim.value.follows()),
+        )
+        for claim in claims
+    ]
+
+
 @strawberry.interface(
     description="One block of a recording. They are listed as they were said, each before what is in it. A client that does not know a block's type says that there is something it cannot show"
 )
@@ -356,6 +391,9 @@ class RecordedHold(RecordedBlock):
         description="How the reads in it that made the same data became one value. Null: nobody said, or none did"
     )
     settings: list[HeldSettings] = strawberry.field(description="What was held")
+    stated: list[Claim] = strawberry.field(
+        description="What the machine says came of that: a pulse's flip angle, a lens's magnification"
+    )
     duration: AxisValue | None = strawberry.field(
         description="For how long. Null: as long as what is in it"
     )
@@ -372,6 +410,9 @@ class RecordedRead(RecordedBlock):
     )
     into: list[Slice] = strawberry.field(description="Which positions it made")
     settings: list[HeldSettings] = strawberry.field(description="How it was set itself")
+    stated: list[Claim] = strawberry.field(
+        description="What the machine says came of that"
+    )
     duration: AxisValue | None = strawberry.field(description="How long it took")
     measured_at: AxisValue | None = strawberry.field(
         description="When each readout really began, counted from the recording's `startedAt`"
@@ -509,6 +550,7 @@ def _block(placed: blocks.Placed) -> RecordedBlock:
             how=block.how,
             combined=block.combined,
             settings=_held(block.settings),
+            stated=_claims(block.stated),
             duration=_optional(block.duration),
             role=block.role,
         )
@@ -519,6 +561,7 @@ def _block(placed: blocks.Placed) -> RecordedBlock:
             gives=block.gives,
             into=_slices(block.into),
             settings=_held(block.settings),
+            stated=_claims(block.stated),
             duration=_optional(block.duration),
             measured_at=_optional(block.measured_at),
         )
@@ -545,26 +588,6 @@ def _block(placed: blocks.Placed) -> RecordedBlock:
     return RecordedGroup(**shared, how=block.how, combined=block.combined)
 
 
-@strawberry.type(
-    description="What the machine states about its own doing that is no part's setting"
-)
-class Claim:
-    kind: ClaimKind = strawberry.field(description="What it claims")
-    name: str | None = strawberry.field(
-        description="What the maker calls it, when it is an OTHER"
-    )
-    of: str | None = strawberry.field(
-        description="What it is of, where the machine states several, e.g. 'whole body'"
-    )
-    part: strawberry.ID | None = strawberry.field(
-        description="The id in `recordedWith` of the part it is about, if it is about one"
-    )
-    value: AxisValue = strawberry.field(description="What it says it was")
-    depends_on: list[str] = strawberry.field(
-        description="The axes it changes along; empty when it was the same everywhere"
-    )
-
-
 @kante.django_type(
     models.Recording,
     description="How a dataset was recorded: what was held, repeated and read, and when. What nobody mentioned is not known; it was not necessarily off",
@@ -586,21 +609,11 @@ class Recording:
         return [_block(placed) for placed in recording_logic.blocks_of(root)]
 
     @kante.django_field(
-        description="What the machine states about its own doing: a dose, the angle its light met the sample at",
+        description="What the machine says of the whole of it: a dose, what it calls its sequence. What it says of one hold or read is there",
         graphql_type=list[Claim],
     )
     def stated(self, root: models.Recording, info: Info) -> list[Claim]:
-        return [
-            Claim(
-                kind=claim.kind,
-                name=claim.name,
-                of=claim.of,
-                part=strawberry.ID(claim.part) if claim.part else None,
-                value=_value(claim.value),
-                depends_on=list(claim.value.follows()),
-            )
-            for claim in recording_logic.claims_of(root)
-        ]
+        return _claims(recording_logic.claims_of(root))
 
 
 # ---- At one position ----
@@ -650,6 +663,27 @@ class HeldAt:
     )
 
 
+@strawberry.type(description="What the machine said its settings came to, for a read")
+class StatedAt:
+    kind: ClaimKind = strawberry.field(description="What it claims")
+    name: str | None = strawberry.field(
+        description="What the maker calls it, when it is an OTHER"
+    )
+    of: str | None = strawberry.field(
+        description="What it is of, where the machine states several"
+    )
+    part: strawberry.ID | None = strawberry.field(
+        description="The id in `recordedWith` of the part it is about, if it is about one"
+    )
+    block: int | None = strawberry.field(
+        description="The place in the recording's `blocks` of the hold or read it is of. Null: of the whole recording"
+    )
+    relation: reading.HeldRelation = strawberry.field(
+        description="How what it is of stands to the read"
+    )
+    value: SettingAt = strawberry.field(description="What it says it was, here")
+
+
 @strawberry.type(description="One read that made a position, and what was so meanwhile")
 class ReadoutAt:
     recorded: strawberry.Private[models.ArrayDataset]
@@ -674,6 +708,9 @@ class ReadoutAt:
     )
     held: list[HeldAt] = strawberry.field(
         description="What was held, the closest to the read first"
+    )
+    stated: list[StatedAt] = strawberry.field(
+        description="What the machine said that came to, the closest to the read first and what it said of the whole recording last, less what is stated differently closer to the read"
     )
     needs: list[str] = strawberry.field(
         description="The axes the position left out along which this read made only some positions"
@@ -745,6 +782,20 @@ def recording_at(
                     until_read=ticks(held.until_read),
                 )
                 for held in one.held
+            ],
+            stated=[
+                StatedAt(
+                    kind=claim.kind,
+                    name=claim.name,
+                    of=claim.of,
+                    part=strawberry.ID(claim.part) if claim.part else None,
+                    block=claim.block,
+                    relation=claim.relation,
+                    value=_setting_at(
+                        claim.name or claim.kind.value.lower(), claim.answer
+                    ),
+                )
+                for claim in one.stated
             ],
             needs=list(one.needs),
             unsaid=list(one.unsaid),

@@ -368,14 +368,10 @@ class MrStateGraph:
 @strawberry.type(description="The MR scanner")
 class MrRecording:
     hardware: MrHardware = strawberry.field(description="The scanner's parts")
-    contrast_agent: str | None = strawberry.field(
-        description="What the subject was given"
-    )
 
 
 def mr_recording(model: recorded.MrRecordingModel) -> MrRecording:
     """A recorded scanner, as GraphQL reads it."""
     return MrRecording(
         hardware=MrHardware.from_pydantic(model.hardware),  # pyright: ignore[reportAttributeAccessIssue]
-        contrast_agent=model.contrast_agent,
     )

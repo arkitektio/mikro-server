@@ -6,7 +6,10 @@ Two inputs say how an array dataset came to be.
   an MR scanner, an electron microscope, a CT scanner or an electrophysiology rig. It says nothing
   about how anything was set.
 - `recording` is what happened, as a tree of blocks. With `startedAt`, `endedAt`, and in `stated`
-  what the machine claims that is no part's setting, such as a dose.
+  what the machine says it all came to, such as a dose.
+
+Both are about the instrument, and only about it. What was measured is said once, by the specimen that
+`measures` the dataset.
 
 ## It is a record, not a program
 
@@ -34,6 +37,39 @@ So, when something seems to be missing:
   recordings, such as an Arkitekt workflow. A dataset knows the task it was created through.
 
 The rule: *what you would have to run to understand does not belong in the recording.*
+
+## Three kinds of facts, three places
+
+| | Says | Goes to | Examples |
+| --- | --- | --- | --- |
+| What the instrument did | how a part was set, and when | `settings` of a `HOLD` or a `READ` | laser power, lens current, coil voltage, gradient strength, stage temperature |
+| What the machine says that came to | a result, which would have to be worked out | `stated` | flip angle, b-value, magnification, defocus, pitch, dose, pixel size |
+| What was measured | what the sample is, and was given | the specimen that `measures` the dataset | the cell line, the staining, a contrast agent, a cell's capacitance |
+
+**A part says only what it did itself.** A coil has a voltage and a duration, and no flip angle. A lens has
+a current, and no magnification.
+
+**`stated` stands where it holds.** On the `HOLD` or the `READ` it came of, or on the whole recording. So a
+spin echo's 90° and 180° each stand on their own pulse:
+
+```graphql
+do: [
+  { kind: HOLD, role: EXCITATION, settings: [{ kind: MR_COIL, part: "body" }]
+    stated: [{ kind: FLIP_ANGLE, part: "body", value: { kind: CONSTANT, quantity: "90 deg" } }] }
+  { kind: HOLD, role: REFOCUSING, settings: [{ kind: MR_COIL, part: "body" }]
+    stated: [{ kind: FLIP_ANGLE, part: "body", value: { kind: CONSTANT, quantity: "180 deg" } }] }
+]
+```
+
+- **Many files only know the result.** Then the hold names the part, has no setting, and has the result in
+  `stated`. That is all anybody knows.
+- **The nearest to the read wins**, as for settings. `recordingAt` answers with both: `held` and `stated`.
+- **Two at once are refused**, as for settings: a coil has one flip angle at a time.
+- **A `PIXEL_SIZE` or a `PINHOLE_AIRY`** is what `imaging` is calculated with. One that is `knownBy: MEASURED`
+  wins over what the light path comes to; any other only fills a gap. They are of a detector and of a
+  pinhole, and refused of anything else.
+- **The `SAMPLE` in a light path** is where the light went. It has an id, and no name and no settings. What was
+  kept around it, such as 37 °C, is the stage's.
 
 ## The blocks
 
@@ -196,7 +232,7 @@ are the same, and there is only one question to ask of an instrument: which part
 | The parts | `elements` | `hardware.components` | `hardware.components` | `hardware.components` | `hardware.components` |
 | What it probes with | `LASER`, `LAMP` | `SOURCE`, `ION_COLUMN` | `TUBE` | `STIMULATOR`, or the clamp of a `HEADSTAGE` or `AMPLIFIER` | a `COIL` that transmits |
 | What moves or shapes that | `SCANNER`, `FILTER`, `MODULATOR` … | `LENS`, `APERTURE`, `ENERGY_FILTER` … | `GANTRY`, `FILTER` | | `GRADIENT`, `SHIM` |
-| Where the sample is | `STAGE`, `SAMPLE` | `STAGE`, the `specimen` | `TABLE` | `BATH` | `TABLE` |
+| Where the sample is | `STAGE` | `STAGE` | `TABLE` | `BATH` | `TABLE` |
 | What makes data (`READ`) | `DETECTOR`, `CCD` | `DETECTOR` | `DETECTOR` | `ELECTRODE`, `HEADSTAGE`, `AMPLIFIER` | a `COIL` that receives |
 | A `ROUTINE` of it | autofocus | eucentric height, coma alignment | air calibration | seal test | shim, frequency adjustment |
 
@@ -210,9 +246,9 @@ being on for a moment. As with light, the `role` of a hold says what it was for.
 
 | Microscope | MR scanner |
 | --- | --- |
-| `HOLD` of a `LASER` with its `power`, `role: EXCITATION` | `HOLD` of a `MR_COIL` with its `flipAngle`, `role: EXCITATION` |
+| `HOLD` of a `LASER` with its `power`, `role: EXCITATION` | `HOLD` of a `MR_COIL`, its `FLIP_ANGLE` in `stated`, `role: EXCITATION` |
 | the same with `role: DEPLETION` | the same with `role: REFOCUSING`, `INVERSION`, `FAT_SUPPRESSION` … |
-| `HOLD` of a `MODULATOR` | `HOLD` of a `MR_GRADIENT` with its `bValue`, `role: DIFFUSION` |
+| `HOLD` of a `MODULATOR` | `HOLD` of a `MR_GRADIENT` with its `strength`, its `B_VALUE` in `stated`, `role: DIFFUSION` |
 | `READ` of a `CCD`, its `duration` the exposure | `READ` of a `MR_COIL`, its `at` the echo time |
 | `LOOP` over `t` with `every` | `LOOP` with `every`, the repetition time |
 
@@ -237,7 +273,8 @@ What an MR scanner reads is no pixel but a line of frequencies, so its reads are
         at: { kind: CONSTANT, quantity: "284 ms" }, every: { kind: CONSTANT, quantity: "7 ms" }
         do: [
           { kind: HOLD, role: EXCITATION, at: { kind: CONSTANT, quantity: "0 ms" }
-            settings: [{ kind: MR_COIL, part: "body", flipAngle: { kind: CONSTANT, quantity: "9 deg" } }] }
+            settings: [{ kind: MR_COIL, part: "body" }]
+            stated: [{ kind: FLIP_ANGLE, part: "body", value: { kind: CONSTANT, quantity: "9 deg" } }] }
           { kind: READ, part: "head", gives: ["kx"], at: { kind: CONSTANT, quantity: "3 ms" } }
         ] }
     ]
@@ -259,11 +296,11 @@ What an MR scanner reads is no pixel but a line of frequencies, so its reads are
     ] }
   ```
 
-- **Which sequence it was** is played out in the blocks. What the scanner calls it is a claim, `SEQUENCE`,
-  in `stated`. It may have several, told apart by `of`.
+- **Which sequence it was** is played out in the blocks. What the scanner calls it is a `SEQUENCE`
+  in the recording's `stated`. It may have several, told apart by `of`.
 - **Where the usual numbers go:** acceleration, partial Fourier (`fraction`) and the encoding direction
   (`reversed`) are of the raw axis; the echo train length is its `size`, the echo spacing the `every` of
-  its loop; how many slices were excited at once is the `multibandFactor` of the pulse, and the slices
+  its loop; how many slices were excited at once is the `MULTIBAND_FACTOR` its pulse states, and the slices
   then share their `starts`.
 - **`at` is the middle** of a pulse or an echo, since that is what TE and TI are counted to.
 - **Several pulses of one coil** are in turn, or say when each was. Two that are only said to have run
@@ -274,6 +311,9 @@ What an MR scanner reads is no pixel but a line of frequencies, so its reads are
 - **A pulse no header states** is left out, even where it follows from the sequence's name.
 - **The coil's elements** are combined before anybody sees them: `combined` on a `BLOCK` around the read,
   such as `ADAPTIVE`, says how.
+- **The gradients** are the coils that make the field differ from place to place. Their part is called
+  `GRADIENT`. A diffusion weighting is their `strength`, direction, `gradientDuration` and
+  `gradientSeparation`; the b-value is what those came to.
 - **The flip angle** is what was asked for, as the header has it, and not what the tissue got.
 - **What the values are** -- a phase in rad, a velocity in cm/s, a CT's HU -- is the `meaning` of an
   anchor.

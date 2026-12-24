@@ -1,8 +1,9 @@
 """The recording: a tree of what was held, repeated and read.
 
 Four blocks make it. A loop repeats what is in it, over axes or a number of times. A hold keeps
-settings while everything in it runs, or for a time. A read is a detector making data. A block
-only groups. What nobody mentions is not known: it is never taken to have been off.
+settings while everything in it runs, or for a time. A read is a detector making data. Both say in
+`stated` what the machine says came of their settings, which is never a setting. A block only
+groups. What nobody mentions is not known: it is never taken to have been off.
 
 A fifth is around reads the dataset's values were calculated from: a reconstruction. What was
 read has axes of its own -- the lines of an MR scan, the stripes of a SIM -- which are only known
@@ -36,6 +37,7 @@ from pydantic import (
 )
 
 from optikit.path import said as as_sent
+from recordkit.claims import Claim, check_claims
 from recordkit.settings import PartSettings, Settings, SettingsKind, check
 from recordkit.values import (
     AxisValue,
@@ -198,6 +200,8 @@ class Hold(_Combining):
 
     kind: Literal[BlockKind.HOLD] = BlockKind.HOLD
     settings: list[Settings] = Field(min_length=1)
+    #: What the machine says that came to: a flip angle, a magnification.
+    stated: list[Claim] = Field(default_factory=list)
     duration: AxisValue | None = None
     role: HoldRole | None = None  # what it was for
 
@@ -225,6 +229,7 @@ class Read(_Block):
     #: Which positions it made: its channel.
     into: list[Selected] = Field(default_factory=list)
     settings: list[Settings] = Field(default_factory=list, max_length=1)
+    stated: list[Claim] = Field(default_factory=list)
     duration: AxisValue | None = None
     #: Counted from the recording's start, whatever is around it.
     measured_at: AxisValue | None = None
@@ -510,6 +515,7 @@ def _not_calculated(here: Placed, block: AnyBlock) -> None:
     held = [*(getattr(block, "settings", None) or []), *(getattr(block, "found", []))]
     values = [getattr(block, name, None) for name in _TIMES]
     values += [value for settings in held for value in settings.values().values()]
+    values += [claim.value for claim in getattr(block, "stated", [])]
     for value in values:
         named += [] if value is None else value.follows()
     wrong = [axis for axis in named if axis in here.calculated]
@@ -693,6 +699,12 @@ def _check_one(
             )
         for checked in check(settings, here.extent, choices.get(part)).values():
             yield from checked.lookups
+    if isinstance(block, Hold | Read):
+        # Of another part it would be told where that is not found.
+        own = {settings.part: kinds[settings.part] for settings in block.settings}
+        if isinstance(block, Read) and block.part is not None:
+            own[block.part] = kinds[block.part]
+        yield from check_claims(block.stated, own, here.extent)
 
 
 def _all_took_part(here: Placed, routine: Routine, kinds: Mapping[str, str]) -> None:
@@ -727,7 +739,7 @@ def _possible(name: str, bounds: Bounds) -> None:
 
 
 def _held_once(together: Placed) -> None:
-    """Refuse two things run together that hold one setting at the same moment."""
+    """Refuse two things run together that hold, or state, one thing of a part at the same moment."""
     held: dict[tuple[str, str], list[tuple[int, Placed]]] = {}
     for track, child in enumerate(together.inside):
         for one in child.walk():
@@ -735,6 +747,10 @@ def _held_once(together: Placed) -> None:
                 for settings in one.block.settings:
                     for name in settings.values():
                         held.setdefault((settings.part, name), []).append((track, one))
+                for claim in one.block.stated:
+                    if claim.part is not None:
+                        about = (claim.part, claim.about())
+                        held.setdefault(about, []).append((track, one))
     for (part, name), holds in held.items():
         for (track, one), (other_track, other) in combinations(holds, 2):
             if track != other_track and not _apart(one, other, together):

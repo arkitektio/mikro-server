@@ -214,6 +214,3 @@ class CtRecordingInput:
     acquisition: AcquisitionKind | None = strawberry.field(
         default=None, description="How the gantry and table moved"
     )
-    contrast_agent: str | None = strawberry.field(
-        default=None, description="What the subject was given, e.g. 'iohexol'"
-    )

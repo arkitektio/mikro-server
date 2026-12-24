@@ -196,9 +196,6 @@ class CtRecording:
     acquisition: AcquisitionKind | None = strawberry.field(
         description="How the gantry and table moved"
     )
-    contrast_agent: str | None = strawberry.field(
-        description="What the subject was given"
-    )
 
 
 def ct_recording(model: recorded.CtRecordingModel) -> CtRecording:
@@ -206,5 +203,4 @@ def ct_recording(model: recorded.CtRecordingModel) -> CtRecording:
     return CtRecording(
         hardware=CtHardware.from_pydantic(model.hardware),  # pyright: ignore[reportAttributeAccessIssue]
         acquisition=model.acquisition,
-        contrast_agent=model.contrast_agent,
     )

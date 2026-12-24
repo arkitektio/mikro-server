@@ -19,7 +19,6 @@ class CtRecordingModel(BaseModel):
 
     hardware: CtHardwareModel
     acquisition: AcquisitionKind | None = None
-    contrast_agent: str | None = None
 
     def named(self) -> Iterator[tuple[str, str]]:
         """Every id settings can be of, and what it is."""

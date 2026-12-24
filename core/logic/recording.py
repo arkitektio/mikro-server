@@ -7,7 +7,7 @@ held at one position, and which way the light went there, is worked out on readi
 """
 
 import datetime
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from django.db import transaction
@@ -16,7 +16,15 @@ from core import derived, models
 from core.logic import derivation_key
 from core.logic import light_path as light_path_logic
 from devicekit.models import only_mode
-from optikit.path import LightPathModel, LightRole, PathElementKind
+from optikit.path import (
+    LightPathModel,
+    LightRole,
+    PathElementKind,
+    Sample,
+    StatedPinhole,
+    StatedPixelSize,
+    StatedTrust,
+)
 from recordkit.blocks import (
     AnyBlock,
     Hold,
@@ -27,7 +35,7 @@ from recordkit.blocks import (
     place,
     stored_block,
 )
-from recordkit.claims import Claim, check_claims
+from recordkit.claims import Claim, ClaimKind, check_claims
 from recordkit.instruments import (
     Instrument,
     LightPathInstrument,
@@ -36,7 +44,7 @@ from recordkit.instruments import (
 from recordkit.reading import HeldPart, HeldRelation, Readout, readouts
 from recordkit.route import path_at
 from recordkit.settings import MODE, SOURCES, SettingsKind, Settled, settle
-from recordkit.values import Answer, Extent, LookupValue
+from recordkit.values import Answer, Extent, KnownBy, LookupValue
 
 if TYPE_CHECKING:
     from authentikate.models import Organization
@@ -135,8 +143,16 @@ def _record_with(
 
 
 def _only_what_was_there(path: LightPathModel) -> None:
-    """Refuse a setting, or what the light did at the sample, among the parts."""
+    """Refuse a setting, what came of one, or what the sample is, among the parts."""
+    if path.stated:
+        raise ValueError(
+            "The light path has something `stated`, but `recordedWith` only says what was there: a PIXEL_SIZE or a PINHOLE_AIRY is `stated` on a HOLD or a READ of the `recording`, or on all of it."
+        )
     for element in path.walk():
+        if isinstance(element, Sample) and (element.label or element.identifiers):
+            raise ValueError(
+                f"The sample {element.id!r} is where the light went, not what it was: that is said by what `measures` the dataset."
+            )
         if getattr(element, "config", None) is not None:
             raise ValueError(
                 f"Element {element.id!r} has a `config`, but `recordedWith` only says what was there: say how it was set in the `recording`."
@@ -271,7 +287,13 @@ def readouts_at(
     position = _position(dataset, placed, at)
     recorded = recorded_with_of(dataset)
     centred = recorded is not None and instrument_of(recorded).centred
-    return placed, readouts(placed, position, dataset.extent, centred=centred)
+    return placed, readouts(
+        placed,
+        position,
+        dataset.extent,
+        centred=centred,
+        stated=claims_of(recording),
+    )
 
 
 def recorded_path(recorded: models.RecordedWith) -> LightPathModel | None:
@@ -325,6 +347,8 @@ def lit_path(
 
     settled: dict[str, Settled] = {}
     for element in path.walk():
+        if element.kind is PathElementKind.SAMPLE:
+            continue  # where the light went, and no part of the instrument
         kind = SettingsKind(element.kind.value)
         settled[element.id] = own = settle(kind, answers.get(element.id, {}))
         if kind in SOURCES and element.id in sources:
@@ -339,4 +363,22 @@ def lit_path(
             and exposure
         ):
             own.config["exposure"] = exposure.spelled()
+    path = path.model_copy(update={"stated": [*_calibrated(readout)]})
     return path_at(path, settled, readout.part, roles)
+
+
+def _calibrated(readout: Readout) -> Iterator[StatedPixelSize | StatedPinhole]:
+    """What was stated that the path can be calculated to."""
+    for one in readout.stated:
+        said, part = one.answer.scalar, one.part
+        if not one.in_effect or said is None or said.number is None:
+            continue
+        if one.kind is ClaimKind.PIXEL_SIZE and (part or readout.part):
+            measured = one.answer.known_by is KnownBy.MEASURED
+            yield StatedPixelSize(
+                detector=part or readout.part,  # pyright: ignore[reportArgumentType]
+                x=said.spelled(),  # pyright: ignore[reportArgumentType]
+                trust=StatedTrust.OVERRIDE if measured else StatedTrust.SUGGESTION,
+            )
+        elif one.kind is ClaimKind.PINHOLE_AIRY and part:
+            yield StatedPinhole(pinhole=part, airy=said.number)

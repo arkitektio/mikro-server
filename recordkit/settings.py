@@ -1,8 +1,9 @@
 """The settings of every kind of part: what each is called, and what it takes.
 
-A part says only how it was set itself. What that did at the sample -- an angle of incidence, a
-dose, the period of stripes -- is no setting: a machine that says so makes a claim
-(:mod:`recordkit.claims`). Times are no settings either: when, and for how long, is where a
+A part says only what it did itself. What came of that -- an angle of incidence, a flip angle, a
+magnification -- is no setting: a machine that says so makes a claim, on the hold or the read it
+came of (:mod:`recordkit.claims`). What the sample is or was given is no part's either: it belongs to
+the specimen that `measures` the dataset. Times are no settings either: when, and for how long, is where a
 setting stands in the recording (:mod:`recordkit.blocks`).
 """
 
@@ -20,7 +21,6 @@ from devicekit.models import DetectorMode
 from emkit.models import Signal
 from kanne_server import scalars
 from mrkit.nucleus import Nucleus
-from mrkit.train import Trajectory
 from recordkit.values import (
     Answer,
     AxisValue,
@@ -55,7 +55,6 @@ class SettingsKind(str, Enum):
     DISPERSER = "DISPERSER"
     DETECTOR = "DETECTOR"
     CCD = "CCD"
-    SAMPLE = "SAMPLE"
     STAGE = "STAGE"
     CHANGER = "CHANGER"
     CUSTOM = "CUSTOM"
@@ -76,7 +75,6 @@ class SettingsKind(str, Enum):
     EM_DETECTOR = "EM_DETECTOR"
     EM_STAGE = "EM_STAGE"
     EM_ION_COLUMN = "EM_ION_COLUMN"
-    EM_SPECIMEN = "EM_SPECIMEN"
     CT_SCANNER = "CT_SCANNER"
     CT_TUBE = "CT_TUBE"
     CT_FILTER = "CT_FILTER"
@@ -125,13 +123,6 @@ def _text() -> Setting:
 
 def _one_of(names: type[Enum]) -> Setting:
     return Setting(Takes(text=True, choices=frozenset(name.value for name in names)))
-
-
-class Selects(str, Enum):
-    """What a pulse excited alone."""
-
-    WATER = "WATER"
-    FAT = "FAT"
 
 
 _FLAG = Takes(flag=True)
@@ -196,20 +187,19 @@ _OWN: dict[SettingsKind, dict[str, Setting]] = {
     SettingsKind.DISPERSER: {},
     SettingsKind.DETECTOR: _DETECTOR,
     SettingsKind.CCD: _DETECTOR,
-    SettingsKind.SAMPLE: {
-        "temperature": _quantity(scalars.Temperature, "temperature"),
-        "humidity": _number("humidity", least=0, most=1),
-        "co2": _number("co2", least=0, most=1),
-    },
+    # What it kept around the sample. What the sample is, and was given, is the sample's.
     SettingsKind.STAGE: {
-        axis: _quantity(_LENGTH, "position", axis) for axis in ("x", "y", "z")
+        **{axis: _quantity(_LENGTH, "position", axis) for axis in ("x", "y", "z")},
+        "temperature": _quantity(scalars.Temperature),
+        "humidity": _number(least=0, most=1),
+        "co2": _number(least=0, most=1),
     },
     SettingsKind.CHANGER: {SLOT: Setting(Takes(text=True))},
     SettingsKind.CUSTOM: {},
 }
 
 #: Kinds that are where the light goes to, and are never taken out of it.
-_ALWAYS_THERE = (SettingsKind.SAMPLE, SettingsKind.STAGE)
+_ALWAYS_THERE = (SettingsKind.STAGE,)
 _IN_BEAM = {IN_BEAM: Setting(_FLAG)}
 
 #: What moves the subject, on any scanner.
@@ -226,23 +216,16 @@ _MR: dict[SettingsKind, dict[str, Setting]] = {
     },
     SettingsKind.MR_MAGNET: {},
     SettingsKind.MR_GRADIENT: {
-        "b_value": _like("1000 s/mm**2"),
+        "strength": _like("40 mT/m"),
         **{f"direction_{axis}": _number(least=-1, most=1) for axis in ("x", "y", "z")},
         "gradient_duration": _quantity(_TIME),
         "gradient_separation": _quantity(_TIME),
-        "velocity_encoding": _like("150 cm/s"),
-        "flow_compensated": Setting(_FLAG),
         "angle": _quantity(_ANGLE),
-        "trajectory": _one_of(Trajectory),
     },
     SettingsKind.MR_COIL: {
-        "flip_angle": _quantity(_ANGLE),
-        "thickness": _quantity(_LENGTH),
-        "pixel_bandwidth": _quantity(scalars.Frequency),
-        "elements": _text(),
+        "voltage": _quantity(scalars.ElectricPotential),
         "reference_voltage": _quantity(scalars.ElectricPotential),
-        "selects": _one_of(Selects),
-        "multiband_factor": _number(whole=True, least=1),
+        "elements": _text(),
     },
     SettingsKind.MR_TABLE: _TABLE,
     SettingsKind.MR_SHIM: {},
@@ -255,13 +238,7 @@ _BEAM = {
 _EM: dict[SettingsKind, dict[str, Setting]] = {
     SettingsKind.EM_MICROSCOPE: {"pressure": _quantity(scalars.Pressure)},
     SettingsKind.EM_SOURCE: _BEAM,
-    SettingsKind.EM_LENS: {
-        "defocus": _quantity(_LENGTH),
-        "working_distance": _quantity(_LENGTH),
-        "convergence_angle": _quantity(_ANGLE),
-        "magnification": _number(above=0),
-        "camera_length": _quantity(_LENGTH),
-    },
+    SettingsKind.EM_LENS: {"current": _quantity(scalars.ElectricCurrent)},
     SettingsKind.EM_APERTURE: _IN_BEAM,
     SettingsKind.EM_CORRECTOR: _IN_BEAM,
     SettingsKind.EM_MONOCHROMATOR: _IN_BEAM,
@@ -273,20 +250,15 @@ _EM: dict[SettingsKind, dict[str, Setting]] = {
     SettingsKind.EM_PHASE_PLATE: _IN_BEAM,
     SettingsKind.EM_DETECTOR: {
         "signal": Setting(Takes(text=True, choices=frozenset(s.value for s in Signal))),
-        "inner_angle": _quantity(_ANGLE),
-        "outer_angle": _quantity(_ANGLE),
         MODE: Setting(_MODES),
     },
     SettingsKind.EM_STAGE: {
         **{axis: _quantity(_LENGTH) for axis in ("x", "y", "z")},
         **{turn: _quantity(_ANGLE) for turn in ("tilt", "second_tilt", "rotation")},
         "bias": _quantity(scalars.ElectricPotential),
+        "temperature": _quantity(scalars.Temperature),
     },
     SettingsKind.EM_ION_COLUMN: _BEAM,
-    SettingsKind.EM_SPECIMEN: {
-        "temperature": _quantity(scalars.Temperature),
-        "section_thickness": _quantity(_LENGTH),
-    },
 }
 
 _CT: dict[SettingsKind, dict[str, Setting]] = {
@@ -303,11 +275,8 @@ _CT: dict[SettingsKind, dict[str, Setting]] = {
         "source_to_detector": _quantity(_LENGTH),
         "source_to_isocenter": _quantity(_LENGTH),
     },
-    SettingsKind.CT_TABLE: {"pitch": _number(), **_TABLE},
-    SettingsKind.CT_DETECTOR: {
-        "row_width": _quantity(_LENGTH),
-        "collimation": _quantity(_LENGTH),
-    },
+    SettingsKind.CT_TABLE: _TABLE,
+    SettingsKind.CT_DETECTOR: {},
 }
 
 #: An amplifier's own, or one cell's: a file may know either.
@@ -318,6 +287,7 @@ _CLAMP = {
     "high_pass": _quantity(scalars.Frequency),
     "low_pass": _quantity(scalars.Frequency),
     "series_compensation": _number(least=0, most=1),
+    "capacitance_compensation": _quantity(scalars.Capacitance),
 }
 _RIG: dict[SettingsKind, dict[str, Setting]] = {
     SettingsKind.RIG_ELECTRODE: {axis: _quantity(_LENGTH) for axis in ("x", "y", "z")},
@@ -445,7 +415,6 @@ def check(
 _SMALLER = (
     ("band_min", "band_max"),
     ("inner_diameter", "diameter"),
-    ("inner_angle", "outer_angle"),
     ("source_to_isocenter", "source_to_detector"),
     ("high_pass", "low_pass"),
 )

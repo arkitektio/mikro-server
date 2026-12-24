@@ -367,27 +367,11 @@ class EmStateInput:
 # ---- What a dataset was recorded with ----
 
 
-@pydantic.input(
-    recorded.EmSpecimenModel,
-    name="EmSpecimenInput",
-    description="What was imaged. Its dose, temperature and section thickness are EM_SPECIMEN settings, in the `recording`",
-)
-class SpecimenInput:
-    id: strawberry.ID = strawberry.field(
-        description="Its id in the recording, e.g. 'specimen'. Its settings name it by this"
-    )
-    label: str | None = strawberry.field(default=None, description="A display label")
-    sectioning: RemovalMethod | None = strawberry.field(
-        default=None,
-        description="How a volume's sections were taken. Left out: not a volume, or not known",
-    )
-
-
 @prose_errors
 @pydantic.input(
     recorded.EmRecordingModel,
     name="EmRecordingInput",
-    description="The electron microscope a dataset was recorded with. How it was set -- voltage, defocus, tilt, which aperture was in -- is in the `recording`",
+    description="The electron microscope a dataset was recorded with. How it was set -- voltage, defocus, tilt, which aperture was in -- is in the `recording`, and what the specimen was is said by what `measures` the dataset",
 )
 class EmRecordingInput:
     hardware: EmHardwareInput = strawberry.field(
@@ -395,7 +379,4 @@ class EmRecordingInput:
     )
     mode: Mode | None = strawberry.field(
         default=None, description="How the beam met the specimen"
-    )
-    specimen: SpecimenInput | None = strawberry.field(
-        default=None, description="What was imaged"
     )

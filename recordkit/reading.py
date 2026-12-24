@@ -4,9 +4,10 @@ It starts at the read that made the position and looks outward: at what was held
 together with it, and came before and after.
 """
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
+from itertools import chain
 
 import strawberry
 
@@ -22,6 +23,7 @@ from recordkit.blocks import (
     lasted,
     said,
 )
+from recordkit.claims import Claim, ClaimKind
 from recordkit.settings import PartSettings, SettingsKind
 from recordkit.values import Answer, Extent
 
@@ -66,12 +68,33 @@ class HeldPart:
 
 
 @dataclass
+class StatedPart:
+    """One thing the machine stated, as it was for a read."""
+
+    #: The hold or the read it stands on; None: the whole recording.
+    block: int | None
+    part: str | None
+    kind: ClaimKind
+    name: str | None
+    of: str | None
+    relation: HeldRelation
+    answer: Answer
+
+    @property
+    def in_effect(self) -> bool:
+        """Whether it was so during the read."""
+        return self.relation in IN_EFFECT
+
+
+@dataclass
 class Readout:
     """One read that made a position."""
 
     read: Placed
     part: str | None
     held: list[HeldPart] = field(default_factory=list)
+    #: What the machine said came of it, the closest to the read first.
+    stated: list[StatedPart] = field(default_factory=list)
     #: In seconds from the recording's start: its first turn's beginning, its last one's end.
     start: float | None = None
     end: float | None = None
@@ -90,11 +113,16 @@ def readouts(
     dataset: Extent,
     *,
     centred: bool = False,
+    stated: Iterable[Claim] = (),
 ) -> list[Readout]:
-    """Every read that made a position, and what was held for it."""
+    """Every read that made a position, and what was held for it.
+
+    `stated` is what the machine said of the whole recording.
+    """
+    overall = [*_stated(None, stated, position, dataset, HeldRelation.AROUND)]
     around = {one.index: frozenset(outer.index for outer in one.up()) for one in placed}
     return [
-        _readout(one, position, dataset, around, centred)
+        _readout(one, position, dataset, around, centred, overall)
         for one in placed
         if isinstance(one.block, Read) and not one.described and _there(one, position)
     ]
@@ -113,16 +141,19 @@ def _readout(
     dataset: Extent,
     around: Mapping[int, frozenset[int]],
     centred: bool,
+    overall: list[StatedPart],
 ) -> Readout:
     block = here.block
     assert isinstance(block, Read)
     end = began(here, position, last=True, centred=centred)
     lasting = lasted(here, position)
     told = said(here)
+    held, stated = _closest(chain(_held(here, position, centred), overall), around)
     return Readout(
         read=here,
         part=block.part,
-        held=_closest(_held(here, position, centred), around),
+        held=held,
+        stated=stated,
         start=began(here, position, centred=centred),
         end=None if end is None or lasting is None else end + lasting,
         duration=_answer(here, position),
@@ -146,19 +177,30 @@ def _answer(here: Placed, position: Mapping[str, int]) -> Answer | None:
 
 
 def _closest(
-    held: Iterator[HeldPart], around: Mapping[int, frozenset[int]]
-) -> list[HeldPart]:
-    """Of a setting held by blocks around the read, the innermost.
+    held: Iterable[HeldPart | StatedPart], around: Mapping[int, frozenset[int]]
+) -> tuple[list[HeldPart], list[StatedPart]]:
+    """Of a setting held by blocks around the read, the innermost; and so of what was stated.
 
     What only ran beside the read overrules nothing: steps in turn all stay, and so does the
     level they stepped away from.
     """
     kept: list[HeldPart] = []
+    stated: list[StatedPart] = []
     #: The blocks around one that held a setting throughout.
     over: dict[tuple[str, str], set[int]] = {}
+    #: The same for what was stated, where the whole recording is around everything.
+    said_: dict[tuple[str | None, ...], set[int | None]] = {}
     for one in held:
+        if isinstance(one, StatedPart):
+            about = (one.part, one.kind.value, one.name, one.of)
+            if one.in_effect and one.block in said_.get(about, ()):
+                continue
+            if one.relation is HeldRelation.AROUND and one.block is not None:
+                said_.setdefault(about, {None}).update(around[one.block])
+            stated.append(one)
+            continue
         if one.in_effect:
-            stated = len(one.settings)
+            had = len(one.settings)
             one.settings = {
                 name: answer
                 for name, answer in one.settings.items()
@@ -167,19 +209,19 @@ def _closest(
             if one.relation is HeldRelation.AROUND:
                 for name in one.settings:
                     over.setdefault((one.part, name), set()).update(around[one.block])
-            if stated and not one.settings:
+            if had and not one.settings:
                 continue
         kept.append(one)
-    return kept
+    return kept, stated
 
 
 def _held(
     read: Placed, position: Mapping[str, int], centred: bool
-) -> Iterator[HeldPart]:
+) -> Iterator[HeldPart | StatedPart]:
     """What was held for a read, the closest to it first."""
     block = read.block
     assert isinstance(block, Read)
-    yield from _parts(read, block.settings, position, HeldRelation.AROUND)
+    yield from _parts(read, block, position, HeldRelation.AROUND)
     inner, looped = read, False
     for outer in read.up():
         for sibling in outer.inside:
@@ -189,20 +231,38 @@ def _held(
                 )
         if isinstance(outer.block, Hold):
             since = _until(None, read, outer, position, position, centred)
-            yield from _parts(
-                outer, outer.block.settings, position, HeldRelation.AROUND, since
-            )
+            yield from _parts(outer, outer.block, position, HeldRelation.AROUND, since)
         inner, looped = outer, looped or isinstance(outer.block, Loop)
+
+
+def _stated(
+    block: int | None,
+    claims: Iterable[Claim],
+    position: Mapping[str, int],
+    extent: Extent,
+    relation: HeldRelation,
+) -> Iterator[StatedPart]:
+    for claim in claims:
+        yield StatedPart(
+            block=block,
+            part=claim.part,
+            kind=claim.kind,
+            name=claim.name,
+            of=claim.of,
+            relation=relation,
+            answer=claim.value.at(position, extent),
+        )
 
 
 def _parts(
     here: Placed,
-    settings: list[PartSettings],
+    block: Hold | Read,
     position: Mapping[str, int],
     relation: HeldRelation,
     until_read: float | None = None,
-) -> Iterator[HeldPart]:
-    block = here.block
+) -> Iterator[HeldPart | StatedPart]:
+    yield from _stated(here.index, block.stated, position, here.extent, relation)
+    settings: list[PartSettings] = [*block.settings]
     for one in settings:
         yield HeldPart(
             block=here.index,
@@ -289,7 +349,7 @@ def _beside(
     read: Placed,
     looped: bool,
     centred: bool,
-) -> Iterator[HeldPart]:
+) -> Iterator[HeldPart | StatedPart]:
     """What was held in a block next to the one the read is in."""
     how = getattr(outer.block, "how", BlockOrder.UNKNOWN)
     # What a routine tried or found was not what was held: its steps are left out.
@@ -324,7 +384,7 @@ def _beside(
         since = None
         if not _hidden_between(here, outer):
             since = _until(here, read, outer, there, position, centred)
-        yield from _parts(here, block.settings, there, relation, since)
+        yield from _parts(here, block, there, relation, since)
 
 
 def _hidden_between(here: Placed, outer: Placed) -> bool:
