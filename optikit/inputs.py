@@ -4,7 +4,7 @@ import strawberry
 from pydantic import model_validator
 from strawberry.experimental import pydantic
 
-from devicekit.inputs import DeviceStateInput, SettingInput
+from devicekit.inputs import BasisInput, DeviceStateInput, SettingInput
 from devicekit.models import DetectorMode
 from kanne_server import scalars as kanne_scalars
 from lightpath.inputs.models import LightpathGraphInputModel
@@ -232,7 +232,7 @@ class PartIdentifierInput:
 
 
 @strawberry.input(
-    description="What a piece is sold as. Only the fields its kind has: LASER and LAMP wavelength/bandwidth/tunable/lampType; LENS focalLength/numericalAperture/magnification; OBJECTIVE magnification/designTubeLength/numericalAperture/immersion/workingDistance; FILTER bands; BEAM_SPLITTER reflects; WAVEPLATE retardance; PHASE_PLATE retardance/vortexCharge; DISPERSER lineSpacing/freeSpectralRange; DETECTOR elements/modes; CCD pixelSize/width/height/modes"
+    description="What a piece is sold as. Only the fields its kind has: LASER and LAMP wavelength/bandwidth/pulseWidth/repetitionRate/tunable/lampType; LENS focalLength/numericalAperture/magnification; OBJECTIVE magnification/designTubeLength/numericalAperture/immersion/workingDistance; FILTER bands; BEAM_SPLITTER reflects; WAVEPLATE retardance; PHASE_PLATE retardance/vortexCharge; DISPERSER lineSpacing/freeSpectralRange; DETECTOR elements/modes; CCD pixelSize/width/height/modes; every kind basis"
 )
 class NominalInput:
     wavelength: kanne_scalars.Length | None = strawberry.field(
@@ -241,6 +241,14 @@ class NominalInput:
     bandwidth: kanne_scalars.Length | None = strawberry.field(
         default=None,
         description="How broad a source is: the full width at half maximum",
+    )
+    pulse_width: kanne_scalars.Duration | None = strawberry.field(
+        default=None,
+        description="How long a pulse is, of a laser that knows only one length, e.g. '650 ps'",
+    )
+    repetition_rate: kanne_scalars.Frequency | None = strawberry.field(
+        default=None,
+        description="How often a laser pulses that knows only one rate, e.g. '80 MHz'",
     )
     tunable: SpectrumInput | None = strawberry.field(
         default=None, description="The range a source can be tuned over"
@@ -300,6 +308,10 @@ class NominalInput:
     modes: list[DetectorMode] | None = strawberry.field(
         default=None,
         description="The modes a detector or camera can work in. One: it can only ever work in that",
+    )
+    basis: list[BasisInput] | None = strawberry.field(
+        default=None,
+        description="How some of these are known. Those it does not name, the part or its maker says",
     )
 
 

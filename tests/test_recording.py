@@ -87,16 +87,16 @@ _READ = (
                 part block start end after needs unsaid calculated
                 duration { quantity knownBy }
                 held { part kind relation block role untilRead duration { quantity } settings {
-                    name quantity number text flag needs knownBy
+                    name quantity number text flag needs knownBy reason
                     lookup { dataset axes indices }
                 } }
-                stated { kind name of part block relation value { name quantity number text flag needs } }
+                stated { kind name of part block relation value { name quantity number text flag needs knownBy reason } }
                 lightPath {
                     elements { id slot empty active { id } config { power exposure wavelength mode } }
                     edges { source target roles }
                 }
-                imaging { magnification { value } resolution { missing }
-                    pixelAtSample { value source } }
+                imaging { magnification { value missing } resolution { missing }
+                    pixelAtSample { value source missing } }
             }
         }
     }
@@ -867,7 +867,8 @@ async def test_a_value_says_how_it_is_known(
         {"where": [cut("c", 1, 2)], "value": q("2 mW")},
     ]
     power = {"kind": "PIECES", "pieces": pieces, "knownBy": "SET"}
-    wavelength = q("488 nm") | {"knownBy": "ASSUMED"}
+    why = "what a laser of this name has"
+    wavelength = q("488 nm") | {"knownBy": "ASSUMED", "reason": why}
     root = hold(
         of("LASER", "blue", power=power, wavelength=wavelength), do=[read("left")]
     )
@@ -881,6 +882,97 @@ async def test_a_value_says_how_it_is_known(
     assert await known(c=0) == {"wavelength": "ASSUMED", "power": "MEASURED"}
     assert (await known(c=1))["power"] == "SET"
     assert (await known())["power"] is None
+    (readout,) = (await _read(ctx, stack, c=0))["recordingAt"]
+    blue = _held(readout, "blue")
+    assert (blue["wavelength"]["reason"], blue["power"]["reason"]) == (why, None)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_guess_is_explained_and_never_wins(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """What nobody read off has a reason, and stays out where something around it knows."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    guess = {"knownBy": "ASSUMED", "reason": "what such lasers do"}
+
+    def powered(value: dict, inside: dict | None = None) -> dict:
+        does = [read("left")]
+        if inside is not None:
+            does = [hold(of("LASER", "blue", power=inside), do=does)]
+        return hold(of("LASER", "blue", power=value), do=does)
+
+    parts = [{"where": [cut("c", 0, 1)], "value": q("2 mW") | guess}]
+    pieces = {"kind": "PIECES", "pieces": parts}
+    total = {"kind": "SUM", "values": [q("2 mW") | guess, listed("c", 1, 2, unit="mW")]}
+    measured = q("1 mW") | {"knownBy": "MEASURED"}
+    for wrong, words in (
+        (powered(q("1 mW") | {"knownBy": "ASSUMED"}), "`reason`"),
+        (powered(q("1 mW") | {"knownBy": "INFERRED"}), "`reason`"),
+        (powered(q("1 mW") | {"reason": "because"}), "`knownBy`"),
+        (powered(measured, q("2 mW") | guess), "leave the assumption out"),
+        (powered(q("1 mW"), pieces), "leave the assumption out"),
+        (powered(q("1 mW"), total), "leave the assumption out"),
+    ):
+        assert words in await _refusal(
+            ctx, stack, recordedWith=WIDEFIELD, recording=wrong
+        )
+    refused = await _refusal(
+        ctx,
+        stack,
+        recordedWith=WIDEFIELD,
+        recording=read("left", stated=[claim("FIELD_WIDTH", q("1 um") | guess)]),
+        stated=[claim("FIELD_WIDTH", q("2 um"))],
+    )
+    assert "`stated` of all of it" in refused
+
+    worked_out = {"knownBy": "INFERRED", "reason": "from the slider's position"}
+    for fine in (
+        powered(q("2 mW") | guess, measured),
+        powered(q("2 mW") | guess, q("3 mW") | guess),
+        powered(measured, q("2 mW") | worked_out),
+    ):
+        await _state(ctx, stack, recordedWith=WIDEFIELD, recording=fine)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_what_is_calculated_from_a_guess_is_one(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """An assumed magnification makes an assumed pixel, and one that was stated goes first."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    path = json.loads(json.dumps(WIDEFIELD))
+    objective = next(e for e in path["lightPath"]["elements"] if e["id"] == "objective")
+    assert objective["nominal"]["magnification"] == 60
+    objective["nominal"]["basis"] = [
+        {"of": "magnification", "knownBy": "ASSUMED", "reason": "the usual one"}
+    ]
+    guess = {"knownBy": "ASSUMED", "reason": "never binned here"}
+    root = hold(
+        of("CCD", "left", binning=constant(number=1) | guess),
+        slot("GFP") | {"slot": constant(text="GFP") | guess},
+        do=[read("left", **FRAME)],
+    )
+    pixel = claim("PIXEL_SIZE", q("0.2 um"), "left")
+    await _state(ctx, stack, recordedWith=path, recording=root, stated=[pixel])
+    (readout,) = (await _read(ctx, stack, c=0))["recordingAt"]
+    (camera,) = readout["imaging"]
+    stated, calculated = camera["pixelAtSample"]
+    assert (stated["source"], stated["missing"]) == ("STATED", [])
+    assert calculated["source"] == "PATH"
+    told = " ".join(calculated["missing"])
+    assert "magnification of 'objective' (the usual one)" in told
+    assert "binning of 'left' (never binned here)" in told
+
+    del objective["nominal"]["basis"]
+    pixel["value"] |= guess
+    await _state(ctx, stack, recordedWith=path, recording=root, stated=[pixel])
+    (readout,) = (await _read(ctx, stack, c=0))["recordingAt"]
+    first, *_ = readout["imaging"][0]["magnification"]
+    assert first["value"] == 60
 
 
 def test_what_a_kind_needs_is_published_as_needed() -> None:

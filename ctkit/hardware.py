@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 import strawberry
 from pydantic import ConfigDict, Discriminator, Field, model_validator
 
+from devicekit.known import Grounded
 from devicekit.models import ComponentModel, DeviceGraphModel, SettingModel
 from kanne_server import quantities
 
@@ -34,7 +35,7 @@ class DetectorType(str, Enum):
     FLAT_PANEL = "FLAT_PANEL"
 
 
-class HardwareBaseModel(ComponentModel):
+class HardwareBaseModel(ComponentModel, Grounded):
     """A part's identity: its id, maker, model and serial number."""
 
     model_config = ConfigDict(extra="forbid")

@@ -11,11 +11,12 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from itertools import combinations
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 import strawberry
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from devicekit.known import KnownBy, both, with_reason
 from kanne_server import quantities
 from kanne_server.scalars import (
     ARBITRARY_UNIT,
@@ -47,15 +48,6 @@ class AxisValueKind(str, Enum):
     SUM = "SUM"
 
 
-@strawberry.enum(
-    description="How a value is known. SET: What the instrument was told to do. MEASURED: What a sensor read. ASSUMED: Neither; somebody took it to be so"
-)
-class KnownBy(str, Enum):
-    SET = "SET"
-    MEASURED = "MEASURED"
-    ASSUMED = "ASSUMED"
-
-
 @dataclass(frozen=True)
 class Scalar:
     """One value: a number (with its unit, if it has one), a text or a flag."""
@@ -85,6 +77,7 @@ class Answer:
     #: Where to read it: the dataset, and the position in it.
     lookup: tuple[str, dict[str, int]] | None = None
     known_by: KnownBy | None = None  # None: nobody said, or there is no answer
+    reason: str | None = None  # why it was taken to be so
 
 
 @dataclass(frozen=True)
@@ -206,6 +199,13 @@ class _Strict(BaseModel):
 class _Value(_Strict):
     #: Of everything in it that does not say so itself. None: nobody said.
     known_by: KnownBy | None = None
+    #: Why it is known like that: always there for what was worked out or assumed.
+    reason: str | None = Field(None, min_length=1)
+
+    @model_validator(mode="after")
+    def _explained(self) -> Self:
+        with_reason(self.known_by, self.reason)
+        return self
 
     def at(self, position: Mapping[str, int], extent: Extent) -> Answer:
         """What it is at a position, and how that is known."""
@@ -213,7 +213,7 @@ class _Value(_Strict):
         unanswered = answer.scalar is None and answer.lookup is None
         if unanswered or answer.known_by is not None:
             return answer
-        return replace(answer, known_by=self.known_by)
+        return replace(answer, known_by=self.known_by, reason=self.reason)
 
     def _at(self, position: Mapping[str, int], extent: Extent) -> Answer:
         raise NotImplementedError
@@ -649,10 +649,9 @@ class SumValue(_Value):
             return Answer(needs=needs)
         adds = _Adds(unit=_unit_of(self.values[0]))
         total = sum(adds.canonical(part) or 0 for part in parts)
-        known = {answer.known_by for answer in answers}
+        known_by, reason = both((one.known_by, one.reason) for one in answers)
         return Answer(
-            Scalar(number=total, unit=adds.unit),
-            known_by=known.pop() if len(known) == 1 else None,
+            Scalar(number=total, unit=adds.unit), known_by=known_by, reason=reason
         )
 
 
@@ -682,6 +681,19 @@ AxisValue = Annotated[
     ConstantValue | LinearValue | ListValue | PiecesValue | LookupValue | SumValue,
     Field(discriminator="kind"),
 ]
+
+
+def assumes(value: "AxisValue", known_by: KnownBy | None = None) -> bool:
+    """Whether some of a value is only assumed. `known_by` is of what it is in."""
+    known_by = value.known_by or known_by
+    inside: list[AxisValue] = []
+    if isinstance(value, PiecesValue):
+        inside = [piece.value for piece in value.pieces]
+    elif isinstance(value, SumValue):
+        inside = [*value.values]
+    if inside:
+        return any(assumes(one, known_by) for one in inside)
+    return known_by is KnownBy.ASSUMED
 
 
 def lookups(value: "AxisValue", extent: Extent) -> list[tuple[LookupValue, Extent]]:

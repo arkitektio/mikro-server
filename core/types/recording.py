@@ -43,6 +43,9 @@ class _Known:
     known_by: values.KnownBy | None = strawberry.field(
         description="How it is known, for every part that does not say so itself. Null: nobody said"
     )
+    reason: str | None = strawberry.field(
+        description="Why it is known like that: what it was worked out from, or where it was taken from"
+    )
 
 
 @strawberry.type(description="The same everywhere")
@@ -128,6 +131,7 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `recordkit.value
     if isinstance(value, values.ConstantValue):
         return ConstantValue(
             known_by=value.known_by,
+            reason=value.reason,
             quantity=value.quantity,  # pyright: ignore[reportArgumentType]
             number=value.number,
             text=value.text,
@@ -136,6 +140,7 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `recordkit.value
     if isinstance(value, values.LinearValue):
         return LinearValue(
             known_by=value.known_by,
+            reason=value.reason,
             axis=value.axis,
             start=value.start,  # pyright: ignore[reportArgumentType]
             stop=value.stop,  # pyright: ignore[reportArgumentType]
@@ -144,6 +149,7 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `recordkit.value
     if isinstance(value, values.ListValue):
         return ListValue(
             known_by=value.known_by,
+            reason=value.reason,
             axes=value.axes,
             numbers=value.numbers,
             unit=value.unit,
@@ -153,6 +159,7 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `recordkit.value
     if isinstance(value, values.LookupValue):
         return LookupValue(
             known_by=value.known_by,
+            reason=value.reason,
             dataset=strawberry.ID(value.dataset),
             axes=value.along,
             unit=value.unit,
@@ -161,10 +168,13 @@ def _value(value: Any) -> Any:  # noqa: ANN401 -- any member of `recordkit.value
         )
     if isinstance(value, values.SumValue):
         return SumValue(
-            known_by=value.known_by, values=[_value(added) for added in value.values]
+            known_by=value.known_by,
+            reason=value.reason,
+            values=[_value(added) for added in value.values],
         )
     return PiecesValue(
         known_by=value.known_by,
+        reason=value.reason,
         pieces=[
             Piece(
                 where=_slices(piece.where),
@@ -213,7 +223,10 @@ class SettingAt:
     )
     known_by: values.KnownBy | None = strawberry.field(
         default=None,
-        description="How it is known. Null when nobody said, or a SUM's parts are known in different ways",
+        description="How it is known: a SUM no better than the least sure of its parts. Null when nobody said, or its parts are SET and MEASURED",
+    )
+    reason: str | None = strawberry.field(
+        default=None, description="Why it is known like that"
     )
 
 
@@ -629,6 +642,7 @@ def _setting_at(name: str, answer: values.Answer) -> SettingAt:
         flag=said.flag if said else None,
         needs=list(answer.needs),
         known_by=answer.known_by,
+        reason=answer.reason,
         lookup=LookupPosition(
             dataset=strawberry.ID(answer.lookup[0]),
             axes=list(answer.lookup[1]),

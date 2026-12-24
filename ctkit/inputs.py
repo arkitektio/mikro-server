@@ -9,6 +9,7 @@ from ctkit import hardware, models, recorded
 from ctkit.hardware import DetectorType, HardwareKind
 from ctkit.models import AcquisitionKind
 from devicekit.inputs import (
+    BasisInput,
     ComponentGroupInput,
     ComponentStateInput,
     ConnectionInput,
@@ -122,6 +123,10 @@ class HardwareInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Its serial number"
     )
+    basis: list[BasisInput] | None = strawberry.field(
+        default=None,
+        description="How some of what it is, is known. What it does not name, the part or its maker says",
+    )
     anode: str | None = strawberry.field(
         default=None, description="(TUBE) What its anode is made of, e.g. 'W'"
     )
@@ -158,8 +163,8 @@ class HardwareInput:
         """The member `kind` selects, strictly."""
         supplied = {name: getattr(self, name) for name in _WIRE_FIELDS}
         data = {name: value for name, value in supplied.items() if value is not None}
-        if "settings" in data:
-            data["settings"] = [item.to_pydantic() for item in data["settings"]]
+        for name in data.keys() & {"settings", "basis"}:
+            data[name] = [item.to_pydantic() for item in data[name]]
         return parse_union_member(
             dict(hardware.HARDWARE_MEMBERS), data, noun="CT component"
         )

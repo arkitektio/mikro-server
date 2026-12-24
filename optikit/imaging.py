@@ -75,6 +75,8 @@ def _trusted(answers: list[Derived]) -> list[Derived]:
             return 0
         if answer.source == DerivedSource.PATH:
             return 4 if answer.missing else 1
+        if answer.source == DerivedSource.STATED and answer.missing:
+            return 4
         return 2 if answer.source == DerivedSource.STATED else 3
 
     return sorted(answers, key=rank)
@@ -117,7 +119,7 @@ def _route(path: LightPathModel, detector: str) -> list[object] | None:
     return [_acting(station[name]) for name in found[0][1:]]
 
 
-def _magnification(route: list[object]) -> Derived | None:
+def _magnification(path: LightPathModel, route: list[object]) -> Derived | None:
     """Objective by tube lens where both are known, else the engraved value; times adapters."""
     missing = [
         f"what {element.label or element.id!r} had in the beam is not stated"
@@ -129,6 +131,13 @@ def _magnification(route: list[object]) -> Derived | None:
     engraved: float | None = None
     for element in route:
         nominal = getattr(element, "nominal", None)
+        if isinstance(element, (Objective, Lens)):
+            missing += path.guessed(
+                element,
+                "magnification",
+                "design_tube_length",
+                "focal_length",
+            )
         if isinstance(element, Objective):
             engraved = nominal.magnification if nominal else None
             if engraved and nominal and nominal.design_tube_length:
@@ -157,17 +166,20 @@ def _magnification(route: list[object]) -> Derived | None:
     return Derived(engraved * adapters, DerivedSource.PATH, missing)
 
 
-def _emission(route: list[object]) -> float | None:
-    """The middle of the last band in front of the detector."""
+def _emission(
+    path: LightPathModel, route: list[object]
+) -> tuple[float | None, list[str]]:
+    """The middle of the last band in front of the detector, and what of it was assumed."""
     for element in reversed(route):
         if not isinstance(element, Filter):
             continue
         band = element.config.band if element.config else None
+        names = ("bands",) if band is None else ("band_min", "band_max")
         if band is None and element.nominal and len(element.nominal.bands or []) == 1:
             band = (element.nominal.bands or [])[0]
         if band is not None:
-            return (band.min + band.max) / 2
-    return None
+            return (band.min + band.max) / 2, path.guessed(element, *names)
+    return None, []
 
 
 def imaging(path: LightPathModel, pixel: float | None = None) -> list[ImagingModel]:
@@ -182,22 +194,33 @@ def imaging(path: LightPathModel, pixel: float | None = None) -> list[ImagingMod
         scanned = route is not None and any(isinstance(e, Scanner) for e in route)
 
         at_sample: list[Derived] = [
-            Derived(s.x, DerivedSource.STATED, [], s.trust == StatedTrust.OVERRIDE)
+            Derived(
+                s.x,
+                DerivedSource.STATED,
+                path.guessed(detector, "PIXEL_SIZE"),
+                s.trust == StatedTrust.OVERRIDE,
+            )
             for s in path.stated
             if isinstance(s, StatedPixelSize) and s.detector == detector.id
         ]
         if pixel and len(detectors) == 1:
             at_sample.append(Derived(pixel, DerivedSource.IMAGE_SCALE))
 
-        magnified = _magnification(route) if route and not scanned else None
+        magnified = _magnification(path, route) if route and not scanned else None
         if isinstance(detector, Camera) and not scanned:
             size = detector.nominal.pixel_size if detector.nominal else None
             binning = detector.config.binning if detector.config else None
-            unbinned = [] if binning else ["binning is not stated"]
+            unsure = [] if binning else ["binning is not stated"]
+            unsure += path.guessed(detector, "pixel_size", "binning")
             if size:
                 size = size * (binning or 1)
                 result.magnification = [
-                    Derived(size / a.value, a.source, unbinned, a.overrides)
+                    Derived(
+                        size / a.value,
+                        a.source,
+                        [*a.missing, *unsure],
+                        a.overrides,
+                    )
                     for a in at_sample
                     if a.value
                 ]
@@ -206,7 +229,7 @@ def imaging(path: LightPathModel, pixel: float | None = None) -> list[ImagingMod
                         Derived(
                             size / magnified.value,
                             DerivedSource.PATH,
-                            [*magnified.missing, *unbinned],
+                            [*magnified.missing, *unsure],
                         )
                     )
             if magnified:
@@ -230,8 +253,9 @@ def imaging(path: LightPathModel, pixel: float | None = None) -> list[ImagingMod
             objective.config is not None and objective.config.iris is not None
         )
         missing = ["the iris may have narrowed it"] if iris else []
+        missing += path.guessed(objective, "numerical_aperture")
         result.numerical_aperture = [Derived(aperture, DerivedSource.PATH, missing)]
-        wavelength = _emission(route)
+        wavelength, assumed_light = _emission(path, route)
         if any(LightRole.DEPLETION in edge.roles for edge in path.edges):
             missing = [*missing, "depletion makes it finer than diffraction"]
         if any(
@@ -243,7 +267,11 @@ def imaging(path: LightPathModel, pixel: float | None = None) -> list[ImagingMod
             missing = [*missing, "striped light can make it finer than diffraction"]
         if wavelength:
             result.resolution = [
-                Derived(0.61 * wavelength / aperture, DerivedSource.PATH, missing)
+                Derived(
+                    0.61 * wavelength / aperture,
+                    DerivedSource.PATH,
+                    [*missing, *assumed_light],
+                )
             ]
         engraved = (
             objective.nominal.magnification if objective and objective.nominal else None
@@ -260,6 +288,13 @@ def imaging(path: LightPathModel, pixel: float | None = None) -> list[ImagingMod
                     Derived(
                         pinhole.config.diameter / (stated.airy * airy * engraved),
                         DerivedSource.STATED,
+                        [
+                            *path.guessed(pinhole, "diameter", "PINHOLE_AIRY"),
+                            *path.guessed(
+                                objective, "magnification", "numerical_aperture"
+                            ),
+                            *([] if stated.wavelength else assumed_light),
+                        ],
                     )
                 )
     return results

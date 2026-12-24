@@ -20,7 +20,7 @@ have to be run to be understood is a plan, and belongs to whatever made the reco
 """
 
 import math
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from itertools import combinations, product
@@ -47,6 +47,7 @@ from recordkit.values import (
     Selected,
     Takes,
     along,
+    assumes,
     each_axis_once,
     lookups,
     meet,
@@ -629,11 +630,13 @@ def check_blocks(
     choices: Mapping[str, Mapping[str, frozenset[str]]],
     seeing: frozenset[str],
     refuse: Callable[[Hold], str | None] = lambda _: None,
+    stated: Iterable[Claim] = (),
 ) -> Iterator[tuple[LookupValue, Extent]]:
     """Hold a recording against the parts and axes there are; the lookups in it.
 
     `kinds` is what each part is, `choices` what its settings may name, `seeing` the parts that
-    can make data. `refuse` says why its instrument cannot have done a hold.
+    can make data. `refuse` says why its instrument cannot have done a hold. `stated` is what the
+    machine said of the whole recording.
     """
     for here in placed:
         try:
@@ -647,7 +650,47 @@ def check_blocks(
             _held_once(here)
         if isinstance(here.block, Routine):
             _all_took_part(here, here.block, kinds)
+        _assumes_nothing_known(here, stated)
     _made_once(placed, dataset)
+
+
+def _said(
+    settings: Iterable[PartSettings], stated: Iterable[Claim]
+) -> Iterator[tuple[tuple[str | None, str], AxisValue]]:
+    """Each thing said of a part, and its value."""
+    for one in settings:
+        for name, value in one.values().items():
+            yield (one.part, name), value
+    for claim in stated:
+        yield (claim.part, claim.about()), claim.value
+
+
+def _assumes_nothing_known(here: Placed, stated: Iterable[Claim]) -> None:
+    """Refuse an assumption where something around it knows better: the nearest to a read wins."""
+    if not isinstance(here.block, Hold | Read):
+        return
+    guessed = {
+        about
+        for about, value in _said(here.block.settings, here.block.stated)
+        if assumes(value)
+    }
+    if not guessed:
+        return
+    around = [
+        (outer.called(), _said(outer.block.settings, outer.block.stated))
+        for outer in here.up()
+        if isinstance(outer.block, Hold)
+    ]
+    for called, known in [
+        *around,
+        ("what is `stated` of all of it", _said((), stated)),
+    ]:
+        for (part, name), value in known:
+            if (part, name) in guessed and not assumes(value):
+                of = f" of {part!r}" if part else ""
+                raise ValueError(
+                    f"In the recording, {here.called()} only assumes `{name}`{of}, which {called} says: leave the assumption out."
+                )
 
 
 def _check_one(

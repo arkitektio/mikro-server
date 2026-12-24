@@ -5,7 +5,7 @@ from typing import Any
 import strawberry
 
 from devicekit.models import DetectorMode
-from devicekit.types import Setting
+from devicekit.types import Basis, Setting
 from kanne_server import scalars as kanne_scalars
 from lightpath.objects.types import OpticalSurface, Pose3D, Spectrum
 from optikit.imaging import Derived, DerivedSource, ImagingModel
@@ -47,6 +47,14 @@ class Nominal:
     bandwidth: kanne_scalars.Length | None = strawberry.field(
         default=None,
         description="How broad a source is: the full width at half maximum",
+    )
+    pulse_width: kanne_scalars.Duration | None = strawberry.field(
+        default=None,
+        description="How long a pulse is, of a laser that knows only one length, e.g. '650 ps'",
+    )
+    repetition_rate: kanne_scalars.Frequency | None = strawberry.field(
+        default=None,
+        description="How often a laser pulses that knows only one rate, e.g. '80 MHz'",
     )
     tunable: Spectrum | None = strawberry.field(
         default=None, description="The range a source can be tuned over"
@@ -106,6 +114,10 @@ class Nominal:
     modes: list[DetectorMode] | None = strawberry.field(
         default=None,
         description="The modes a detector or camera can work in. One: it can only ever work in that",
+    )
+    basis: list[Basis] | None = strawberry.field(
+        default=None,
+        description="How some of these are known. Those it does not name, the part or its maker says",
     )
 
 
@@ -347,7 +359,7 @@ class DerivedNumber:
     value: float = strawberry.field(description="The value")
     source: DerivedSource = strawberry.field(description="Where it came from")
     missing: list[str] = strawberry.field(
-        description="What was not stated and could change it; empty when complete"
+        description="What was not stated, or only assumed, and could change it; empty when complete"
     )
 
 
@@ -356,7 +368,7 @@ class DerivedLength:
     value: kanne_scalars.Length = strawberry.field(description="The value")
     source: DerivedSource = strawberry.field(description="Where it came from")
     missing: list[str] = strawberry.field(
-        description="What was not stated and could change it; empty when complete"
+        description="What was not stated, or only assumed, and could change it; empty when complete"
     )
 
 

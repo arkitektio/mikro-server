@@ -196,6 +196,7 @@ def _check(
             {**instrument.choices(), **can},
             instrument.listening(),
             instrument.refuse,
+            claims,
         )
         held = _look_up(organization, dataset, found)
         row.root = _dump(root)  # its lookups know their axes now
@@ -364,7 +365,27 @@ def lit_path(
         ):
             own.config["exposure"] = exposure.spelled()
     path = path.model_copy(update={"stated": [*_calibrated(readout)]})
-    return path_at(path, settled, readout.part, roles)
+    lit = path_at(path, settled, readout.part, roles)
+    if lit is not None:
+        lit.assume(_assumed(answers, readout))
+    return lit
+
+
+def _assumed(
+    answers: Mapping[str, Mapping[str, Answer]], readout: Readout
+) -> Iterator[tuple[str, str, str]]:
+    """What a path is calculated with that was only assumed: of which part, what, and why."""
+    said = [
+        (part, name, one) for part in answers for name, one in answers[part].items()
+    ]
+    said += [
+        (one.part or readout.part or "", one.kind.value, one.answer)
+        for one in readout.stated
+        if one.in_effect
+    ]
+    for part, name, answer in said:
+        if answer.known_by is KnownBy.ASSUMED:
+            yield part, name, answer.reason or ""
 
 
 def _calibrated(readout: Readout) -> Iterator[StatedPixelSize | StatedPinhole]:

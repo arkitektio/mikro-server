@@ -4,6 +4,7 @@ import strawberry
 from strawberry.experimental import pydantic
 
 from devicekit.types import (
+    Basis,
     ComponentGroup,
     ComponentState,
     Connection,
@@ -52,6 +53,9 @@ class HardwarePart:
     manufacturer: str | None = strawberry.field(description="Its maker")
     model: str | None = strawberry.field(description="The maker's model name")
     serial_number: str | None = strawberry.field(description="Its serial number")
+    basis: list[Basis] | None = strawberry.field(
+        description="How some of what it is, is known. What it does not name, the part or its maker says"
+    )
 
 
 @pydantic.type(

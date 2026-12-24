@@ -215,6 +215,53 @@ def test_depletion_is_no_diffraction_limit() -> None:
     assert path_ref(LightPathModel.model_validate(sent)) == path_ref(sted)
 
 
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_part_keeps_how_it_is_known(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """A guess fills a gap on a part, and goes when somebody knows."""
+    ctx = authenticated_context
+    guess = {"of": "pulseWidth", "knownBy": "ASSUMED", "reason": "a data sheet"}
+
+    async def laser(name: str, **nominal: object) -> dict:
+        dataset = await seed.create_array_dataset(ctx, name, axes=AXES, shapes=[[4, 4]])
+        path = {
+            "elements": [
+                {
+                    "id": "sted",
+                    "kind": "LASER",
+                    "identifiers": [{"scope": "UNIT", "value": "sted-1"}],
+                    "nominal": nominal,
+                }
+            ]
+        }
+        query = """
+            mutation State($input: StateRecordingInput!) {
+                stateRecording(input: $input) { recordedWith { lightPath { elements {
+                    nominal { pulseWidth basis { of knownBy reason } }
+                } } } }
+            }
+        """
+        said = {
+            "dataset": str(dataset.pk),
+            "recordedWith": {"kind": "LIGHT_PATH", "lightPath": path},
+        }
+        told = await _run(ctx, query, {"input": said})
+        (element,) = told["stateRecording"]["recordedWith"]["lightPath"]["elements"]
+        return element["nominal"]
+
+    first = await laser("first", pulseWidth="650 ps", basis=[guess])
+    assert first["pulseWidth"] == "650 ps"
+    assert first["basis"] == [guess | {"of": "pulse_width"}]
+    assert await laser("second", pulseWidth="300 ps") == {
+        "pulseWidth": "300 ps",
+        "basis": None,
+    }
+    third = await laser("third", pulseWidth="650 ps", basis=[guess])
+    assert third == {"pulseWidth": "300 ps", "basis": None}
+
+
 def test_light_that_is_only_collected_has_no_resolution() -> None:
     """A two-photon image: scanned, but the light does not go back through the scanner."""
 

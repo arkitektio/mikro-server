@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from enum import Enum
 from typing import Annotated, Any, Literal
 
@@ -18,11 +18,13 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    PrivateAttr,
     TypeAdapter,
     field_validator,
     model_validator,
 )
 
+from devicekit.known import Grounded
 from devicekit.models import DetectorMode, SettingModel, canonical
 from kanne_server import quantities
 from lightpath.objects.models import Pose3DModel, SpectrumModel, Surfaces
@@ -61,20 +63,26 @@ class IdentifierModel(_Model):
 Modes = Annotated[list[DetectorMode], Field(min_length=1)]
 
 
-class SourceNominal(_Model):
+class _Nominal(Grounded):
+    model_config = ConfigDict(extra="forbid")
+
+
+class SourceNominal(_Nominal):
     wavelength: quantities.Length | None = None
     bandwidth: quantities.Length | None = None  # full width at half maximum
+    pulse_width: quantities.Duration | None = None  # of a laser that has only one
+    repetition_rate: quantities.Frequency | None = None
     tunable: SpectrumModel | None = None
     lamp_type: str | None = None
 
 
-class LensNominal(_Model):
+class LensNominal(_Nominal):
     focal_length: quantities.Length | None = None
     numerical_aperture: Positive | None = None
     magnification: Positive | None = None  # a camera adapter: 0.7
 
 
-class ObjectiveNominal(_Model):
+class ObjectiveNominal(_Nominal):
     magnification: Positive | None = None  # engraved
     design_tube_length: quantities.Length | None = None
     numerical_aperture: Positive | None = None
@@ -82,36 +90,36 @@ class ObjectiveNominal(_Model):
     working_distance: quantities.Length | None = None
 
 
-class FilterNominal(_Model):
+class FilterNominal(_Nominal):
     bands: list[SpectrumModel] | None = None
 
 
-class SplitterNominal(_Model):
+class SplitterNominal(_Nominal):
     reflects: Fraction | None = None
 
 
-class CameraNominal(_Model):
+class CameraNominal(_Nominal):
     pixel_size: quantities.Length | None = None
     width: int | None = None
     height: int | None = None
     modes: Modes | None = None
 
 
-class DetectorNominal(_Model):
+class DetectorNominal(_Nominal):
     elements: Annotated[int, Field(ge=1)] | None = None  # 32: an Airyscan
     modes: Modes | None = None
 
 
-class WaveplateNominal(_Model):
+class WaveplateNominal(_Nominal):
     retardance: float | None = None  # waves
 
 
-class PhasePlateNominal(_Model):
+class PhasePlateNominal(_Nominal):
     retardance: float | None = None  # waves: a phase ring's
     vortex_charge: int | None = None  # turns of phase around the axis: a doughnut beam
 
 
-class DisperserNominal(_Model):
+class DisperserNominal(_Nominal):
     line_spacing: quantities.Length | None = None  # a grating's
     free_spectral_range: quantities.Frequency | None = None  # an etalon's
 
@@ -447,7 +455,7 @@ Element = Annotated[
 ]
 
 #: What a part of each kind can be sold as; a kind not listed has no nominal values.
-NOMINAL_BY_KIND: dict[str, type[_Model]] = {
+NOMINAL_BY_KIND: dict[str, type[_Nominal]] = {
     PathElementKind.LASER.value: SourceNominal,
     PathElementKind.LAMP.value: SourceNominal,
     PathElementKind.LENS.value: LensNominal,
@@ -568,6 +576,38 @@ class LightPathModel(_Model):
     elements: list[Element] = Field(min_length=1)
     edges: list[PathEdgeModel] = Field(default_factory=list)
     stated: list[Stated] = Field(default_factory=list)
+    #: Settings and claims it was made with that were only assumed, by part and name, and why.
+    _assumed: dict[tuple[str, str], str] = PrivateAttr(default_factory=dict)
+
+    def assume(self, assumed: Iterable[tuple[str, str, str]]) -> None:
+        """Keep what was only assumed of its parts, for what is calculated from it."""
+        self._assumed = {(part, name): why for part, name, why in assumed}
+
+    def guessed(self, element: Any, *names: str) -> list[str]:  # noqa: ANN401 -- any element
+        """Which of these of an element were only assumed, each as a sentence.
+
+        That it was in the beam at all counts too, and so does what a changer around it had there.
+        """
+        nominal = getattr(element, "nominal", None)
+        found = nominal.assumed(*names) if nominal is not None else {}
+        for name in names:
+            if (element.id, name) in self._assumed:
+                found[name] = self._assumed[element.id, name]
+        called = element.label or element.id
+        told = [
+            f"only assumed: the {name.replace('_', ' ').lower()} of {called!r} ({why})"
+            for name, why in found.items()
+        ]
+        # Itself, and each changer it is in.
+        around = [
+            one for one in self.walk() if any(held is element for held in _held(one))
+        ]
+        for one in around:
+            for name in ("in_beam", "slot"):
+                why = self._assumed.get((one.id, name))
+                if why is not None:
+                    told.append(f"only assumed: {called!r} was in the beam ({why})")
+        return told
 
     @model_validator(mode="after")
     def _names_resolve(self) -> LightPathModel:

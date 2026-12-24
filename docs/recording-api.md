@@ -71,6 +71,41 @@ do: [
 - **The `SAMPLE` in a light path** is where the light went. It has an id, and no name and no settings. What was
   kept around it, such as 37 °C, is the stage's.
 
+## How it is known, and why
+
+Any value can say how it is known, with `knownBy`, and why, with `reason`:
+
+| `knownBy` | Means | `reason` |
+| --- | --- | --- |
+| `SET` | the instrument was told so | if there is something to say |
+| `MEASURED` | a sensor read it | if there is something to say |
+| `INFERRED` | it was worked out from other values in the file | needed: from which |
+| `ASSUMED` | it was taken from elsewhere | needed: from where |
+| left out | nobody said | none |
+
+```graphql
+every: { kind: CONSTANT, quantity: "25 ns", knownBy: INFERRED, reason: "one over the 40 MHz the pulse picker passed" }
+```
+
+What a part is has the same, in a list beside its values. What `basis` does not name, the part or its maker
+says:
+
+```graphql
+{ kind: LASER, id: "sted-775"
+  nominal: { wavelength: "775 nm", pulseWidth: "650 ps"
+             basis: [{ of: "pulseWidth", knownBy: ASSUMED, reason: "the maker's application note, not this laser's data sheet" }] } }
+```
+
+Three rules hold for what is `ASSUMED`:
+
+- **It never wins.** Inside a `HOLD`, or a dataset, that says a value for sure, assuming another is refused.
+  On a part it fills a gap and replaces nothing, unless a person says so.
+- **It is passed on.** A `SUM` is as sure as its least sure value. What `imaging` calculates from an assumption
+  lists it in `missing`, and comes after everything that was stated.
+- **It is shown.** `recordingAt` answers with `knownBy` and `reason`.
+
+Assume only with a source for exactly this part. Without one, leave the value out: not known is an answer too.
+
 ## The blocks
 
 | Block | Says |

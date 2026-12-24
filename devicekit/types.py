@@ -3,7 +3,7 @@
 import strawberry
 from strawberry.experimental import pydantic
 
-from devicekit import models
+from devicekit import known, models
 from kanne_server import scalars as kanne_scalars
 
 
@@ -23,6 +23,20 @@ class Setting:
     text: str | None = strawberry.field(default=None, description="The value as text")
     flag: bool | None = strawberry.field(
         default=None, description="The value as a flag"
+    )
+
+
+@pydantic.type(
+    known.BasisModel,
+    name="NominalBasis",
+    description="How one nominal value is known, where it was not read off the part",
+)
+class Basis:
+    of: str = strawberry.field(description="Which value, e.g. 'pulse_width'")
+    known_by: known.KnownBy = strawberry.field(description="How it is known")
+    reason: str | None = strawberry.field(
+        default=None,
+        description="Why it is known like that: what it was worked out from, or where it was taken from",
     )
 
 

@@ -112,6 +112,10 @@ class AxisValueInput:
         default=None,
         description="How it is known. In PIECES and a SUM it holds for every part that does not say so itself. Left out: nobody said. A setting both set and measured is stated as measured",
     )
+    reason: str | None = strawberry.field(
+        default=None,
+        description="Why it is known like that. What is INFERRED or ASSUMED has one: what it was worked out from, or where it was taken from",
+    )
 
 
 @strawberry.input(description="One part of the dataset, and what a setting was there")

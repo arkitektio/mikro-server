@@ -12,6 +12,7 @@ from django.db.models import Count, Q
 
 from core import enums, models
 from core.creation import app_identifier_of
+from devicekit.known import written_over
 from optikit.flat import flat_graph
 from optikit.imaging import ImagingModel, imaging
 from optikit.path import (
@@ -70,14 +71,14 @@ def describe_part(part: models.Part, facts: dict[str, Any], *, pin: bool) -> boo
         if value is None:
             continue
         if name in GROUPS:
-            held = dict(getattr(part, name) or {})
             fresh = {
                 key: item
                 for key, item in value.items()
                 if pin or f"{name}.{key}" not in pinned
             }
-            pinned |= {f"{name}.{key}" for key in fresh} if pin else set()
-            value = {**held, **fresh}
+            own = fresh.keys() - {"basis"}
+            pinned |= {f"{name}.{key}" for key in own} if pin else set()
+            value = written_over(getattr(part, name) or {}, fresh, own if pin else ())
         elif pin:
             pinned.add(name)
         elif name in pinned:
@@ -152,7 +153,7 @@ def named(parts: Parts, identifiers: Iterable[IdentifierModel]) -> list[models.P
 
 
 def fill(element: Any, parts: Parts) -> None:  # noqa: ANN401 -- any path element
-    """Complete an element's nominal values from its parts; a part wins over the file."""
+    """Complete an element's nominal values from its parts; a part wins over the file, but for what it only assumes."""
     member = NOMINAL_BY_KIND.get(element.kind.value)
     if member is None:
         return
@@ -161,7 +162,12 @@ def fill(element: Any, parts: Parts) -> None:  # noqa: ANN401 -- any path elemen
         known = element.nominal.model_dump(mode="json", exclude_none=True)
     for part in reversed(named(parts, element.identifiers)):
         for source in (part.alias, part) if part.alias else (part,):
-            known |= source.nominal or {}
+            certain = {
+                name.removeprefix("nominal.")
+                for name in source.pinned
+                if name.startswith("nominal.")
+            }
+            known = written_over(known, source.nominal or {}, certain)
     element.nominal = member.model_validate(known) if known else None
 
 

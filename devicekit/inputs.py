@@ -3,7 +3,7 @@
 import strawberry
 from strawberry.experimental import pydantic
 
-from devicekit import models
+from devicekit import known, models
 from kanne_server import scalars as kanne_scalars
 
 
@@ -27,6 +27,24 @@ class SettingInput:
     )
     flag: bool | None = strawberry.field(
         default=None, description="The value as a flag, e.g. shutter open"
+    )
+
+
+@pydantic.input(
+    known.BasisModel,
+    name="NominalBasisInput",
+    description="How one nominal value is known, where it was not read off the part",
+)
+class BasisInput:
+    of: str = strawberry.field(
+        description="Which of the values beside it, by its name, e.g. 'pulseWidth'"
+    )
+    known_by: known.KnownBy = strawberry.field(
+        description="How it is known: MEASURED, INFERRED or ASSUMED. Never SET: what a part was set to belongs in the recording"
+    )
+    reason: str | None = strawberry.field(
+        default=None,
+        description="Why it is known like that. What is INFERRED or ASSUMED has one: what it was worked out from, or where it was taken from",
     )
 
 

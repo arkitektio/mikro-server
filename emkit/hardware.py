@@ -11,6 +11,7 @@ from typing import Annotated, Any, Literal
 import strawberry
 from pydantic import ConfigDict, Discriminator, Field, model_validator
 
+from devicekit.known import Grounded
 from devicekit.models import (
     ComponentModel,
     DetectorMode,
@@ -75,7 +76,7 @@ class DetectorType(str, Enum):
 Energy = Annotated[quantities.GenericQuantity | None, measuring("0.7 eV")]
 
 
-class HardwareBaseModel(ComponentModel):
+class HardwareBaseModel(ComponentModel, Grounded):
     """A part's identity: its id, maker, model and serial number."""
 
     model_config = ConfigDict(extra="forbid")

@@ -6,6 +6,7 @@ from strawberry.experimental import pydantic
 
 from core.input_unions import parse_union_member, prose_errors, union_member_input
 from devicekit.inputs import (
+    BasisInput,
     ComponentGroupInput,
     ComponentStateInput,
     ConnectionInput,
@@ -52,6 +53,10 @@ class HardwareInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Its serial number"
+    )
+    basis: list[BasisInput] | None = strawberry.field(
+        default=None,
+        description="How some of what it is, is known. What it does not name, the part or its maker says",
     )
     emitter: EmitterType | None = strawberry.field(
         default=None, description="(SOURCE) How it frees its electrons"
@@ -123,8 +128,8 @@ class HardwareInput:
         """The member `kind` selects, strictly."""
         supplied = {name: getattr(self, name) for name in _WIRE_FIELDS}
         data = {name: value for name, value in supplied.items() if value is not None}
-        if "settings" in data:
-            data["settings"] = [item.to_pydantic() for item in data["settings"]]
+        for name in data.keys() & {"settings", "basis"}:
+            data[name] = [item.to_pydantic() for item in data[name]]
         return parse_union_member(
             dict(hardware.HARDWARE_MEMBERS), data, noun="EM component"
         )
