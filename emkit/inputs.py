@@ -13,6 +13,7 @@ from devicekit.inputs import (
     DeviceStateInput,
     SettingInput,
 )
+from devicekit.models import DetectorMode
 from emkit import hardware, models, recorded
 from emkit.hardware import (
     Aberration,
@@ -92,6 +93,10 @@ class HardwareInput:
     pixel_size: kanne_scalars.Length | None = strawberry.field(
         default=None,
         description="(DETECTOR) The physical pixel on the chip, e.g. '5 um'. Not the image's pixel size: that is an edge",
+    )
+    modes: list[DetectorMode] | None = strawberry.field(
+        default=None,
+        description="(DETECTOR) The modes it can work in. One: it can only ever work in that. Empty: not stated",
     )
     max_tilt: kanne_scalars.Angle | None = strawberry.field(
         default=None, description="(STAGE) How far it tilts, e.g. '70 deg'"

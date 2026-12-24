@@ -10,13 +10,14 @@ import strawberry
 from core.input_unions import union_member_input
 from core.inputs import SliceInput
 from ctkit.inputs import CtRecordingInput
+from devicekit.models import DetectorMode
 from emkit.inputs import EmRecordingInput
 from emkit.models import Signal
 from kanne_server import scalars
 from mrkit.inputs import MrRecordingInput
 from optikit.inputs import LightPathInput
 from optikit.path import LightRole
-from recordkit.blocks import BLOCK_MEMBERS, BlockKind, BlockOrder
+from recordkit.blocks import BLOCK_MEMBERS, BlockKind, BlockOrder, Combination
 from recordkit.claims import ClaimKind
 from recordkit.instruments import INSTRUMENT_MEMBERS, InstrumentKind
 from recordkit.settings import SETTINGS, SETTINGS_MEMBERS, SettingsKind
@@ -137,6 +138,7 @@ _SAID = {
     "inner_diameter": "Up to where a ring blocks the light",
     "angle": "How it was turned, or which way a modulator's stripes run. A gantry's, for projections, runs along their axis",
     "phase": "How far its stripes were shifted; 360 deg is from one to the next",
+    "mode": f"What made it report: {', '.join(mode.value for mode in DetectorMode)}. One of the `modes` its part has, where those are known; a part that has only one need not say it",
     "gain": "Its gain",
     "offset": "Its offset",
     "voltage": "Its voltage: a detector's, or what a source or a tube accelerated through, e.g. '300 kV', or what a cell was held at, e.g. '-70 mV'",
@@ -178,7 +180,6 @@ _SAID = {
     "signal": f"What it heard: {', '.join(signal.value for signal in Signal)}",
     "inner_angle": "The smallest scattering angle it collected",
     "outer_angle": "The largest scattering angle it collected",
-    "counting": "Whether it counted single electrons",
     "tilt": "Its own tilt: a mirror's, a gantry's, or a stage's first (alpha). Not the angle the light met the sample at: a machine that says so makes a claim, in `stated`",
     "second_tilt": "Its second tilt (beta)",
     "rotation": "How it was turned in its plane",
@@ -253,6 +254,10 @@ class RecordingBlockInput:
     do: list["RecordingBlockInput"] | None = strawberry.field(
         default=None, description="(LOOP, HOLD, BLOCK) The blocks in it"
     )
+    combined: Combination | None = strawberry.field(
+        default=None,
+        description="(LOOP, HOLD, BLOCK) How the reads in it became one value, where several made the same data: the turns of a loop the data does not show, or several detectors. Only what was done before the data was there; what was calculated from it later is a dataset of its own. Left out: nobody said",
+    )
     over: list[SliceInput] | None = strawberry.field(
         default=None,
         description="(LOOP) The axes it runs over, the slowest first, and which of their positions. Or, when the data does not show it, a `name` or `times`",
@@ -304,10 +309,6 @@ class RecordingBlockInput:
     measured_at: AxisValueInput | None = strawberry.field(
         default=None,
         description="(READ) When each readout really began, counted from the recording's `startedAt`, whatever is around it. It wins over what the blocks add up to",
-    )
-    combined: bool | None = strawberry.field(
-        default=None,
-        description="(READ) True when the data adds up what several detectors saw. Otherwise two detectors cannot have made the same data",
     )
 
 

@@ -6,7 +6,15 @@ import pytest
 
 from core.logic.recording import lit_path
 from optikit.path import LightPathModel, LightRole
-from recordkit.blocks import MAX_BLOCKS, Placed, check_blocks, over, place, stored_block
+from recordkit.blocks import (
+    MAX_BLOCKS,
+    Combination,
+    Placed,
+    check_blocks,
+    over,
+    place,
+    stored_block,
+)
 from recordkit.reading import HeldRelation, Readout, readouts
 from recordkit.route import path_at
 from recordkit.settings import Settled
@@ -116,6 +124,11 @@ C1: dict[str, Any] = {"into": [cut("c", 1, 2)]}
         (loop("t", do=[read()], every=q("1 s"), ordered=False), "`starts`"),
         (loop("t", do=[read()], every=q("0 s")), "time that passed"),
         (loop("t", do=[read()], every=q("1 mW")), "like '1 s'"),
+        (loop("t", do=[read()], combined="MEAN"), "keeps its turns apart"),
+        (
+            group("TOGETHER", laser("blue", duration=q("1 s")), combined="SUM"),
+            "nothing in it was read",
+        ),
         (read(duration=q("-1 s")), "time that passed"),
         (read("blue"), "does not make data"),
         (laser("blue", duration=q("1 s"), at=listed("t", 1, 2)), "60 along t"),
@@ -159,13 +172,21 @@ def test_two_holds_together_are_at_different_times() -> None:
 
 
 def test_two_detectors_make_the_same_data_only_when_it_says_so() -> None:
-    def both(**more: Any) -> dict:
-        reads = [read(part, **FRAME, **C0, **more) for part in ("camera", "other")]
-        return loop("t", "z", do=reads, how="TOGETHER")
-
+    reads = [read(part, **FRAME, **C0) for part in ("camera", "other")]
     with pytest.raises(ValueError, match="made the same data"):
-        checked(both())
-    checked(both(combined=True))
+        checked(loop("t", "z", do=reads, how="TOGETHER"))
+    # However far around both of them it is said.
+    summed = group("TOGETHER", *reads, combined="SUM")
+    checked(loop("t", "z", do=[summed]))
+    checked(
+        loop(
+            "t", "z", do=[laser("blue", do=[group("TOGETHER", *reads)], combined="SUM")]
+        )
+    )
+    # Around one of them it says nothing of the other.
+    alone = group("UNKNOWN", reads[0], combined="SUM")
+    with pytest.raises(ValueError, match="made the same data"):
+        checked(loop("t", "z", do=[alone, reads[1]], how="TOGETHER"))
     # One detector may add to its own data, and nobody has to know which made what.
     checked(loop("t", "z", do=[read(**FRAME, **C0), read(**FRAME, **C0)]))
     checked(group("UNKNOWN", read("camera"), read("other")))
@@ -260,6 +281,13 @@ def test_a_loop_the_data_does_not_show_is_one_readout() -> None:
     (second,) = at(root, stripe=1)
     assert second.start == pytest.approx(0.02)
     assert number(second, "slm", "phase") == 120
+
+
+def test_a_loop_the_data_does_not_show_says_what_became_of_its_turns() -> None:
+    line = loop(do=[read()], times=8, combined="MEAN")
+    line.pop("over")
+    root = checked(loop("t", "z", "y", "x", do=[line]))
+    assert root[1].block.combined is Combination.MEAN  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def test_an_echo_is_told_by_its_middle() -> None:

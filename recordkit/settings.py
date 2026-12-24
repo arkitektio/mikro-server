@@ -16,6 +16,7 @@ from typing import Annotated, Any, Literal, Optional
 import strawberry
 from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
+from devicekit.models import DetectorMode
 from emkit.models import Signal
 from kanne_server import scalars
 from recordkit.values import (
@@ -121,6 +122,8 @@ _FLAG = Takes(flag=True)
 _LENGTH, _TIME, _ANGLE = scalars.Length, scalars.Duration, scalars.Angle
 
 IN_BEAM, SLOT, OPEN = "in_beam", "slot", "open"
+MODE = "mode"
+_MODES = Takes(text=True, choices=frozenset(mode.value for mode in DetectorMode))
 
 _SOURCE = {
     "wavelength": _quantity(_LENGTH, "wavelength"),
@@ -128,6 +131,7 @@ _SOURCE = {
     "intensity": _number("intensity", least=0, most=1),
 }
 _DETECTOR = {
+    MODE: Setting(_MODES, (MODE,)),
     "gain": _number("gain"),
     "offset": _number("offset"),
     "voltage": _quantity(scalars.ElectricPotential, "voltage"),
@@ -246,7 +250,7 @@ _EM: dict[SettingsKind, dict[str, Setting]] = {
         "signal": Setting(Takes(text=True, choices=frozenset(s.value for s in Signal))),
         "inner_angle": _quantity(_ANGLE),
         "outer_angle": _quantity(_ANGLE),
-        "counting": Setting(_FLAG),
+        MODE: Setting(_MODES),
     },
     SettingsKind.EM_STAGE: {
         **{axis: _quantity(_LENGTH) for axis in ("x", "y", "z")},
@@ -389,7 +393,8 @@ def check(
 ) -> dict[str, Checked]:
     """Every setting, held against the axes there are and what the setting takes.
 
-    `choices` are the names a text setting may say: the slots of a changer.
+    `choices` are the names a text setting may say: the slots of a changer, the modes of a
+    detector.
     """
     done: dict[str, Checked] = {}
     for name, setting, value in settings.stated():

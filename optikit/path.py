@@ -23,7 +23,7 @@ from pydantic import (
     model_validator,
 )
 
-from devicekit.models import SettingModel, canonical
+from devicekit.models import DetectorMode, SettingModel, canonical
 from kanne_server import quantities
 from lightpath.objects.models import Pose3DModel, SpectrumModel, Surfaces
 
@@ -56,6 +56,9 @@ class IdentifierModel(_Model):
 
 
 # ---- Nominal: what a piece is sold as ----
+
+#: The modes a detector can work in. One: it can only ever work in that.
+Modes = Annotated[list[DetectorMode], Field(min_length=1)]
 
 
 class SourceNominal(_Model):
@@ -91,10 +94,12 @@ class CameraNominal(_Model):
     pixel_size: quantities.Length | None = None
     width: int | None = None
     height: int | None = None
+    modes: Modes | None = None
 
 
 class DetectorNominal(_Model):
     elements: Annotated[int, Field(ge=1)] | None = None  # 32: an Airyscan
+    modes: Modes | None = None
 
 
 class WaveplateNominal(_Model):
@@ -136,6 +141,7 @@ class GateModel(_Model):
 
 
 class DetectorConfig(_Model):
+    mode: DetectorMode | None = None
     exposure: quantities.Duration | None = None
     gain: float | None = None
     offset: float | None = None

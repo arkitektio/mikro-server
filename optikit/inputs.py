@@ -5,6 +5,7 @@ from pydantic import model_validator
 from strawberry.experimental import pydantic
 
 from devicekit.inputs import DeviceStateInput, SettingInput
+from devicekit.models import DetectorMode
 from kanne_server import scalars as kanne_scalars
 from lightpath.inputs.models import LightpathGraphInputModel
 from lightpath.inputs.types import (
@@ -231,7 +232,7 @@ class PartIdentifierInput:
 
 
 @strawberry.input(
-    description="What a piece is sold as. Only the fields its kind has: LASER and LAMP wavelength/bandwidth/tunable/lampType; LENS focalLength/numericalAperture/magnification; OBJECTIVE magnification/designTubeLength/numericalAperture/immersion/workingDistance; FILTER bands; BEAM_SPLITTER reflects; WAVEPLATE retardance; PHASE_PLATE retardance/vortexCharge; DISPERSER lineSpacing/freeSpectralRange; DETECTOR elements; CCD pixelSize/width/height"
+    description="What a piece is sold as. Only the fields its kind has: LASER and LAMP wavelength/bandwidth/tunable/lampType; LENS focalLength/numericalAperture/magnification; OBJECTIVE magnification/designTubeLength/numericalAperture/immersion/workingDistance; FILTER bands; BEAM_SPLITTER reflects; WAVEPLATE retardance; PHASE_PLATE retardance/vortexCharge; DISPERSER lineSpacing/freeSpectralRange; DETECTOR elements/modes; CCD pixelSize/width/height/modes"
 )
 class NominalInput:
     wavelength: kanne_scalars.Length | None = strawberry.field(
@@ -296,6 +297,10 @@ class NominalInput:
         default=None,
         description="How many detectors are read as this one: 32 for an Airyscan",
     )
+    modes: list[DetectorMode] | None = strawberry.field(
+        default=None,
+        description="The modes a detector or camera can work in. One: it can only ever work in that",
+    )
 
 
 @strawberry.input(description="When a detector counted, within each laser period")
@@ -309,7 +314,7 @@ class DetectorGateInput:
 
 
 @strawberry.input(
-    description="How an element was set. Only the fields its kind has: LASER and LAMP wavelength/power/intensity/repetitionRate/pulseWidth/pulseDelay; FILTER band/transmission; DETECTOR and CCD exposure/gain/offset/voltage/binning/gate/deadTime/timeResolution; SCANNER zoom/dwellTime/averaging/bidirectional; OBJECTIVE focus/correctionCollar/iris; PINHOLE and APERTURE diameter/innerDiameter; POLARIZER and WAVEPLATE angle; MODULATOR period/angle/phase/frequency; STAGE position; SAMPLE temperature/humidity/co2; CUSTOM settings"
+    description="How an element was set. Only the fields its kind has: LASER and LAMP wavelength/power/intensity/repetitionRate/pulseWidth/pulseDelay; FILTER band/transmission; DETECTOR and CCD mode/exposure/gain/offset/voltage/binning/gate/deadTime/timeResolution; SCANNER zoom/dwellTime/averaging/bidirectional; OBJECTIVE focus/correctionCollar/iris; PINHOLE and APERTURE diameter/innerDiameter; POLARIZER and WAVEPLATE angle; MODULATOR period/angle/phase/frequency; STAGE position; SAMPLE temperature/humidity/co2; CUSTOM settings"
 )
 class ElementConfigInput:
     wavelength: kanne_scalars.Length | None = strawberry.field(
@@ -336,6 +341,10 @@ class ElementConfigInput:
     )
     transmission: float | None = strawberry.field(
         default=None, description="Fraction let through, 0-1"
+    )
+    mode: DetectorMode | None = strawberry.field(
+        default=None,
+        description="The mode a detector worked in, of those it has",
     )
     exposure: kanne_scalars.Duration | None = strawberry.field(
         default=None, description="Exposure"

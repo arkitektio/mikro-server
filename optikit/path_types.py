@@ -4,6 +4,7 @@ from typing import Any
 
 import strawberry
 
+from devicekit.models import DetectorMode
 from devicekit.types import Setting
 from kanne_server import scalars as kanne_scalars
 from lightpath.objects.types import OpticalSurface, Pose3D, Spectrum
@@ -102,6 +103,10 @@ class Nominal:
         default=None,
         description="How many detectors are read as this one: 32 for an Airyscan",
     )
+    modes: list[DetectorMode] | None = strawberry.field(
+        default=None,
+        description="The modes a detector or camera can work in. One: it can only ever work in that",
+    )
 
 
 @strawberry.type(description="When a detector counted, within each laser period")
@@ -142,6 +147,10 @@ class ElementConfig:
     )
     transmission: float | None = strawberry.field(
         default=None, description="Fraction let through, 0-1"
+    )
+    mode: DetectorMode | None = strawberry.field(
+        default=None,
+        description="The mode a detector worked in, of those it has",
     )
     exposure: kanne_scalars.Duration | None = strawberry.field(
         default=None, description="Exposure"

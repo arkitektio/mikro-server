@@ -70,11 +70,11 @@ _READ = (
                 stated { kind name part dependsOn value { ...Value } }
                 blocks {
                     __typename index parent kind where { axis start stop step } at { ...Value }
-                    ... on RecordedLoop { how over { axis start stop step } name times ordered
+                    ... on RecordedLoop { how combined over { axis start stop step } name times ordered
                         every { ...Value } starts { ...Value } }
-                    ... on RecordedHold { how role duration { ...Value }
+                    ... on RecordedHold { how combined role duration { ...Value }
                         settings { part kind settings { name dependsOn value { ...Value } } } }
-                    ... on RecordedRead { part gives into { axis start stop } combined
+                    ... on RecordedRead { part gives into { axis start stop }
                         duration { ...Value } measuredAt { ...Value } }
                 }
             }
@@ -86,7 +86,7 @@ _READ = (
                     lookup { dataset axes indices }
                 } }
                 lightPath {
-                    elements { id slot empty active { id } config { power exposure wavelength } }
+                    elements { id slot empty active { id } config { power exposure wavelength mode } }
                     edges { source target roles }
                 }
                 imaging { magnification { value } resolution { missing } }
@@ -421,6 +421,49 @@ async def test_a_depletion_beam_is_told_by_its_hold(
     }
     (confocal,) = (await _read(ctx, stack, c=1, y=0, x=0))["recordingAt"]
     assert "blue" not in {e["id"] for e in confocal["lightPath"]["elements"]}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_detector_works_in_a_mode_it_has(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """What a camera can do is its part's; what it did is the recording's."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+
+    def seen_by(*modes: str, **more: object) -> dict:
+        path = json.loads(json.dumps(WIDEFIELD))
+        path["lightPath"]["elements"][5] |= {"nominal": {"modes": modes}, **more}
+        return path
+
+    def movie(**settings: object) -> dict:
+        return read("left", settings=[of("CCD", "left", **settings)])
+
+    async def mode() -> str:
+        (readout,) = (await _read(ctx, stack, c=0))["recordingAt"]
+        met = {e["id"]: e for e in readout["lightPath"]["elements"]}
+        return met["left"]["config"]["mode"]
+
+    counting = movie(mode=constant(text="COUNTING"))
+    switchable = seen_by("INTEGRATING", "COUNTING")
+    await _state(ctx, stack, recordedWith=switchable, recording=counting)
+    assert await mode() == "COUNTING"
+
+    # An event camera is one whether or not the recording says so.
+    await _state(ctx, stack, recordedWith=seen_by("CHANGES"), recording=movie())
+    assert await mode() == "CHANGES"
+    assert "'COUNTING'" in await _refusal(ctx, stack, recording=counting)
+
+    # Also when it is a part of its own, that other datasets were recorded with too.
+    unit = {"identifiers": [{"scope": "UNIT", "value": "evk-4"}]}
+    known = seen_by("CHANGES", **unit)
+    assert "'COUNTING'" in await _refusal(
+        ctx, stack, recordedWith=known, recording=counting
+    )
+    await _state(ctx, stack, recordedWith=known, recording=movie())
+    assert await mode() == "CHANGES"
+    assert "at least 1" in await _refusal(ctx, stack, recordedWith=seen_by())
 
 
 @pytest.mark.django_db(transaction=True)
@@ -888,7 +931,7 @@ async def test_a_tilt_series_tilts_along_its_axis(
                     {"kind": "LENS", "id": "objective", "role": "OBJECTIVE"},
                     {"kind": "APERTURE", "id": "small", "diameter": "40 um"},
                     {"kind": "STAGE", "id": "stage", "cryo": True},
-                    {"kind": "DETECTOR", "id": "haadf"},
+                    {"kind": "DETECTOR", "id": "haadf", "modes": ["COUNTING"]},
                 ]
             },
         },
@@ -942,6 +985,8 @@ async def test_a_tilt_series_tilts_along_its_axis(
     assert "never smaller" in await _refusal(ctx, series, recording=wide)
     loud = read("haadf", settings=[ring(signal=constant(text="LOUD"))])
     assert "'LOUD'" in await _refusal(ctx, series, recording=loud)
+    summing = read("haadf", settings=[ring(mode=constant(text="INTEGRATING"))])
+    assert "'INTEGRATING'" in await _refusal(ctx, series, recording=summing)
 
 
 @pytest.mark.django_db(transaction=True)

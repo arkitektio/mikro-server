@@ -13,6 +13,7 @@ from pydantic import ConfigDict, Discriminator, Field, model_validator
 
 from devicekit.models import (
     ComponentModel,
+    DetectorMode,
     DeviceGraphModel,
     SettingModel,
     measuring,
@@ -141,6 +142,8 @@ class DetectorModel(HardwareBaseModel):
     kind: Literal[HardwareKind.DETECTOR] = HardwareKind.DETECTOR  # pyright: ignore[reportIncompatibleVariableOverride]
     detector_type: DetectorType | None = None
     pixel_size: quantities.Length | None = Field(None, gt=0)  # physical, on the chip
+    #: Those it can work in. One: only ever that. Empty: not stated.
+    modes: list[DetectorMode] = Field(default_factory=list)
 
 
 class StageModel(HardwareBaseModel):

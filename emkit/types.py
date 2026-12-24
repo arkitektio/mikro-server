@@ -3,6 +3,7 @@
 import strawberry
 from strawberry.experimental import pydantic
 
+from devicekit.models import DetectorMode
 from devicekit.types import (
     ComponentGroup,
     ComponentState,
@@ -148,6 +149,10 @@ class Detector(HardwarePart):
     )
     pixel_size: kanne_scalars.Length | None = strawberry.field(
         default=None, description="The physical pixel on the chip"
+    )
+    modes: list[DetectorMode] = strawberry.field(
+        default_factory=list,
+        description="The modes it can work in. One: it can only ever work in that. Empty: not stated",
     )
 
 

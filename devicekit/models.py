@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
+from enum import Enum
 from typing import Annotated, Any, Self
 
+import strawberry
 from pydantic import (
     BaseModel,
     BeforeValidator,
@@ -15,6 +18,21 @@ from pydantic import (
 )
 
 from kanne_server import quantities, scalars
+
+
+@strawberry.enum(
+    description="What makes a detector report. INTEGRATING: It adds up what arrived, and is read out. COUNTING: It counts photons or electrons one by one. CHANGES: Each pixel reports by itself, when what it sees gets brighter or darker: an event camera"
+)
+class DetectorMode(str, Enum):
+    INTEGRATING = "INTEGRATING"
+    COUNTING = "COUNTING"
+    CHANGES = "CHANGES"
+
+
+def only_mode(modes: Iterable[DetectorMode] | None) -> DetectorMode | None:
+    """The mode of a detector that has no other; None when it has, or nobody said."""
+    known = set(modes or ())
+    return known.pop() if len(known) == 1 else None
 
 
 def measuring(example: str) -> BeforeValidator:

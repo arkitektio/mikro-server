@@ -320,6 +320,9 @@ class RecordedBlock:
 @strawberry.type(description="Repeats what is in it")
 class RecordedLoop(RecordedBlock):
     how: blocks.BlockOrder = strawberry.field(description="How the blocks in it ran")
+    combined: blocks.Combination | None = strawberry.field(
+        description="How the reads in it that made the same data became one value. Null: nobody said, or none did"
+    )
     over: list[Slice] = strawberry.field(
         description="The axes it runs over, the slowest first. Empty for a loop the data does not show"
     )
@@ -345,6 +348,9 @@ class RecordedLoop(RecordedBlock):
 )
 class RecordedHold(RecordedBlock):
     how: blocks.BlockOrder = strawberry.field(description="How the blocks in it ran")
+    combined: blocks.Combination | None = strawberry.field(
+        description="How the reads in it that made the same data became one value. Null: nobody said, or none did"
+    )
     settings: list[HeldSettings] = strawberry.field(description="What was held")
     duration: AxisValue | None = strawberry.field(
         description="For how long. Null: as long as what is in it"
@@ -366,14 +372,14 @@ class RecordedRead(RecordedBlock):
     measured_at: AxisValue | None = strawberry.field(
         description="When each readout really began, counted from the recording's `startedAt`"
     )
-    combined: bool = strawberry.field(
-        description="Whether the data adds up what several detectors saw"
-    )
 
 
 @strawberry.type(description="Several blocks as one")
 class RecordedGroup(RecordedBlock):
     how: blocks.BlockOrder = strawberry.field(description="How the blocks in it ran")
+    combined: blocks.Combination | None = strawberry.field(
+        description="How the reads in it that made the same data became one value. Null: nobody said, or none did"
+    )
 
 
 def _optional(value: Any) -> Any:  # noqa: ANN401 -- any member of `AxisValue`, or none
@@ -409,6 +415,7 @@ def _block(placed: blocks.Placed) -> RecordedBlock:
         return RecordedLoop(
             **shared,
             how=block.how,
+            combined=block.combined,
             over=_slices(block.over),
             name=block.name,
             times=block.times,
@@ -420,6 +427,7 @@ def _block(placed: blocks.Placed) -> RecordedBlock:
         return RecordedHold(
             **shared,
             how=block.how,
+            combined=block.combined,
             settings=_held(block.settings),
             duration=_optional(block.duration),
             role=block.role,
@@ -433,9 +441,8 @@ def _block(placed: blocks.Placed) -> RecordedBlock:
             settings=_held(block.settings),
             duration=_optional(block.duration),
             measured_at=_optional(block.measured_at),
-            combined=block.combined,
         )
-    return RecordedGroup(**shared, how=block.how)
+    return RecordedGroup(**shared, how=block.how, combined=block.combined)
 
 
 @strawberry.type(

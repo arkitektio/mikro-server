@@ -15,6 +15,7 @@ from django.db import transaction
 from core import derived, models
 from core.logic import derivation_key
 from core.logic import light_path as light_path_logic
+from devicekit.models import only_mode
 from optikit.path import LightPathModel, LightRole, PathElementKind
 from recordkit.blocks import (
     AnyBlock,
@@ -33,7 +34,7 @@ from recordkit.instruments import (
 )
 from recordkit.reading import HeldPart, HeldRelation, Readout, readouts
 from recordkit.route import path_at
-from recordkit.settings import SOURCES, SettingsKind, Settled, settle
+from recordkit.settings import MODE, SOURCES, SettingsKind, Settled, settle
 from recordkit.values import Answer, Extent, LookupValue
 
 if TYPE_CHECKING:
@@ -98,7 +99,8 @@ def record(
             setattr(row, name, value)
         if row.started_at and row.ended_at and row.ended_at < row.started_at:
             raise ValueError("`endedAt` is not before `startedAt`.")
-        lookups = _check(organization, dataset, row)
+        can = recorded_with.choices() if recorded_with is not None else {}
+        lookups = _check(organization, dataset, row, can)
         row.save()
         models.RecordingLookup.objects.filter(recording=row).delete()
         models.RecordingLookup.objects.bulk_create(
@@ -147,9 +149,16 @@ def _only_what_was_there(path: LightPathModel) -> None:
 
 
 def _check(
-    organization: "Organization", dataset: models.ArrayDataset, row: models.Recording
+    organization: "Organization",
+    dataset: models.ArrayDataset,
+    row: models.Recording,
+    can: Mapping[str, Mapping[str, frozenset[str]]],
 ) -> list[models.ArrayDataset]:
-    """Hold everything said of a dataset together; the datasets its values are read from."""
+    """Hold everything said of a dataset together; the datasets its values are read from.
+
+    `can` is what was sent of what settings may name. What a part says by itself refuses
+    nothing: others share it, and somebody may still correct it.
+    """
     recorded = recorded_with_of(dataset)
     instrument = None if recorded is None else instrument_of(recorded)
     kinds = dict(instrument.named()) if instrument else {}
@@ -164,7 +173,11 @@ def _check(
         root = stored_block(row.root)
         placed = place(root, extent)
         found += check_blocks(
-            placed, extent, kinds, instrument.choices(), instrument.listening()
+            placed,
+            extent,
+            kinds,
+            {**instrument.choices(), **can},
+            instrument.listening(),
         )
         held = _look_up(organization, dataset, found)
         row.root = _dump(root)  # its lookups know their axes now
@@ -306,6 +319,9 @@ def lit_path(
         settled[element.id] = own = settle(kind, answers.get(element.id, {}))
         if kind in SOURCES and element.id in sources:
             own.on = element.id in lit or (None if element.id in perhaps else False)
+        only = only_mode(getattr(getattr(element, "nominal", None), "modes", None))
+        if only is not None:
+            own.config.setdefault(MODE, only.value)  # it can do no other
         exposure = readout.duration and readout.duration.scalar
         if (
             element.id == readout.part

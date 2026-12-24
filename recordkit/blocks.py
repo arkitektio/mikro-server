@@ -64,6 +64,17 @@ class BlockOrder(str, Enum):
     UNKNOWN = "UNKNOWN"
 
 
+@strawberry.enum(
+    description="How several reads became one value. SUM: Added up. MEAN: Averaged. MAX: The largest was kept. ROOT_SUM_OF_SQUARES: The root of their squares added up, as for the coils of an MR scanner. RECONSTRUCTED: No value is of one read: the image was solved from all of them, as from the lines of an MR scan, the angles of a CT, the stripes of a SIM"
+)
+class Combination(str, Enum):
+    SUM = "SUM"
+    MEAN = "MEAN"
+    MAX = "MAX"
+    ROOT_SUM_OF_SQUARES = "ROOT_SUM_OF_SQUARES"
+    RECONSTRUCTED = "RECONSTRUCTED"
+
+
 class _Block(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -83,6 +94,8 @@ class _Around(_Block):
 
     how: BlockOrder = BlockOrder.UNKNOWN
     do: list["Block"] = Field(default_factory=list)
+    #: How the reads in it that made the same data became one value.
+    combined: Combination | None = None
 
 
 class Loop(_Around):
@@ -106,6 +119,10 @@ class Loop(_Around):
         each_axis_once(self.over, "`over`")
         if not self.do:
             raise ValueError("A LOOP says what it repeats in `do`.")
+        if self.combined is not None and self.over:
+            raise ValueError(
+                "A LOOP over axes of the dataset keeps its turns apart: `combined` is for one the data does not show, or for the blocks in it."
+            )
         if self.every is not None and self.starts is not None:
             raise ValueError("A LOOP has `every` or `starts`, not both.")
         if self.every is not None and not self.ordered:
@@ -154,8 +171,6 @@ class Read(_Block):
     duration: AxisValue | None = None
     #: Counted from the recording's start, whatever is around it.
     measured_at: AxisValue | None = None
-    #: The data adds up what several detectors saw.
-    combined: bool = False
 
     @model_validator(mode="after")
     def _its_own(self) -> "Read":
@@ -382,6 +397,10 @@ def _check_one(
         raise ValueError(
             f"{block.part!r} does not make data; what does is {sorted(seeing)}."
         )
+    if getattr(block, "combined", None) is not None and not any(
+        isinstance(one.block, Read) for one in here.walk()
+    ):
+        raise ValueError("it is `combined`, but nothing in it was read.")
     held = block.settings if isinstance(block, Hold | Read) else []
     for settings in held:
         part, kind = settings.part, SettingsKind(settings.about).value
@@ -446,7 +465,7 @@ def _span(hold: Placed, together: Placed) -> tuple[float, float] | None:
 
 
 def _made_once(placed: list[Placed], dataset: Extent) -> None:
-    """Refuse two detectors that made the same data, unless it is said to be of both."""
+    """Refuse two detectors that made the same data, unless it is said how that was combined."""
     several = {axis for axis, positions in dataset.items() if len(positions) > 1}
     reads = [
         (one, one.block)
@@ -454,12 +473,21 @@ def _made_once(placed: list[Placed], dataset: Extent) -> None:
         if isinstance(one.block, Read) and one.block.part and several <= said(one)
     ]
     for (one, read), (other, other_read) in combinations(reads, 2):
-        if read.part == other_read.part or read.combined or other_read.combined:
+        if read.part == other_read.part or _combined(one, other):
             continue
         if all(meet(one.extent[axis], other.extent[axis]) for axis in dataset):
             raise ValueError(
-                f"In the recording, {one.called()} and {other.called()} made the same data: say which part each made with `into`, or that the data is `combined`."
+                f"In the recording, {one.called()} and {other.called()} made the same data: say which part each made with `into`, or on a block around both how they were `combined`."
             )
+
+
+def _combined(one: Placed, other: Placed) -> bool:
+    """Whether something around both says how what they read became one value."""
+    around = {id(here) for here in one.up()}
+    return any(
+        id(here) in around and getattr(here.block, "combined", None) is not None
+        for here in other.up()
+    )
 
 
 # ---- Times ----

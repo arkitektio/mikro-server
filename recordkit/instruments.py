@@ -14,11 +14,13 @@ import strawberry
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from ctkit.recorded import CtRecordingModel
+from devicekit.models import DetectorMode
+from emkit.hardware import DetectorModel
 from emkit.recorded import EmRecordingModel
 from mrkit.recorded import MrRecordingModel
-from optikit.path import Changer, LightPathModel, said
+from optikit.path import Camera, Changer, Detector, LightPathModel, said
 from recordkit.route import detectors
-from recordkit.settings import SLOT
+from recordkit.settings import MODE, SLOT
 from rigkit.recorded import RigRecordingModel
 
 
@@ -81,6 +83,11 @@ class Instrument(BaseModel, ABC):
         return self
 
 
+def _modes(modes: Iterable[DetectorMode] | None) -> dict[str, frozenset[str]]:
+    """What a detector's `mode` may say; anything, when nobody said what it can do."""
+    return {MODE: frozenset(mode.value for mode in modes)} if modes else {}
+
+
 class LightPathInstrument(Instrument):
     """A microscope."""
 
@@ -99,12 +106,16 @@ class LightPathInstrument(Instrument):
         return detectors(self.light_path)
 
     def choices(self) -> dict[str, dict[str, frozenset[str]]]:
-        """The slots of each changer."""
-        return {
-            element.id: {SLOT: frozenset(slot.name for slot in element.slots)}
-            for element in self.light_path.walk()
-            if isinstance(element, Changer) and element.slots is not None
-        }
+        """The slots of each changer, and the modes of each detector."""
+        named: dict[str, dict[str, frozenset[str]]] = {}
+        for element in self.light_path.walk():
+            if isinstance(element, Changer) and element.slots is not None:
+                named[element.id] = {
+                    SLOT: frozenset(slot.name for slot in element.slots)
+                }
+            elif isinstance(element, Camera | Detector) and element.nominal is not None:
+                named[element.id] = _modes(element.nominal.modes)
+        return named
 
 
 #: A part no kind fits has the same kind of settings on every instrument.
@@ -148,6 +159,14 @@ class EmInstrument(_Machine):
 
     kind: Literal[InstrumentKind.EM] = InstrumentKind.EM
     em: EmRecordingModel
+
+    def choices(self) -> dict[str, dict[str, frozenset[str]]]:
+        """The modes of each detector."""
+        return {
+            part.id: _modes(part.modes)
+            for part in self.em.hardware.components
+            if isinstance(part, DetectorModel)
+        }
 
 
 class CtInstrument(_Machine):
