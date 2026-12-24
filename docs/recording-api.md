@@ -147,16 +147,21 @@ A `ROUTINE` has a `name`, the `parts` that took part, and, where they are known,
 }
 ```
 
-One that kept running has what ran in its `do`, and finds a value every time:
+One that kept running has what ran in its `do`. Where it kept a part is a `HOLD`, as it always is: the
+routine says what worked by itself, the hold how the part was set. So whoever asks where the stage was for
+a frame is told.
 
 ```graphql
 {
   kind: ROUTINE
   name: "Focus lock"
   parts: ["stage", "autofocus"]
-  found: [{ kind: STAGE, part: "stage"
-            z: { kind: LIST, axes: ["t"], numbers: [909.7, 909.9, 910.2], unit: "um" } }]
-  do: [{ kind: LOOP, over: [{ axis: "t" }], do: [{ kind: READ, part: "camera", gives: ["y", "x"] }] }]
+  do: [{
+    kind: HOLD
+    settings: [{ kind: STAGE, part: "stage"
+                 z: { kind: LIST, axes: ["t"], numbers: [909.7, 909.9, 910.2], unit: "um" } }]
+    do: [{ kind: LOOP, over: [{ axis: "t" }], do: [{ kind: READ, part: "camera", gives: ["y", "x"] }] }]
+  }]
 }
 ```
 
