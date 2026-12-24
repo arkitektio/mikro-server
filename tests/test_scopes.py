@@ -9,6 +9,7 @@ from strawberry.http.temporal_response import TemporalResponse
 from strawberry.types import ExecutionResult
 
 from mikro_server.schema import schema
+from tests import seed
 
 MAKE_FOLDER = 'mutation { createFolder(input: {name: "scoped"}) { id } }'
 FOLDERS = "query { folders { id } }"
@@ -41,6 +42,25 @@ async def test_an_app_granted_reads_reads_and_writes_nothing(
     ).errors is None
     refused = await schema.execute(MAKE_FOLDER, context_value=_as("readertest"))
     assert _reason(refused) == "INSUFFICIENT_SCOPE"
+
+
+@pytest.mark.django_db
+@pytest.mark.asyncio
+async def test_making_a_lens_is_a_read(
+    authenticated_context: HttpContext, backend_stack: int
+) -> None:
+    dataset = await seed.create_array_dataset(authenticated_context)
+    made = await schema.execute(
+        "mutation Cut($input: CreateLensInput!) { createLens(input: $input) { id } }",
+        context_value=_as("readertest"),
+        variable_values={
+            "input": {
+                "dataset": str(dataset.pk),
+                "slices": [{"axis": "c", "start": 0, "stop": 1}],
+            }
+        },
+    )
+    assert made.errors is None, made.errors
 
 
 @pytest.mark.django_db

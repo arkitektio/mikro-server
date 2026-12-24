@@ -187,6 +187,17 @@ def mutation(
     )
 
 
+def lens_mutation(**kwargs: Any) -> strawberry.mutation:
+    """A mutation that answers the lens making a selection: a read, for whoever may see what it selects over.
+
+    A lens is a function of its container and its selection. The row only gives that an id, and changes
+    nothing anyone made.
+    """
+    return strawberry_django.mutation(
+        extensions=[AuthExtension(scopes=["mikro_read"])], **kwargs
+    )
+
+
 def access_mutation(**kwargs: Any) -> strawberry.mutation:
     """A mutation that hands out read credentials: a read, for whoever may see what it reads."""
     return kante.django_mutation(
@@ -1404,31 +1415,31 @@ class Mutation:
 
     # Lens
 
-    create_lens = mutation(
+    create_lens = lens_mutation(
         resolver=mutations.create_lens,
         description="The array lens making a selection over a dataset by slices: the one that exists for that selection, or a new one with its coordinate system and its edge back into the dataset's grid",
     )
-    create_table_lens = mutation(
+    create_table_lens = lens_mutation(
         resolver=mutations.create_table_lens,
         description="The lens keeping these windows of a table dataset's columns -- a coordinate (a region of space) or a numeric measurement (a gate, `area >= 50`): the one that exists, or a new one. It lives in the table's own space",
     )
-    create_sparse_lens = mutation(
+    create_sparse_lens = lens_mutation(
         resolver=mutations.create_sparse_lens,
         description="The lens keeping these windows of a sparse dataset's axes: the one that exists, or a new one. A subset of positions, never a re-indexing",
     )
-    create_fixture_lens = mutation(
+    create_fixture_lens = lens_mutation(
         resolver=mutations.create_fixture_lens,
         description="The lens keeping these windows of a fixture's own space -- a clip box: the one that exists, or a new one",
     )
-    create_mesh_lens = mutation(
+    create_mesh_lens = lens_mutation(
         resolver=mutations.create_mesh_lens,
         description="The lens keeping these windows of a mesh collection's own space: the one that exists, or a new one",
     )
-    create_network_lens = mutation(
+    create_network_lens = lens_mutation(
         resolver=mutations.create_network_lens,
         description="The lens keeping these windows of a network collection's own space: the one that exists, or a new one",
     )
-    create_annotation_lens = mutation(
+    create_annotation_lens = lens_mutation(
         resolver=mutations.create_annotation_lens,
         description="The lens keeping these windows of an annotation collection's drawing space: the one that exists, or a new one",
     )
