@@ -13,7 +13,7 @@ have to be run to be understood is a plan, and belongs to whatever made the reco
 """
 
 import math
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from itertools import combinations, product
@@ -29,7 +29,6 @@ from pydantic import (
     model_validator,
 )
 
-from optikit.path import LightRole
 from optikit.path import said as as_sent
 from recordkit.settings import PartSettings, Settings, SettingsKind, check
 from recordkit.values import (
@@ -61,6 +60,32 @@ class BlockKind(str, Enum):
     READ = "READ"
     BLOCK = "BLOCK"
     ROUTINE = "ROUTINE"
+
+
+@strawberry.enum(
+    description="What something was held for, as light has a role. A light source's. EXCITATION: Makes the sample emit; an MR scanner's, tips the magnetization into view. DEPLETION: Switches emission off again around the spot, as in STED. ACTIVATION: Switches fluorophores on to be excited: PALM, RESOLFT. MANIPULATION: Changes the sample instead of imaging it: bleaching, uncaging, optogenetics, ablation. ILLUMINATION: Is imaged itself. REFERENCE: Interferes with the light from the sample. FOCUS: Finds or holds the focus. An MR scanner's coil or gradients. REFOCUSING: Brings the spins back together for a spin echo. INVERSION, SATURATION_RECOVERY, T2_PREPARATION: Prepares the contrast before the excitation. FAT_SUPPRESSION, WATER_SUPPRESSION, SPATIAL_SATURATION: Takes a signal away. MAGNETIZATION_TRANSFER, TAGGING, LABELLING: Marks tissue, or blood. DIFFUSION: Weights the signal by how far water moved. SPOILING: Destroys what magnetization was left over"
+)
+class HoldRole(str, Enum):
+    EXCITATION = "EXCITATION"
+    DEPLETION = "DEPLETION"
+    ACTIVATION = "ACTIVATION"
+    MANIPULATION = "MANIPULATION"
+    ILLUMINATION = "ILLUMINATION"
+    REFERENCE = "REFERENCE"
+    FOCUS = "FOCUS"
+    # An MR scanner's. The preparations are named as `mrkit` names them.
+    REFOCUSING = "REFOCUSING"
+    INVERSION = "INVERSION"
+    SATURATION_RECOVERY = "SATURATION_RECOVERY"
+    T2_PREPARATION = "T2_PREPARATION"
+    FAT_SUPPRESSION = "FAT_SUPPRESSION"
+    WATER_SUPPRESSION = "WATER_SUPPRESSION"
+    MAGNETIZATION_TRANSFER = "MAGNETIZATION_TRANSFER"
+    SPATIAL_SATURATION = "SPATIAL_SATURATION"
+    TAGGING = "TAGGING"
+    LABELLING = "LABELLING"
+    DIFFUSION = "DIFFUSION"
+    SPOILING = "SPOILING"
 
 
 @strawberry.enum(
@@ -141,19 +166,15 @@ class Loop(_Around):
 
 
 class Hold(_Around):
-    """Settings that were kept: for a `duration`, or while everything in it ran."""
+    """Settings that were kept: while everything in it ran, or for a time, known or not."""
 
     kind: Literal[BlockKind.HOLD] = BlockKind.HOLD
     settings: list[Settings] = Field(min_length=1)
     duration: AxisValue | None = None
-    role: LightRole | None = None  # what the light was for
+    role: HoldRole | None = None  # what it was for
 
     @model_validator(mode="after")
-    def _until_when(self) -> "Hold":
-        if self.duration is None and not self.do:
-            raise ValueError(
-                f"Nothing says how long {self.parts()} was held: a HOLD has a `duration`, or what ran meanwhile in `do`."
-            )
+    def _names_a_part_once(self) -> "Hold":
         parts = [settings.part for settings in self.settings]
         if len(set(parts)) != len(parts):
             raise ValueError(
@@ -412,15 +433,19 @@ def check_blocks(
     kinds: Mapping[str, str],
     choices: Mapping[str, Mapping[str, frozenset[str]]],
     seeing: frozenset[str],
+    refuse: Callable[[Hold], str | None] = lambda _: None,
 ) -> Iterator[tuple[LookupValue, Extent]]:
     """Hold a recording against the parts and axes there are; the lookups in it.
 
     `kinds` is what each part is, `choices` what its settings may name, `seeing` the parts that
-    can make data.
+    can make data. `refuse` says why its instrument cannot have done a hold.
     """
     for here in placed:
         try:
             yield from _check_one(here, kinds, choices, seeing)
+            why = refuse(here.block) if isinstance(here.block, Hold) else None
+            if why is not None:
+                raise ValueError(why)
         except ValueError as error:
             raise ValueError(f"In the recording, {here.called()}: {error}") from error
         if isinstance(here.block, _Around) and here.block.how is BlockOrder.TOGETHER:

@@ -40,7 +40,7 @@ The rule: *what you would have to run to understand does not belong in the recor
 | Block | Says |
 | --- | --- |
 | `LOOP` | What is in it was repeated: over axes of the dataset, or a number of times the data does not show |
-| `HOLD` | These settings were kept while everything in it ran, or for a `duration` |
+| `HOLD` | These settings were kept while everything in it ran, or for a time: its `duration`, if anybody said. Its `role` says what for |
 | `READ` | A detector made data |
 | `BLOCK` | These belong together, one after the other or at the same time |
 | `ROUTINE` | This is how something was gone about: an autofocus, a shim, a seal test |
@@ -89,19 +89,54 @@ What is no routine:
 Whoever knows how a microscope is recorded knows the others. The blocks, the values and the rules above
 are the same, and there is only one question to ask of an instrument: which part does what.
 
-| | Light path | Electron microscope | CT | Electrophysiology rig | MR |
+| | Light path | Electron microscope | CT | Electrophysiology rig | MR scanner |
 | --- | --- | --- | --- | --- | --- |
-| The parts | `elements` | `hardware.components` | `hardware.components` | `hardware.components` | `hardware.components` and the steps of `sequence` |
-| What it probes with | `LASER`, `LAMP` | `SOURCE`, `ION_COLUMN` | `TUBE` | `STIMULATOR`, or the clamp of a `HEADSTAGE` or `AMPLIFIER` | an `EXCITE`, `REFOCUS` or `PREPARE` step |
-| What moves or shapes that | `SCANNER`, `FILTER`, `MODULATOR` … | `LENS`, `APERTURE`, `ENERGY_FILTER` … | `GANTRY`, `FILTER` | | a `DIFFUSE` or `SPOIL` step |
+| The parts | `elements` | `hardware.components` | `hardware.components` | `hardware.components` | `hardware.components` |
+| What it probes with | `LASER`, `LAMP` | `SOURCE`, `ION_COLUMN` | `TUBE` | `STIMULATOR`, or the clamp of a `HEADSTAGE` or `AMPLIFIER` | a `COIL` that transmits |
+| What moves or shapes that | `SCANNER`, `FILTER`, `MODULATOR` … | `LENS`, `APERTURE`, `ENERGY_FILTER` … | `GANTRY`, `FILTER` | | `GRADIENT` |
 | Where the sample is | `STAGE`, `SAMPLE` | `STAGE`, the `specimen` | `TABLE` | `BATH` | |
-| What makes data (`READ`) | `DETECTOR`, `CCD` | `DETECTOR` | `DETECTOR` | `ELECTRODE`, `HEADSTAGE`, `AMPLIFIER` | a `READ` step, or a receiving `COIL` |
+| What makes data (`READ`) | `DETECTOR`, `CCD` | `DETECTOR` | `DETECTOR` | `ELECTRODE`, `HEADSTAGE`, `AMPLIFIER` | a `COIL` that receives |
 | A `ROUTINE` of it | autofocus | eucentric height, coma alignment | air calibration | seal test | shim, frequency adjustment |
 
 The kind of a part's settings is the kind of the part, with the instrument before it: a `TUBE` takes
 `CT_TUBE`. The light path has no prefix, and neither has `CUSTOM` anywhere.
 
-**MR differs in one thing.** Its settings are not held on the scanner's parts but on the steps of the
-sequence: a flip angle is a setting of the `EXCITE` step, where a laser's power is one of the laser. The
-steps are named in `recordedWith`, and the recording says when each was played. In MR `at` is also the
-middle of a pulse or an echo, since that is what TE and TI are counted to.
+### An MR scan, for who knows a microscope
+
+The coil that transmits is the laser, the coil that receives is the camera, and a pulse is the laser
+being on for a moment. As with light, the `role` of a hold says what it was for.
+
+| Microscope | MR scanner |
+| --- | --- |
+| `HOLD` of a `LASER` with its `power`, `role: EXCITATION` | `HOLD` of a `MR_COIL` with its `flipAngle`, `role: EXCITATION` |
+| the same with `role: DEPLETION` | the same with `role: REFOCUSING`, `INVERSION`, `FAT_SUPPRESSION` … |
+| `HOLD` of a `MODULATOR` | `HOLD` of a `MR_GRADIENT` with its `bValue`, `role: DIFFUSION` |
+| `READ` of a `CCD`, its `duration` the exposure | `READ` of a `MR_COIL`, its `at` the echo time |
+| `LOOP` over `t` with `every` | `LOOP` with `every`, the repetition time |
+
+```graphql
+{
+  kind: LOOP, name: "line", times: 176, every: { kind: CONSTANT, quantity: "2.3 s" }   # TR
+  how: IN_TURN, combined: RECONSTRUCTED
+  do: [
+    { kind: HOLD, role: INVERSION, at: { kind: CONSTANT, quantity: "-900 ms" }         # -TI
+      settings: [{ kind: MR_COIL, part: "body" }] }
+    { kind: HOLD, role: EXCITATION, at: { kind: CONSTANT, quantity: "0 ms" }
+      settings: [{ kind: MR_COIL, part: "body", flipAngle: { kind: CONSTANT, quantity: "9 deg" } }] }
+    { kind: READ, part: "head", at: { kind: CONSTANT, quantity: "2.98 ms" } }          # TE
+  ]
+}
+```
+
+- **Which sequence it was** is the `sequence` in `recordedWith`: its name, its families, which axis was
+  encoded how, and what it was stated to be `without`. It has an id, for the few settings that are of
+  the sequence as a whole, such as the acceleration factors.
+- **`at` is the middle** of a pulse or an echo, since that is what TE and TI are counted to.
+- **Several pulses of one coil** are in turn, or say when each was. Two that are only said to have run
+  together are refused: a coil has one flip angle at a time.
+- **How long a pulse was** is rarely in a header. Leave its `duration` out.
+- **A header that names no coil** still had one that transmitted and one that received: give them an id,
+  such as `transmit` and `receive`, and nothing else.
+- **A pulse no header states** is left out, even where it follows from the family: a spin echo had a
+  refocusing pulse, and `families` already says so.
+- **The flip angle** is what was asked for, as the header has it, and not what the tissue got.

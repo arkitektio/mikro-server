@@ -193,7 +193,7 @@ class CtHardware:
 
 @strawberry.type(
     name="CtReconstruction",
-    description="How the volume was computed. Its kernel and slice thickness are a fact's",
+    description="How the volume was computed. Its kernel and slice thickness are claims, in `stated`",
 )
 class Reconstruction:
     id: strawberry.ID = strawberry.field(description="Its id in the recording")

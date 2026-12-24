@@ -1,6 +1,6 @@
 """A CT scanner's hardware: what makes the X-rays, turns around the subject and detects them.
 
-What the hardware *is* belongs here. How it was set is a fact's. ``CUSTOM`` is the way out: a
+What the hardware *is* belongs here. How it was set is in the recording. ``CUSTOM`` is the way out: a
 part no kind fits, named by what it is, with its own settings.
 """
 

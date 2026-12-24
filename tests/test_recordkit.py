@@ -9,6 +9,7 @@ from optikit.path import LightPathModel, LightRole
 from recordkit.blocks import (
     MAX_BLOCKS,
     Combination,
+    HoldRole,
     Placed,
     Routine,
     began,
@@ -112,7 +113,6 @@ C1: dict[str, Any] = {"into": [cut("c", 1, 2)]}
 @pytest.mark.parametrize(
     ("root", "words"),
     [
-        (laser("blue"), "how long 'blue' was held"),
         (loop("t", do=[]), "what it repeats"),
         (group("TOGETHER"), "something in it"),
         (loop("t", do=[read()], times=3), "or else has"),
@@ -297,6 +297,135 @@ def test_an_echo_is_told_by_its_middle() -> None:
     (one,) = readouts(placed, {}, EXTENT, centred=True)
     assert (one.start, one.end) == (pytest.approx(0.025), pytest.approx(0.035))
     assert over(placed, centred=True) == pytest.approx(0.035)
+
+
+def pulse(role: str, angle: dict | None = None, **more: Any) -> dict:
+    """A pulse of the body coil."""
+    turned = {} if angle is None else {"flip_angle": angle}
+    held = {"kind": "MR_COIL", "part": "body", **turned}
+    return {"kind": "HOLD", "role": role, "settings": [held], **more}
+
+
+def weighting(role: str, **more: Any) -> dict:
+    held = {"kind": "MR_GRADIENT", "part": "gradients", **more}
+    return {"kind": "HOLD", "role": role, "settings": [held]}
+
+
+def lines(*do: dict, every: str = "2 s", how: str = "IN_TURN") -> dict:
+    """A repetition per line of k-space, which the image does not show."""
+    hidden = loop(do=list(do), name="line", times=8, every=q(every), how=how)
+    hidden.pop("over")
+    return {**hidden, "combined": "RECONSTRUCTED"}
+
+
+def echo(at: str, **more: Any) -> dict:
+    return read("head", gives=["x"], at=q(at), **more)
+
+
+SCANNER = {"body": "MR_COIL", "head": "MR_COIL", "gradients": "MR_GRADIENT"}
+TURBO = {
+    **lines(pulse("REFOCUSING", q("150 deg")), echo("5 ms"), every="10 ms"),
+    "name": "echo",
+    "at": q("5 ms"),
+}
+
+
+@pytest.mark.parametrize(
+    ("root", "position", "start", "pulses"),
+    [
+        pytest.param(
+            lines(
+                pulse("INVERSION", q("180 deg"), at=q("0 ms")),
+                pulse("FAT_SUPPRESSION"),
+                pulse("EXCITATION", q("9 deg"), at=q("900 ms"), duration=q("1 ms")),
+                echo("903 ms"),
+                weighting("SPOILING"),
+            ),
+            {},
+            0.903,
+            {"INVERSION": 180, "FAT_SUPPRESSION": None, "EXCITATION": 9},
+            id="mprage",
+        ),
+        pytest.param(
+            lines(pulse("EXCITATION", q("9 deg")), echo("3 ms"), how="UNKNOWN"),
+            {},
+            0.003,
+            {"EXCITATION": 9},
+            id="a header with TR, TE and flip angle",
+        ),
+        pytest.param(
+            loop(
+                "t",
+                every=q("3 s"),
+                how="IN_TURN",
+                do=[
+                    pulse("EXCITATION", q("90 deg")),
+                    weighting(
+                        "DIFFUSION",
+                        b_value={
+                            "kind": "LINEAR",
+                            "axis": "t",
+                            "start": "0 s/mm**2",
+                            "step": "10 s/mm**2",
+                        },
+                    ),
+                    pulse("REFOCUSING", q("180 deg"), at=q("44 ms")),
+                    echo("89 ms"),
+                ],
+            ),
+            {"t": 2},
+            6.089,
+            {"EXCITATION": 90, "DIFFUSION": 20, "REFOCUSING": 180},
+            id="diffusion",
+        ),
+        pytest.param(
+            lines(pulse("EXCITATION", q("90 deg")), TURBO),
+            {},
+            0.010,
+            {"EXCITATION": 90, "REFOCUSING": 150},
+            id="turbo spin echo",
+        ),
+        pytest.param(
+            loop(
+                "t",
+                every=q("1 min"),
+                do=[
+                    lines(
+                        pulse("EXCITATION", listed("t", *range(60), unit="deg")),
+                        echo("3 ms"),
+                    )
+                ],
+            ),
+            {"t": 7},
+            420.003,
+            {"EXCITATION": 7},
+            id="variable flip angle",
+        ),
+    ],
+)
+def test_an_mr_scan_is_pulses_of_a_coil_and_a_read_of_another(
+    root: dict, position: dict, start: float, pulses: dict
+) -> None:
+    placed = place(stored_block(root), EXTENT)
+    list(check_blocks(placed, EXTENT, SCANNER, {}, frozenset({"head"})))
+    (one,) = readouts(placed, position, EXTENT, centred=True)
+    assert one.start == pytest.approx(start)
+    told = {
+        held.role.value: next(
+            (answer.scalar.number for answer in held.settings.values()), None
+        )
+        for held in one.held
+        if held.role and held.role is not HoldRole.SPOILING
+    }
+    assert told == pulses
+
+
+def test_pulses_of_one_coil_need_an_order_or_their_times() -> None:
+    both = [pulse("INVERSION", q("180 deg")), pulse("EXCITATION", q("9 deg"))]
+    root = lines(*both, echo("3 ms"), how="TOGETHER")
+    placed = place(stored_block(root), EXTENT)
+    with pytest.raises(ValueError, match="say when each was"):
+        list(check_blocks(placed, EXTENT, SCANNER, {}, frozenset({"head"})))
 
 
 # ---- What was held ----

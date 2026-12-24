@@ -370,11 +370,11 @@ class EmStateInput:
 @pydantic.input(
     recorded.EmSpecimenModel,
     name="EmSpecimenInput",
-    description="What was imaged. Its dose, temperature and section thickness are an EM_SPECIMEN fact's",
+    description="What was imaged. Its dose, temperature and section thickness are EM_SPECIMEN settings, in the `recording`",
 )
 class SpecimenInput:
     id: strawberry.ID = strawberry.field(
-        description="Its id in the recording, e.g. 'specimen'. A fact names it by this"
+        description="Its id in the recording, e.g. 'specimen'. Its settings name it by this"
     )
     label: str | None = strawberry.field(default=None, description="A display label")
     sectioning: RemovalMethod | None = strawberry.field(

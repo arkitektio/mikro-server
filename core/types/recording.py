@@ -18,9 +18,10 @@ from emkit.types import EmRecording, em_recording
 from kanne_server import scalars
 from mrkit.types import MrRecording, mr_recording
 from optikit import path_types
-from optikit.path import LightPathModel, LightRole
+from optikit.path import LightPathModel
 from optikit.path_types import Imaging, LightPath
 from recordkit import blocks, reading, values
+from recordkit.blocks import HoldRole
 from recordkit.claims import ClaimKind
 from recordkit.instruments import (
     CtInstrument,
@@ -355,7 +356,7 @@ class RecordedHold(RecordedBlock):
     duration: AxisValue | None = strawberry.field(
         description="For how long. Null: as long as what is in it"
     )
-    role: LightRole | None = strawberry.field(description="What the light was for")
+    role: HoldRole | None = strawberry.field(description="What it was for")
 
 
 @strawberry.type(description="A detector making data")
@@ -569,7 +570,7 @@ class HeldAt:
     duration: SettingAt | None = strawberry.field(
         description="For how long. Null: as long as what is in the block"
     )
-    role: LightRole | None = strawberry.field(description="What the light was for")
+    role: HoldRole | None = strawberry.field(description="What it was for")
 
 
 @strawberry.type(description="One read that made a position, and what was so meanwhile")

@@ -91,7 +91,6 @@ from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
 from mrkit.inputs import (
     hardware_union_types,
-    played_union_types,
     step_union_types,
 )
 from mrkit.types import hardware_types, step_types
@@ -2508,7 +2507,6 @@ schema = Schema(
         *ct_hardware_union_types,
         *rig_hardware_types,
         *rig_hardware_union_types,
-        *played_union_types,
         *layer_render_node_types,
         *layer_types,
         *lens_types,

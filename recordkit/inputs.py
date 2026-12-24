@@ -16,8 +16,13 @@ from emkit.models import Signal
 from kanne_server import scalars
 from mrkit.inputs import MrRecordingInput
 from optikit.inputs import LightPathInput
-from optikit.path import LightRole
-from recordkit.blocks import BLOCK_MEMBERS, BlockKind, BlockOrder, Combination
+from recordkit.blocks import (
+    BLOCK_MEMBERS,
+    BlockKind,
+    BlockOrder,
+    Combination,
+    HoldRole,
+)
 from recordkit.claims import ClaimKind
 from recordkit.instruments import INSTRUMENT_MEMBERS, InstrumentKind
 from recordkit.settings import SETTINGS, SETTINGS_MEMBERS, SettingsKind
@@ -152,11 +157,11 @@ _SAID = {
     "y": "Where it was along y, as the stage reads",
     "z": "Where it was along z, as the stage reads",
     "slot": "The slot it was at, by its name",
-    # An MR sequence, its steps and coils
-    "imaging_frequency": "The resonance frequency imaged at",
+    # An MR scanner and its sequence
+    "imaging_frequency": "The resonance frequency it was tuned to",
     "in_plane_acceleration": "The in-plane parallel imaging factor",
     "multiband_factor": "How many slices were excited at once",
-    "flip_angle": "The pulse's flip angle",
+    "flip_angle": "How far its pulse tipped the magnetization, as it was asked for",
     "thickness": "The thickness excited: a slice, or a slab",
     "b_value": "How strongly it weighted diffusion, e.g. '1000 s/mm**2'. '0 s/mm**2': not at all",
     "direction_x": "The x of the unit gradient direction, in SCANNER space and not the image's",
@@ -245,7 +250,7 @@ class RecordingBlockInput:
     )
     at: AxisValueInput | None = strawberry.field(
         default=None,
-        description="When it began, counted from the start of what is around it: a loop's turn, a hold, or at the outside the recording's `startedAt`. Can be negative. For the pulses and readouts of an MR sequence, its middle, counted from the middle of the first excitation: TE, and -TI",
+        description="When it began, counted from the start of what is around it: a loop's turn, a hold, or at the outside the recording's `startedAt`. Can be negative. On an MR scanner, the middle of a pulse or a readout, counted from the middle of the first excitation: TE, and -TI",
     )
     how: BlockOrder | None = strawberry.field(
         default=None,
@@ -289,11 +294,11 @@ class RecordingBlockInput:
     )
     duration: AxisValueInput | None = strawberry.field(
         default=None,
-        description="(HOLD, READ, ROUTINE) How long it took: an exposure, a pulse, a pixel, a search. A HOLD without one lasted as long as what is in it",
+        description="(HOLD, READ, ROUTINE) How long it took: an exposure, a pulse, a pixel, a search. A HOLD without one lasted as long as what is in it; with nothing in it, nobody said how long",
     )
-    role: LightRole | None = strawberry.field(
+    role: HoldRole | None = strawberry.field(
         default=None,
-        description="(HOLD) What the light was for, where the light path does not say: DEPLETION",
+        description="(HOLD) What it was for: a laser's DEPLETION, where the light path does not say, or an MR pulse's INVERSION",
     )
     parts: list[strawberry.ID] | None = strawberry.field(
         default=None,
@@ -309,7 +314,7 @@ class RecordingBlockInput:
     )
     part: strawberry.ID | None = strawberry.field(
         default=None,
-        description="(READ) The id in `recordedWith` of what made the data: a detector, a receiving coil, a readout of an MR sequence, or an electrode or the headstage or amplifier behind it. Left out: not known which",
+        description="(READ) The id in `recordedWith` of what made the data: a detector, a receiving coil, or an electrode or the headstage or amplifier behind it. Left out: not known which",
     )
     gives: list[str] | None = strawberry.field(
         default=None,
@@ -351,7 +356,7 @@ class RecordedWithInput:
     )
     mr: MrRecordingInput | None = strawberry.field(
         default=None,
-        description="(MR) The scanner and the sequence it played. Every step has an id: when it was played, and its flip angle, is in the `recording`",
+        description="(MR) The scanner and the sequence it played. Its pulses and echoes are in the `recording`, as holds and reads of its coils",
     )
     em: EmRecordingInput | None = strawberry.field(
         default=None,

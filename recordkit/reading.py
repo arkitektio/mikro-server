@@ -10,10 +10,10 @@ from enum import Enum
 
 import strawberry
 
-from optikit.path import LightRole
 from recordkit.blocks import (
     BlockOrder,
     Hold,
+    HoldRole,
     Loop,
     Placed,
     Read,
@@ -52,7 +52,7 @@ class HeldPart:
     gives_light: bool
     #: Less those a block inside it held differently for the whole read.
     settings: dict[str, Answer]
-    role: LightRole | None = None
+    role: HoldRole | None = None
     duration: Answer | None = None
 
     @property

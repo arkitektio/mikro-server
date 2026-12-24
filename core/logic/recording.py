@@ -178,6 +178,7 @@ def _check(
             kinds,
             {**instrument.choices(), **can},
             instrument.listening(),
+            instrument.refuse,
         )
         held = _look_up(organization, dataset, found)
         row.root = _dump(root)  # its lookups know their axes now
@@ -311,7 +312,7 @@ def lit_path(
         for name, answer in one.settings.items():
             mine.setdefault(name, answer)
         if one.role is not None and one.part in lit:
-            roles.setdefault(one.part, one.role)
+            roles.setdefault(one.part, LightRole(one.role.value))
 
     settled: dict[str, Settled] = {}
     for element in path.walk():

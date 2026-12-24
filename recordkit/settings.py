@@ -33,7 +33,7 @@ from rigkit.models import ClampMode
 
 
 @strawberry.enum(
-    description="Which kind of part settings are of. Those of an MR scanner and the steps of its sequence, an electron microscope, a CT scanner and an electrophysiology rig begin with MR_, EM_, CT_ and RIG_"
+    description="Which kind of part settings are of. Those of an MR scanner and its sequence, an electron microscope, a CT scanner and an electrophysiology rig begin with MR_, EM_, CT_ and RIG_"
 )
 class SettingsKind(str, Enum):
     LASER = "LASER"
@@ -58,12 +58,9 @@ class SettingsKind(str, Enum):
     CHANGER = "CHANGER"
     CUSTOM = "CUSTOM"
     MR_SEQUENCE = "MR_SEQUENCE"
-    MR_PREPARE = "MR_PREPARE"
-    MR_EXCITE = "MR_EXCITE"
-    MR_REFOCUS = "MR_REFOCUS"
-    MR_DIFFUSE = "MR_DIFFUSE"
-    MR_READ = "MR_READ"
-    MR_SPOIL = "MR_SPOIL"
+    MR_SCANNER = "MR_SCANNER"
+    MR_MAGNET = "MR_MAGNET"
+    MR_GRADIENT = "MR_GRADIENT"
     MR_COIL = "MR_COIL"
     EM_MICROSCOPE = "EM_MICROSCOPE"
     EM_SOURCE = "EM_SOURCE"
@@ -196,31 +193,27 @@ _OWN: dict[SettingsKind, dict[str, Setting]] = {
 _ALWAYS_THERE = (SettingsKind.SAMPLE, SettingsKind.STAGE)
 _IN_BEAM = {IN_BEAM: Setting(_FLAG)}
 
-_FLIP = {"flip_angle": _quantity(_ANGLE)}
-
-#: What was played, and the coils. Magnet and gradients are what they are.
+#: A coil has settings as a transmitter and as a receiver: a body coil is often both.
 _MR: dict[SettingsKind, dict[str, Setting]] = {
     SettingsKind.MR_SEQUENCE: {
-        "imaging_frequency": _quantity(scalars.Frequency),
         "in_plane_acceleration": _number(above=0),
         "multiband_factor": _number(whole=True, least=1),
+        "echo_train_length": _number(whole=True, least=1),
+        "partial_fourier_fraction": _number(least=0.5, most=1),
     },
-    SettingsKind.MR_PREPARE: _FLIP,
-    SettingsKind.MR_EXCITE: {**_FLIP, "thickness": _quantity(_LENGTH)},
-    SettingsKind.MR_REFOCUS: _FLIP,
-    SettingsKind.MR_DIFFUSE: {
+    SettingsKind.MR_SCANNER: {"imaging_frequency": _quantity(scalars.Frequency)},
+    SettingsKind.MR_MAGNET: {},
+    SettingsKind.MR_GRADIENT: {
         "b_value": _like("1000 s/mm**2"),
         **{f"direction_{axis}": _number(least=-1, most=1) for axis in ("x", "y", "z")},
         "gradient_duration": _quantity(_TIME),
         "gradient_separation": _quantity(_TIME),
     },
-    SettingsKind.MR_READ: {
+    SettingsKind.MR_COIL: {
+        "flip_angle": _quantity(_ANGLE),
+        "thickness": _quantity(_LENGTH),
         "pixel_bandwidth": _quantity(scalars.Frequency),
-        "echo_train_length": _number(whole=True, least=1),
-        "partial_fourier_fraction": _number(least=0.5, most=1),
     },
-    SettingsKind.MR_SPOIL: {},
-    SettingsKind.MR_COIL: {},
 }
 
 _BEAM = {

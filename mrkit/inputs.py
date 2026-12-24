@@ -9,7 +9,6 @@ from strawberry.experimental import pydantic
 from core.input_unions import (
     parse_union_member,
     prose_errors,
-    union_member_input,
     union_memberships,
 )
 from devicekit.inputs import (
@@ -670,82 +669,14 @@ class MrStateInput:
 
 
 @prose_errors
-@strawberry.input(
-    name="MrPlayedStepInput",
-    description=(
-        "One step of the sequence a dataset was recorded with: what was done to the spins, not when or how strongly -- a fact about its `id` says that. `kind` selects a member, and only that member's fields are read. "
-        'The member inputs annotated `@unionElementOf(union: "MrPlayedStepInput")` say which fields each kind reads'
-    ),
-)
-class PlayedStepInput:
-    """One step, flat on the wire; ``to_pydantic`` matches it to its member."""
-
-    kind: StepKind = strawberry.field(description="What the step does")
-    id: strawberry.ID = strawberry.field(
-        description="Its id in the recording, e.g. 'echo-2'. A fact names it by this"
-    )
-    component: str | None = strawberry.field(
-        default=None,
-        description="The part of the `hardware` that did it, by id: a transmit coil, a gradient, a receive coil",
-    )
-    inferred: bool = strawberry.field(
-        default=False,
-        description="True when no header states it and it follows from what one does, e.g. a spin echo's refocusing pulse",
-    )
-    preparation: Preparation | None = strawberry.field(
-        default=None, description="(PREPARE) Which preparation"
-    )
-    trajectory: Trajectory | None = strawberry.field(
-        default=None, description="(READ) The path through k-space"
-    )
-    partial_fourier: bool | None = strawberry.field(
-        default=None,
-        description="(READ) Whether only part of k-space was read and the rest completed by symmetry. Null: not stated",
-    )
-    spoiling: Spoiling | None = strawberry.field(
-        default=None, description="(SPOIL) How it was done"
-    )
-
-    def to_pydantic(self) -> BaseModel:
-        """The member `kind` selects, strictly."""
-        supplied = {name: getattr(self, name) for name in _PLAYED_WIRE_FIELDS}
-        return parse_union_member(
-            dict(recorded.PLAYED_MEMBERS),
-            {name: value for name, value in supplied.items() if value is not None},
-            noun="step",
-        )
-
-
-_PLAYED_WIRE_FIELDS = sorted(
-    {
-        name
-        for member in recorded.PLAYED_MEMBERS.values()
-        for name in member.model_fields
-    }
-)
-
-#: Referenced by no field, so the schema must be told of them.
-played_union_types: list[type] = [
-    union_member_input(
-        "MrPlayedStepInput",
-        PlayedStepInput,
-        member,
-        f"Mr{kind.title()}PlayedInput",
-        kind,
-    )
-    for kind, member in recorded.PLAYED_MEMBERS.items()
-]
-
-
-@prose_errors
 @pydantic.input(
     recorded.MrSequenceModel,
     name="MrSequenceInput",
-    description="What was played, once per repetition, and how the image was encoded. Repetition time, frequency and accelerations are an MR_SEQUENCE fact's",
+    description="Which sequence was played, and how the image was encoded. What was played is in the `recording`: a pulse is a HOLD of the transmit coil, an echo a READ of the receive coil, a repetition a LOOP",
 )
 class SequenceInput:
     id: strawberry.ID = strawberry.field(
-        description="Its id in the recording, e.g. 'sequence'. An MR_SEQUENCE fact names it by this"
+        description="Its id in the recording, e.g. 'sequence'. MR_SEQUENCE settings name it by this"
     )
     name: str | None = strawberry.field(
         default=None,
@@ -769,13 +700,16 @@ class SequenceInput:
     steady_state: SteadyState | None = strawberry.field(
         default=None, description="Which magnetization was held in a steady state"
     )
+    trajectory: Trajectory | None = strawberry.field(
+        default=None, description="The path its readouts took through k-space"
+    )
+    partial_fourier: bool | None = strawberry.field(
+        default=None,
+        description="Whether only part of k-space was read and the rest completed by symmetry. Left out: not stated",
+    )
     without: list[Preparation] = strawberry.field(
         default_factory=list,
-        description="The preparations stated NOT to have been used. One that is neither here nor a step is unknown",
-    )
-    steps: list[PlayedStepInput] = strawberry.field(
-        default_factory=list,
-        description="The steps, in the order they were played, each once. Several echoes are one READ, its `at` running along the axis that holds them",
+        description="The preparations stated NOT to have been used. One that is neither here nor in the `recording` is unknown",
     )
 
 
@@ -787,7 +721,8 @@ class SequenceInput:
 )
 class MrRecordingInput:
     hardware: MrHardwareInput | None = strawberry.field(
-        default=None, description="The scanner's parts. Left out: not known"
+        default=None,
+        description="The scanner's parts: what the `recording` holds and reads. A file that names no coils still had one that transmitted and one that received",
     )
     sequence: SequenceInput | None = strawberry.field(
         default=None, description="What it played. Left out: not known"

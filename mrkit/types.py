@@ -348,33 +348,8 @@ class MrStateGraph:
 
 
 @strawberry.type(
-    name="MrPlayedStep",
-    description="One step of the sequence: what was done to the spins. When and how strongly is a fact's",
-)
-class PlayedStep:
-    id: strawberry.ID = strawberry.field(description="Its id in the recording")
-    kind: StepKind = strawberry.field(description="What it does")
-    component: str | None = strawberry.field(
-        description="The part of the hardware that did it, by id"
-    )
-    inferred: bool = strawberry.field(
-        description="True when no header states it and it follows from what one does"
-    )
-    preparation: Preparation | None = strawberry.field(
-        description="Which preparation. Null for any other kind"
-    )
-    trajectory: Trajectory | None = strawberry.field(
-        description="A readout's path through k-space"
-    )
-    partial_fourier: bool | None = strawberry.field(
-        description="Whether a readout read only part of k-space. Null: not stated"
-    )
-    spoiling: Spoiling | None = strawberry.field(description="How a spoiler spoiled")
-
-
-@strawberry.type(
     name="MrSequence",
-    description="What was played, once per repetition, and how the image was encoded",
+    description="Which sequence was played, and how the image was encoded. Its pulses and echoes are in the recording",
 )
 class Sequence:
     id: strawberry.ID = strawberry.field(description="Its id in the recording")
@@ -398,8 +373,11 @@ class Sequence:
     without: list[Preparation] = strawberry.field(
         description="The preparations stated NOT to have been used"
     )
-    steps: list[PlayedStep] = strawberry.field(
-        description="The steps, in the order they were played"
+    trajectory: Trajectory | None = strawberry.field(
+        description="The path its readouts took through k-space"
+    )
+    partial_fourier: bool | None = strawberry.field(
+        description="Whether only part of k-space was read. Null: not stated"
     )
 
 
@@ -433,18 +411,7 @@ def mr_recording(model: recorded.MrRecordingModel) -> MrRecording:
             nucleus=played.nucleus,
             steady_state=played.steady_state,
             without=played.without,
-            steps=[
-                PlayedStep(
-                    id=strawberry.ID(step.id),
-                    kind=step.kind,
-                    component=step.component,
-                    inferred=step.inferred,
-                    preparation=getattr(step, "preparation", None),
-                    trajectory=getattr(step, "trajectory", None),
-                    partial_fourier=getattr(step, "partial_fourier", None),
-                    spoiling=getattr(step, "spoiling", None),
-                )
-                for step in played.steps
-            ],
+            trajectory=played.trajectory,
+            partial_fourier=played.partial_fourier,
         ),
     )

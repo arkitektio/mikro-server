@@ -397,7 +397,7 @@ class EmStateGraph:
 
 @strawberry.type(
     name="EmSpecimen",
-    description="What was imaged. Its dose, temperature and section thickness are a fact's",
+    description="What was imaged. Its dose, temperature and section thickness are in the recording",
 )
 class Specimen:
     id: strawberry.ID = strawberry.field(description="Its id in the recording")

@@ -113,7 +113,7 @@ class HardwareInput:
         description="What the part is. It fixes which of the fields below are read"
     )
     id: strawberry.ID = strawberry.field(
-        description="Its id in the recording, e.g. 'tube-a'. A fact names it by this"
+        description="Its id in the recording, e.g. 'tube-a'. Its settings name it by this"
     )
     label: str | None = strawberry.field(default=None, description="A display label")
     manufacturer: str | None = strawberry.field(default=None, description="Its maker")
@@ -207,11 +207,11 @@ class CtHardwareInput:
 @pydantic.input(
     recorded.CtReconstructionModel,
     name="CtReconstructionInput",
-    description="How the volume was computed from its projections. Its kernel and slice thickness are a CT_RECONSTRUCTION fact's",
+    description="How the volume was computed from its projections. Its kernel and slice thickness are claims of the machine, in `stated`",
 )
 class ReconstructionInput:
     id: strawberry.ID = strawberry.field(
-        description="Its id in the recording, e.g. 'reconstruction'. A fact names it by this"
+        description="Its id in the recording, e.g. 'reconstruction'. Its settings name it by this"
     )
     method: ReconstructionMethod | None = strawberry.field(
         default=None, description="Which method"

@@ -54,7 +54,7 @@ _READ = (
                 mr {
                     hardware { components { id kind ... on MrMagnet { fieldStrength } } }
                     sequence { id families phaseEncoding { axis reversed }
-                        steps { id kind preparation inferred } }
+                        trajectory partialFourier without }
                 }
                 em { mode specimen { id sectioning }
                     hardware { components { id kind ... on EmLens { role } } } }
@@ -806,7 +806,7 @@ def test_what_a_kind_needs_is_published_as_needed() -> None:
 
 # ---- Scanners and electron microscopes ----
 
-#: Two spin echoes after an inversion, each its own image, on a 3 T scanner.
+#: An inversion recovery spin echo on a 3 T scanner.
 MR = {
     "kind": "MR",
     "mr": {
@@ -826,18 +826,7 @@ MR = {
             "phaseEncoding": {"axis": "y", "reversed": True},
             "nucleus": "H1",
             "without": ["FAT_SUPPRESSION"],
-            "steps": [
-                {
-                    "kind": "PREPARE",
-                    "id": "inversion",
-                    "preparation": "INVERSION",
-                    "component": "body",
-                },
-                {"kind": "EXCITE", "id": "excitation", "component": "body"},
-                {"kind": "REFOCUS", "id": "refocusing", "inferred": True},
-                {"kind": "DIFFUSE", "id": "diffusion", "component": "gradients"},
-                {"kind": "READ", "id": "echo", "component": "head"},
-            ],
+            "trajectory": "RECTILINEAR",
         },
     },
 }
@@ -845,7 +834,7 @@ MR = {
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_an_mr_scan_plays_its_steps_in_every_repetition(
+async def test_an_mr_scan_holds_its_coils_and_gradients_in_every_repetition(
     db: None, authenticated_context: HttpContext
 ) -> None:
     """TE is when the readout was, TI how long before the excitation, and both can vary."""
@@ -862,24 +851,25 @@ async def test_an_mr_scan_plays_its_steps_in_every_repetition(
         "name": "line",
         "times": 128,
         "every": q("2300 ms"),
-        "how": "TOGETHER",
+        "how": "IN_TURN",
         "do": [
-            hold(of("MR_PREPARE", "inversion"), at=q("-900 ms"), duration=q("10 ms")),
+            hold(of("MR_COIL", "body"), role="INVERSION", at=q("-900 ms")),
             hold(
-                of("MR_EXCITE", "excitation", flipAngle=q("90 deg")),
+                of("MR_COIL", "body", flipAngle=q("90 deg")),
+                role="EXCITATION",
                 at=q("0 ms"),
                 duration=q("3 ms"),
             ),
             hold(
                 of(
-                    "MR_DIFFUSE",
-                    "diffusion",
+                    "MR_GRADIENT",
+                    "gradients",
                     bValue=listed("volume", 0, 1000, 2000, unit="s/mm**2"),
                     directionX=listed("volume", 0, 1, 0.6),
                 ),
-                duration=q("4 ms"),
+                role="DIFFUSION",
             ),
-            read("echo", gives=["x"], at=echo_time, duration=q("2 ms")),
+            read("head", gives=["x"], at=echo_time, duration=q("2 ms")),
         ],
     }
     sar = {"name": "SAR", "value": constant(number=0.4)}
@@ -894,21 +884,22 @@ async def test_an_mr_scan_plays_its_steps_in_every_repetition(
     parts = {part["id"]: part for part in with_["mr"]["hardware"]["components"]}
     assert parts["magnet"]["fieldStrength"] == "3 T"
     assert with_["mr"]["sequence"]["phaseEncoding"] == {"axis": "y", "reversed": True}
-    steps = with_["mr"]["sequence"]["steps"]
-    assert steps[0]["preparation"] == "INVERSION" and steps[2]["inferred"] is True
+    assert with_["mr"]["sequence"]["trajectory"] == "RECTILINEAR"
+    assert with_["mr"]["sequence"]["partialFourier"] is None
 
     (readout,) = told["recordingAt"]
-    assert readout["part"] == "echo"
+    assert readout["part"] == "head"
     assert readout["lightPath"] is None and readout["imaging"] == []
     assert _held(readout, "sequence")["multiband_factor"]["number"] == 2
     assert _held(readout, "sequence")["SAR"]["number"] == 0.4
-    assert _held(readout, "excitation")["flip_angle"]["quantity"] == "90 degree"
-    diffusion = _held(readout, "diffusion")
+    pulses = {h["role"]: h for h in readout["held"] if h["role"]}
+    assert list(pulses) == ["INVERSION", "EXCITATION", "DIFFUSION"]
+    assert {pulse["relation"] for pulse in pulses.values()} == {"BEFORE"}
+    tipped = {one["name"]: one for one in pulses["EXCITATION"]["settings"]}
+    assert tipped["flip_angle"]["quantity"] == "90 degree"
+    diffusion = _held(readout, "gradients")
     assert diffusion["b_value"]["quantity"] == "1000 second / millimeter ** 2"
     assert diffusion["direction_x"]["number"] == 1
-    assert {h["part"]: h["relation"] for h in readout["held"]}[
-        "inversion"
-    ] == "TOGETHER"
     assert readout["unsaid"] == ["y"]
     # The volumes began nobody knows when; within the first, the echo's middle is at TE.
     assert readout["after"] is None
@@ -917,10 +908,15 @@ async def test_an_mr_scan_plays_its_steps_in_every_repetition(
 
     for block_, words in (
         (
-            hold(of("MR_DIFFUSE", "diffusion", bValue=q("5 ms")), duration=q("1 ms")),
+            hold(of("MR_GRADIENT", "gradients", bValue=q("5 ms"))),
             "like '1000 s/mm**2'",
         ),
-        (hold(of("MR_READ", "excitation"), duration=q("1 ms")), "is a MR_EXCITE"),
+        (hold(of("MR_COIL", "head"), role="EXCITATION"), "does not transmit"),
+        (hold(of("MR_COIL", "head", flipAngle=q("9 deg"))), "does not transmit"),
+        (hold(of("MR_COIL", "body"), role="FAT_SUPPRESSION"), "`without`"),
+        (hold(of("MR_COIL", "body"), role="DIFFUSION"), "the gradients"),
+        (hold(of("MR_GRADIENT", "gradients"), role="REFOCUSING"), "a coil"),
+        (hold(of("MR_COIL", "body"), role="DEPLETION"), "what light was for"),
         (read("body"), "'head'"),
     ):
         assert words in await _refusal(ctx, scan, recording=block_)
@@ -928,27 +924,19 @@ async def test_an_mr_scan_plays_its_steps_in_every_repetition(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_a_scanner_that_cannot_have_played_it_is_refused(
+async def test_a_scanner_that_cannot_be_is_refused(
     db: None, authenticated_context: HttpContext
 ) -> None:
-    """A step is done by a part that can do it, and an encoding runs along an axis there is."""
+    """An encoding runs along an axis there is, and something is known."""
     ctx = authenticated_context
     scan = await _scan(ctx, "volume", 3)
 
     def playing(**sequence: object) -> dict:
-        mr = {**MR["mr"], "sequence": {"id": "sequence", **sequence}}  # pyright: ignore[reportGeneralTypeIssues]
+        mr = {**MR["mr"], "sequence": {"id": "sequence"} | sequence}  # pyright: ignore[reportGeneralTypeIssues]
         return {"kind": "MR", "mr": mr}
 
     for wrong, said in (
-        (
-            playing(steps=[{"kind": "EXCITE", "id": "e", "component": "head"}]),
-            "does not transmit",
-        ),
-        (
-            playing(steps=[{"kind": "READ", "id": "r", "component": "neck"}]),
-            "does not have",
-        ),
-        (playing(steps=[{"kind": "READ", "id": "head"}]), "repeat"),
+        (playing(id="head"), "repeat"),
         (playing(phaseEncoding={"axis": "phase"}), "names axis 'phase'"),
         ({"kind": "MR", "em": None}, "mr"),
         ({"kind": "MR", "mr": {}}, "`hardware`"),

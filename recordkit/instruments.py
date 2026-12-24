@@ -17,8 +17,11 @@ from ctkit.recorded import CtRecordingModel
 from devicekit.models import DetectorMode
 from emkit.hardware import DetectorModel
 from emkit.recorded import EmRecordingModel
+from mrkit.hardware import CoilModel, CustomHardwareModel, GradientModel
 from mrkit.recorded import MrRecordingModel
+from mrkit.train import Preparation
 from optikit.path import Camera, Changer, Detector, LightPathModel, said
+from recordkit.blocks import Hold, HoldRole
 from recordkit.route import detectors
 from recordkit.settings import MODE, SLOT
 from rigkit.recorded import RigRecordingModel
@@ -74,6 +77,14 @@ class Instrument(BaseModel, ABC):
         """What a part's setting may name, by the part's id and the setting."""
         return {}
 
+    def refuse(self, hold: Hold) -> str | None:
+        """Why it cannot have done a hold; None when it can, or nobody said it cannot."""
+        if hold.role is not None and hold.role in PULSES:
+            return (
+                f"{hold.role.value} is what an MR scanner's pulse or gradient was for."
+            )
+        return None
+
     @model_validator(mode="after")
     def _ids_are_unique(self) -> "Instrument":
         ids = [part for part, _ in self.named()]
@@ -118,6 +129,16 @@ class LightPathInstrument(Instrument):
         return named
 
 
+#: What only an MR scanner holds something for.
+PULSES = frozenset(
+    {
+        HoldRole.REFOCUSING,
+        HoldRole.DIFFUSION,
+        HoldRole.SPOILING,
+        *(HoldRole(kind.value) for kind in Preparation),
+    }
+)
+
 #: A part no kind fits has the same kind of settings on every instrument.
 _CUSTOM = "CUSTOM"
 
@@ -138,8 +159,12 @@ class _Machine(Instrument):
         return self.held.axes()
 
 
+def _without(mr: MrRecordingModel) -> set[str]:
+    return {kind.value for kind in mr.sequence.without} if mr.sequence else set()
+
+
 class MrInstrument(_Machine):
-    """An MR scanner and the sequence it played."""
+    """An MR scanner, and the sequence it played."""
 
     holder = "mr"
 
@@ -150,6 +175,31 @@ class MrInstrument(_Machine):
     def centred(self) -> bool:
         """TE is the middle of an echo, and TI that of an inversion."""
         return True
+
+    def refuse(self, hold: Hold) -> str | None:
+        """A pulse needs a coil that transmits, a diffusion weighting the gradients."""
+        parts = {part.id: part for part in getattr(self.mr.hardware, "components", ())}
+        held = [parts.get(settings.part) for settings in hold.settings]
+        pulsed = hold.role is not None and hold.role is not HoldRole.DIFFUSION
+        for settings, part in zip(hold.settings, held, strict=True):
+            if isinstance(part, CoilModel) and part.transmits is False:
+                if pulsed or "flip_angle" in settings.values():
+                    return f"{part.id!r} does not transmit."
+        if hold.role is None:
+            return None
+        if hold.role not in PULSES and hold.role is not HoldRole.EXCITATION:
+            return f"{hold.role.value} is what light was for."
+        if hold.role.value in _without(self.mr):
+            return f"the sequence says it was `without` {hold.role.value}."
+        doing: tuple[type, ...] = (CoilModel, CustomHardwareModel)
+        what = "a coil"
+        if hold.role is HoldRole.DIFFUSION:
+            doing, what = (GradientModel, CustomHardwareModel), "the gradients"
+        elif hold.role is HoldRole.SPOILING:
+            doing, what = (*doing, GradientModel), "a coil or the gradients"
+        if any(isinstance(part, doing) for part in held):
+            return None
+        return f"{hold.role.value} is done by {what}, not by {hold.parts()}."
 
 
 class EmInstrument(_Machine):
