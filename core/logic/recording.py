@@ -299,7 +299,7 @@ def lit_path(
     sources = {
         settings.part
         for here in placed
-        if isinstance(here.block, Hold)
+        if isinstance(here.block, Hold) and not here.described
         for settings in here.block.settings
         if settings.gives_light()
     }

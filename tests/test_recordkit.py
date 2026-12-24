@@ -10,6 +10,8 @@ from recordkit.blocks import (
     MAX_BLOCKS,
     Combination,
     Placed,
+    Routine,
+    began,
     check_blocks,
     over,
     place,
@@ -541,3 +543,79 @@ def test_a_source_is_dark_only_when_it_is_known_to_be() -> None:
     late = laser("green", duration=q("1 ms"))
     never = laser("red", "0 mW", duration=q("1 ms"))
     assert lit(group("IN_TURN", flash, never, read(), late), t=0) == {"blue"}
+
+
+# ---- Routines ----
+
+
+def autofocus(**more: Any) -> dict:
+    """Eleven looks along z before the picture, none of which is in the data."""
+    looks = {
+        "kind": "LOOP",
+        "name": "look",
+        "times": 11,
+        "do": [
+            laser("green", "9 mW", do=[read(gives=["y", "x"], duration=q("10 ms"))])
+        ],
+    }
+    return {
+        "kind": "ROUTINE",
+        "name": "Autofocus",
+        "parts": ["stage", "camera", "green"],
+        "found": [{"kind": "STAGE", "part": "stage", "z": q("12 um")}],
+        "do": [looks],
+        **more,
+    }
+
+
+@pytest.mark.parametrize("how", ["IN_TURN", "TOGETHER", "UNKNOWN"])
+def test_nothing_is_worked_out_from_a_routine(how: str) -> None:
+    shot = laser("red", do=[loop("c", "z", do=[read(gives=["y", "x"])])], at=q("0 s"))
+    root = loop("t", do=[autofocus(), shot], how=how, every=q("5 s"))
+    (one,) = at(root, t=3, c=0, z=0, y=0, x=0)
+    assert held(one) == {"red": HeldRelation.AROUND}
+    assert one.part == "camera" and one.duration is None
+    # Nobody said when the search was, listed first or not.
+    search = next(p for p in checked(root) if isinstance(p.block, Routine))
+    assert began(search, {"t": 0}) is None
+
+
+def test_a_picture_after_a_routine_began_when_it_says() -> None:
+    root = group("IN_TURN", autofocus(), read(gives=["t", "c", "z", "y", "x"]))
+    (one,) = at(root, t=0, c=0, z=0, y=0, x=0)
+    assert one.start is None
+
+
+def test_a_routine_finds_a_value_every_time_it_ran() -> None:
+    def every_tenth(*found: float) -> dict:
+        z = listed("t", *found, unit="um")
+        return loop(
+            "t",
+            do=[
+                autofocus(
+                    where=[cut("t", 0, 60, step=10)],
+                    found=[{"kind": "STAGE", "part": "stage", "z": z}],
+                ),
+                read(gives=["c", "z", "y", "x"]),
+            ],
+        )
+
+    checked(every_tenth(12, 12.5, 12.4, 12, 13, 13))
+    with pytest.raises(ValueError, match="6 along t"):
+        checked(every_tenth(12, 13))
+
+
+@pytest.mark.parametrize(
+    ("more", "words"),
+    [
+        ({"parts": []}, "at least 1 item"),
+        ({"parts": ["nurse"], "found": [], "do": []}, "not one of the parts"),
+        ({"parts": ["green", "camera"]}, "something of 'stage'"),
+        ({"parts": ["stage", "camera"]}, "something of 'green'"),
+        ({"parts": ["stage", "stage"]}, "names a part once"),
+        ({"name": ""}, "at least 1 character"),
+    ],
+)
+def test_a_routine_says_which_parts_took_part(more: dict, words: str) -> None:
+    with pytest.raises(ValueError, match=words):
+        checked(loop("t", do=[autofocus(**more), read()]))

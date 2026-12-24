@@ -90,7 +90,7 @@ def readouts(
     return [
         _readout(one, position, dataset, around, centred)
         for one in placed
-        if isinstance(one.block, Read) and _there(one, position)
+        if isinstance(one.block, Read) and not one.described and _there(one, position)
     ]
 
 
@@ -222,7 +222,8 @@ def _beside(
 ) -> Iterator[HeldPart]:
     """What was held in a block next to the one the read is in."""
     how = getattr(outer.block, "how", BlockOrder.UNKNOWN)
-    everything = list(sibling.walk())
+    # What a routine tried or found was not what was held.
+    everything = list(sibling.recorded())
     if how is not BlockOrder.TOGETHER and any(
         isinstance(o.block, Read) for o in everything
     ):

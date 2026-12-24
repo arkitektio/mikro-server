@@ -3,6 +3,13 @@
 Four blocks make it. A loop repeats what is in it, over axes or a number of times. A hold keeps
 settings while everything in it runs, or for a time. A read is a detector making data. A block
 only groups. What nobody mentions is not known: it is never taken to have been off.
+
+A fifth tells how something was gone about: a routine, such as an autofocus. It is a description.
+Nothing is ever worked out from it.
+
+A recording says what happened; it is no program that says what to do. So every value in it is
+written out, it has no variables and no conditions, and it is looked up and never run. What would
+have to be run to be understood is a plan, and belongs to whatever made the recording.
 """
 
 import math
@@ -24,7 +31,7 @@ from pydantic import (
 
 from optikit.path import LightRole
 from optikit.path import said as as_sent
-from recordkit.settings import Settings, SettingsKind, check
+from recordkit.settings import PartSettings, Settings, SettingsKind, check
 from recordkit.values import (
     AxisValue,
     Bounds,
@@ -46,13 +53,14 @@ TIME = Takes(like="1 s")
 
 
 @strawberry.enum(
-    description="A kind of block. LOOP: Repeats what is in it, over axes or a number of times. HOLD: Settings that were kept while everything in it ran, or for a time. READ: A detector making data. BLOCK: Only groups what is in it"
+    description="A kind of block. LOOP: Repeats what is in it, over axes or a number of times. HOLD: Settings that were kept while everything in it ran, or for a time. READ: A detector making data. BLOCK: Only groups what is in it. ROUTINE: Describes how something was gone about, such as an autofocus; nothing is worked out from it"
 )
 class BlockKind(str, Enum):
     LOOP = "LOOP"
     HOLD = "HOLD"
     READ = "READ"
     BLOCK = "BLOCK"
+    ROUTINE = "ROUTINE"
 
 
 @strawberry.enum(
@@ -199,9 +207,37 @@ class Group(_Around):
         return self
 
 
-AnyBlock = Loop | Hold | Read | Group
+class Routine(_Block):
+    """How something was gone about: an autofocus, a shim, a seal test.
+
+    What it `found` is not what was set afterwards, which only a hold says.
+    """
+
+    kind: Literal[BlockKind.ROUTINE] = BlockKind.ROUTINE
+    name: str = Field(min_length=1)
+    #: Everything that took part. What no part did is no part of a recording.
+    parts: list[str] = Field(min_length=1)
+    description: str | None = Field(None, min_length=1)
+    found: list[Settings] = Field(default_factory=list)
+    duration: AxisValue | None = None
+    how: BlockOrder = BlockOrder.UNKNOWN
+    #: Its steps, where they are known. What they read is not in the dataset.
+    do: list["Block"] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _names_a_part_once(self) -> "Routine":
+        found = [settings.part for settings in self.found]
+        for parts, field_ in ((self.parts, "parts"), (found, "found")):
+            if len(set(parts)) != len(parts):
+                raise ValueError(
+                    f"A ROUTINE names a part once in `{field_}`, not {parts}."
+                )
+        return self
+
+
+AnyBlock = Loop | Hold | Read | Group | Routine
 Block = Annotated[AnyBlock, Field(discriminator="kind")]
-for _model in (Loop, Hold, Group):
+for _model in (Loop, Hold, Group, Routine):
     _model.model_rebuild()
 
 #: As sent: a flat GraphQL input, read into the strict members.
@@ -219,6 +255,7 @@ BLOCK_MEMBERS: dict[BlockKind, type[AnyBlock]] = {
     BlockKind.HOLD: Hold,
     BlockKind.READ: Read,
     BlockKind.BLOCK: Group,
+    BlockKind.ROUTINE: Routine,
 }
 
 
@@ -250,6 +287,21 @@ class Placed:
             yield one
             one = one.parent
 
+    @property
+    def described(self) -> bool:
+        """Whether it is only told of: a routine, or a step of one."""
+        return isinstance(self.block, Routine) or any(
+            isinstance(one.block, Routine) for one in self.up()
+        )
+
+    def recorded(self) -> Iterator["Placed"]:
+        """Itself and what is in it, less the routines."""
+        if isinstance(self.block, Routine):
+            return
+        yield self
+        for one in self.inside:
+            yield from one.recorded()
+
     def called(self) -> str:
         """Which one it is, for a message."""
         block = self.block
@@ -260,6 +312,8 @@ class Placed:
         elif isinstance(block, Loop):
             over = [kept.axis for kept in block.over] or [block.name or "no axis"]
             what = f"LOOP over {', '.join(over)}"
+        elif isinstance(block, Routine):
+            what = f"ROUTINE {block.name!r}"
         else:
             what = "BLOCK"
         return f"the {what} (block {self.index})"
@@ -371,6 +425,8 @@ def check_blocks(
             raise ValueError(f"In the recording, {here.called()}: {error}") from error
         if isinstance(here.block, _Around) and here.block.how is BlockOrder.TOGETHER:
             _held_once(here)
+        if isinstance(here.block, Routine):
+            _all_took_part(here, here.block, kinds)
     _made_once(placed, dataset)
 
 
@@ -398,10 +454,14 @@ def _check_one(
             f"{block.part!r} does not make data; what does is {sorted(seeing)}."
         )
     if getattr(block, "combined", None) is not None and not any(
-        isinstance(one.block, Read) for one in here.walk()
+        isinstance(one.block, Read) for one in _runs(here)
     ):
         raise ValueError("it is `combined`, but nothing in it was read.")
-    held = block.settings if isinstance(block, Hold | Read) else []
+    held: list[PartSettings] = []
+    if isinstance(block, Hold | Read):
+        held = [*block.settings]
+    elif isinstance(block, Routine):
+        held = [*block.found]
     for settings in held:
         part, kind = settings.part, SettingsKind(settings.about).value
         if kinds.get(part) != kind:
@@ -411,6 +471,33 @@ def _check_one(
             )
         for checked in check(settings, here.extent, choices.get(part)).values():
             yield from checked.lookups
+
+
+def _runs(here: Placed) -> Iterator[Placed]:
+    """What ran in a block: all of it, for a step of a routine; else less the routines."""
+    return here.walk() if here.described else here.recorded()
+
+
+def _all_took_part(here: Placed, routine: Routine, kinds: Mapping[str, str]) -> None:
+    """Refuse a routine that names no part there is, or whose steps name one it does not."""
+    unknown = [part for part in routine.parts if part not in kinds]
+    if unknown:
+        raise ValueError(
+            f"In the recording, {here.called()} was done by {unknown[0]!r}, which is not one of the parts: the dataset was recorded with {sorted(kinds)}."
+        )
+    named = [settings.part for settings in routine.found]
+    for one in here.walk():
+        if isinstance(one.block, Hold | Read):
+            named += [settings.part for settings in one.block.settings]
+        if isinstance(one.block, Read) and one.block.part is not None:
+            named.append(one.block.part)
+        if isinstance(one.block, Routine):
+            named += one.block.parts
+    missing = [part for part in named if part not in routine.parts]
+    if missing:
+        raise ValueError(
+            f"In the recording, {here.called()} says something of {missing[0]!r}, but its `parts` are {routine.parts}: they name everything that took part."
+        )
 
 
 def _possible(name: str, bounds: Bounds) -> None:
@@ -425,7 +512,7 @@ def _held_once(together: Placed) -> None:
     """Refuse two things run together that hold one setting at the same moment."""
     held: dict[tuple[str, str], list[tuple[int, Placed]]] = {}
     for track, child in enumerate(together.inside):
-        for one in child.walk():
+        for one in _runs(child):
             if isinstance(one.block, Hold):
                 for settings in one.block.settings:
                     for name in settings.values():
@@ -470,7 +557,10 @@ def _made_once(placed: list[Placed], dataset: Extent) -> None:
     reads = [
         (one, one.block)
         for one in placed
-        if isinstance(one.block, Read) and one.block.part and several <= said(one)
+        if isinstance(one.block, Read)
+        and one.block.part
+        and several <= said(one)
+        and not one.described
     ]
     for (one, read), (other, other_read) in combinations(reads, 2):
         if read.part == other_read.part or _combined(one, other):
@@ -530,7 +620,9 @@ def began(
         if offset is not None and centred and isinstance(block, Hold | Read):
             offset -= (lasted(here, position) or 0) / 2
     else:
-        offset = 0.0 if _first(here) else None
+        # A routine is only told of: that it is listed first does not say when it began.
+        known = _first(here) and not isinstance(block, Routine)
+        offset = 0.0 if known else None
     if offset is None or parent is None or parent is since:
         return offset
     around = began(parent, position, last=last, since=since, centred=centred)
@@ -598,7 +690,7 @@ def over(placed: list[Placed], *, centred: bool = False) -> float | None:
     ends = [
         _latest(here, centred=centred)
         for here in placed
-        if isinstance(here.block, Read)
+        if isinstance(here.block, Read) and not here.described
     ]
     known = [end for end in ends if end is not None]
     return max(known) if known and len(known) == len(ends) else None

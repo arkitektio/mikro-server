@@ -235,7 +235,7 @@ SettingsInput = _flat()
 
 
 @strawberry.input(
-    description='One block of a recording: a tree of what was held, repeated and read. What nobody mentions is not known; it is never taken to have been off. The member inputs annotated `@unionElementOf(union: "RecordingBlockInput")` say which fields each kind reads'
+    description='One block of a recording: a tree of what was held, repeated and read. It says what happened, and is no program: every value is written out, nothing refers to another block, and it is looked up and never run. What nobody mentions is not known; it is never taken to have been off. The member inputs annotated `@unionElementOf(union: "RecordingBlockInput")` say which fields each kind reads'
 )
 class RecordingBlockInput:
     kind: BlockKind = strawberry.field(description="What sort of block")
@@ -249,10 +249,11 @@ class RecordingBlockInput:
     )
     how: BlockOrder | None = strawberry.field(
         default=None,
-        description="(LOOP, HOLD, BLOCK) How the blocks in `do` ran. Left out: UNKNOWN",
+        description="(LOOP, HOLD, BLOCK, ROUTINE) How the blocks in `do` ran. Left out: UNKNOWN",
     )
     do: list["RecordingBlockInput"] | None = strawberry.field(
-        default=None, description="(LOOP, HOLD, BLOCK) The blocks in it"
+        default=None,
+        description="(LOOP, HOLD, BLOCK, ROUTINE) The blocks in it. Of a ROUTINE its steps, where they are known: what they held and read is not taken for how the data was made",
     )
     combined: Combination | None = strawberry.field(
         default=None,
@@ -264,7 +265,7 @@ class RecordingBlockInput:
     )
     name: str | None = strawberry.field(
         default=None,
-        description="(LOOP) What a loop the data does not show is called. With `times`, values in it can follow it as they follow an axis",
+        description="(LOOP) What a loop the data does not show is called. With `times`, values in it can follow it as they follow an axis. (ROUTINE) What it is called, e.g. 'Autofocus'",
     )
     times: int | None = strawberry.field(
         default=None,
@@ -288,11 +289,23 @@ class RecordingBlockInput:
     )
     duration: AxisValueInput | None = strawberry.field(
         default=None,
-        description="(HOLD, READ) How long it took: an exposure, a pulse, a pixel. A HOLD without one lasted as long as what is in it",
+        description="(HOLD, READ, ROUTINE) How long it took: an exposure, a pulse, a pixel, a search. A HOLD without one lasted as long as what is in it",
     )
     role: LightRole | None = strawberry.field(
         default=None,
         description="(HOLD) What the light was for, where the light path does not say: DEPLETION",
+    )
+    parts: list[strawberry.ID] | None = strawberry.field(
+        default=None,
+        description="(ROUTINE) The ids in `recordedWith` of everything that took part, at least one. What no part of the instrument did is not part of a recording",
+    )
+    description: str | None = strawberry.field(
+        default=None,
+        description="(ROUTINE) How it was gone about, in your own words. Only of one that ran: a file that merely plans it does not say that it did",
+    )
+    found: list[SettingsInput] | None = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
+        default=None,
+        description="(ROUTINE) What it came up with, one entry per part. That is not how the part was set afterwards, which only a HOLD says",
     )
     part: strawberry.ID | None = strawberry.field(
         default=None,

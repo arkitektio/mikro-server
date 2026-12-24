@@ -382,6 +382,25 @@ class RecordedGroup(RecordedBlock):
     )
 
 
+@strawberry.type(
+    description="How something was gone about, such as an autofocus. Only a description: nothing the server says of a position is worked out from it, or from the blocks in it"
+)
+class RecordedRoutine(RecordedBlock):
+    # It always has one. As nullable as a loop's, or no query could ask for both.
+    name: str | None = strawberry.field(description="What it is called")
+    parts: list[strawberry.ID] = strawberry.field(
+        description="The ids in `recordedWith` of everything that took part"
+    )
+    description: str | None = strawberry.field(
+        description="How it was gone about, in somebody's own words"
+    )
+    found: list[HeldSettings] = strawberry.field(
+        description="What it came up with. Empty: nobody said, or nothing"
+    )
+    duration: AxisValue | None = strawberry.field(description="How long it took")
+    how: blocks.BlockOrder = strawberry.field(description="How the steps in it ran")
+
+
 def _optional(value: Any) -> Any:  # noqa: ANN401 -- any member of `AxisValue`, or none
     return None if value is None else _value(value)
 
@@ -441,6 +460,16 @@ def _block(placed: blocks.Placed) -> RecordedBlock:
             settings=_held(block.settings),
             duration=_optional(block.duration),
             measured_at=_optional(block.measured_at),
+        )
+    if isinstance(block, blocks.Routine):
+        return RecordedRoutine(
+            **shared,
+            name=block.name,
+            parts=[strawberry.ID(part) for part in block.parts],
+            description=block.description,
+            found=_held(block.found),
+            duration=_optional(block.duration),
+            how=block.how,
         )
     return RecordedGroup(**shared, how=block.how, combined=block.combined)
 
@@ -646,4 +675,5 @@ recorded_block_types: list[type] = [
     RecordedHold,
     RecordedRead,
     RecordedGroup,
+    RecordedRoutine,
 ]

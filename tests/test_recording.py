@@ -76,6 +76,8 @@ _READ = (
                         settings { part kind settings { name dependsOn value { ...Value } } } }
                     ... on RecordedRead { part gives into { axis start stop }
                         duration { ...Value } measuredAt { ...Value } }
+                    ... on RecordedRoutine { name parts description how
+                        found { part kind settings { name value { ...Value } } } }
                 }
             }
             recordingAt(at: $at) {
@@ -341,6 +343,49 @@ async def test_the_blocks_come_back_as_a_list_with_parents(
     assert blue["settings"][0]["dependsOn"] == ["z"]
     assert blue["settings"][0]["value"]["__typename"] == "LinearValue"
     assert recording["startedAt"] is None
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_routine_is_told_and_changes_no_answer(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """Everything said of a position is the same as if nobody had mentioned the autofocus."""
+    ctx = authenticated_context
+    stack = await _stack(ctx)
+    lit = hold(
+        of("LASER", "blue"),
+        do=[read("left", gives=["z", "y", "x"], **C1)],
+        at=q("0 s"),
+    )
+    search = {
+        "kind": "ROUTINE",
+        "name": "Autofocus",
+        "parts": ["stage", "violet", "left"],
+        "description": "Searched 10 um, on the first channel",
+        "found": [of("STAGE", "stage", z=q("909.711 um"))],
+        "do": [hold(of("LASER", "violet"), do=[read("left", duration=q("10 ms"))])],
+    }
+    await _state(ctx, stack, recordedWith=WIDEFIELD, recording=block("IN_TURN", lit))
+    (without,) = (await _read(ctx, stack, c=1, z=0, y=0, x=0))["recordingAt"]
+    await _state(ctx, stack, recording=block("IN_TURN", search, lit))
+    told = await _read(ctx, stack, c=1, z=0, y=0, x=0)
+    routine = told["recording"]["blocks"][1]
+    assert routine["kind"] == "ROUTINE" and routine["name"] == "Autofocus"
+    assert routine["parts"] == ["stage", "violet", "left"]
+    (found,) = routine["found"]
+    assert found["part"] == "stage"
+    assert found["settings"][0]["value"]["quantity"] == "909.711 micrometer"
+
+    (readout,) = told["recordingAt"]
+    for one in (readout, without):
+        one.pop("block")  # each block's place in the list
+        for held in one["held"]:
+            held.pop("block")
+    assert readout == without and readout["after"] is not None
+
+    by_hand = {"kind": "ROUTINE", "name": "Drug added", "parts": []}
+    assert "at least 1" in await _refusal(ctx, stack, recording=by_hand)
 
 
 @pytest.mark.django_db(transaction=True)

@@ -95,6 +95,8 @@ running Docker daemon.
 
 ## Further reading
 
+- [docs/recording-api.md](docs/recording-api.md): how a dataset says what it was recorded with and
+  how, for every kind of instrument.
 - [docs/](docs/): the RFCs the coordinate graph follows (residence, registration grafts,
   the layer and transformation split, the placement gate), the API guides for derivation,
   attribute plans and field transforms, and the sparse store format.
