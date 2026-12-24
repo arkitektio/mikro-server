@@ -11,6 +11,7 @@ from strawberry import auto
 from strawberry.scalars import JSON
 
 from core import enums, filters, models, order, scalars
+from core.inputs.coords import CoordinateInput, at_map
 from core.logic import compositions
 from core.logic import file_link as file_link_logic
 from core.logic import graph as graph_logic
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
 
     # Same reason: `core.types.folder` imports this module for the layer types.
     from core.types.folder import Folder
+    from core.types.recording import ReadoutAt, RecordedWith, Recording
     from core.types.visualization import Visualization
 
 
@@ -233,6 +235,38 @@ class TableDataset(OrgScoped):
     def spec(self, info: Info) -> list[enums.TableDatasetSpec]:
         """Every spec the table's declared columns satisfy."""
         return self.spec
+
+    @kante.django_field(
+        description="What it was recorded with: every part, and how they were connected. Null when nobody said, and on a table computed from other data: ask what it was computed from",
+        graphql_type=Optional[  # noqa: UP045 -- a string cannot `|`
+            Annotated["RecordedWith", strawberry.lazy("core.types.recording")]
+        ],
+    )
+    def recorded_with(
+        self, root: models.TableDataset, info: Info
+    ) -> models.RecordedWith | None:
+        return getattr(root, "recorded_with", None)
+
+    @kante.django_field(
+        description="How it was recorded: what was held, repeated and read, and when. Null when nobody said",
+        graphql_type=Optional[  # noqa: UP045 -- a string cannot `|`
+            Annotated["Recording", strawberry.lazy("core.types.recording")]
+        ],
+    )
+    def recording(
+        self, root: models.TableDataset, info: Info
+    ) -> models.Recording | None:
+        return getattr(root, "recording", None)
+
+    @kante.django_field(
+        description="Every read that made the rows at one position of the counted coordinate columns, with what was held meanwhile and which way the light went. A column whose values were measured is no position: the row says it itself"
+    )
+    def recording_at(
+        self, root: models.TableDataset, info: Info, at: list[CoordinateInput]
+    ) -> list[Annotated["ReadoutAt", strawberry.lazy("core.types.recording")]]:
+        from core.types.recording import recording_at
+
+        return recording_at(root, at_map(at) or {})
 
     @kante.django_field(
         description="The lenses over this table dataset, oldest first: its whole lens and every window someone has cut. `windowed: true` keeps the windows, `windowed: false` the whole lens, which is also `fullLens`"

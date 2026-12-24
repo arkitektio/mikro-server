@@ -2176,6 +2176,10 @@ class Mutation:
         resolver=mutations.create_derived_table_dataset,
         description="Create a table dataset computed from other data: named by its primary source and `key`, filed with that source, placed through its derivation edges. The only way to make a derived table dataset; `createTableDataset` makes roots. A person's version (a mask corrected by hand) passes `judgedFrom` instead of `derivedFrom`; that needs `mikro_judge`",
     )
+    state_table_recording = mutation(
+        resolver=mutations.state_table_recording,
+        description="Say how a table was recorded, or correct it: the events of an event camera, a list of photons. Not on a table computed from other data: its source says it",
+    )
     update_table_dataset = mutation(
         resolver=mutations.update_table_dataset,
         description="Rename a table dataset or redescribe it -- the whole of what is editable. Its store, columns and coordinate system are fixed at creation; a recomputation is a new table",

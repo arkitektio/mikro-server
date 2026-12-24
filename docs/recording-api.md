@@ -262,6 +262,42 @@ What is no routine:
 | A scout image, a flat field | a dataset of its own |
 | Drift corrected afterwards | a derived dataset |
 
+## Tables
+
+Some detectors make no image. An event camera, or a photon counter, says of every event when and where it
+was, and that is a table: a row per event. `createTableDataset` takes `recordedWith`, `recording`,
+`startedAt`, `endedAt` and `stated` like `createArrayDataset` does, and `stateTableRecording` says them
+later.
+
+The question is who decided the times:
+
+| Who | The data | How `t` is said |
+| --- | --- | --- |
+| The instrument, frame by frame | an image | a `LOOP` over `t` |
+| The light, event by event | a table with a `t` column | the `READ` `gives` it |
+
+An event camera behind a constant light, with the columns `t` (in µs), `y`, `x` and `brighter`:
+
+```graphql
+{
+  kind: HOLD
+  settings: [{ kind: LASER, part: "blue", power: { kind: CONSTANT, quantity: "2 mW" } }]
+  do: [{ kind: READ, part: "camera", gives: ["t", "y", "x"], duration: { kind: CONSTANT, quantity: "10 s" } }]
+}
+```
+
+Its axes are the coordinate columns, those with an `axisType`. Every other column, as `brighter` here or
+the arrival time of a photon after its pulse, is a value and needs no block.
+
+- **A column whose values were measured is no position.** It has a unit, or its numbers are not whole. A read
+  `gives` it. No loop runs over it, no value follows it, and `recordingAt` is not asked for it: the row
+  says it itself.
+- **Nobody knows how many positions the other columns have**, as rows without an event are not there. A loop
+  that did end says so: `over: [{ axis: "y", stop: 512 }]`. Without it, a value cannot be listed along `y`.
+- **Events that were counted into frames** are an image again, and its `t` was gone through.
+- **A sparse dataset has no recording.** It is objects by features, as cells by genes, and was computed. Data
+  that is mostly zeros because little happened is a table of what did happen.
+
 ## The same for every instrument
 
 Whoever knows how a microscope is recorded knows the others. The blocks, the values and the rules above

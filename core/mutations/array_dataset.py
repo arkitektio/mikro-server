@@ -554,6 +554,13 @@ class ScaleInput:
     )
 
 
+RECORDING_DESCRIPTION = "How it was recorded: what was held, repeated and read, as a tree of blocks. Its settings are those of the parts of `recordedWith`, each a value over the axes. Leave out what nobody knows; it is not taken to have been off"
+STARTED_AT_DESCRIPTION = "When the recording began, with a time zone. Every time in `recording` counts from here"
+ENDED_AT_DESCRIPTION = "When it was over. Left out: when the last read of the `recording` ended, if it says"
+STATED_DESCRIPTION = "What the machine states about its own doing that is no part's setting: a dose, the angle its light met the sample at, a reconstruction kernel"
+RECORDED_WITH_DESCRIPTION = "What it was recorded with: every part, and how they were connected, once for the whole dataset"
+
+
 class RecordedInputModel(BaseModel):
     """What is said of how a dataset was recorded."""
 
@@ -639,23 +646,23 @@ class CreateArrayDatasetInput:
     )
     recorded_with: RecordedWithInput | None = strawberry.field(
         default=None,
-        description="What it was recorded with: every part, and how they were connected, once for the whole dataset",
+        description=RECORDED_WITH_DESCRIPTION,
     )
     recording: RecordingBlockInput | None = strawberry.field(
         default=None,
-        description="How it was recorded: what was held, repeated and read, as a tree of blocks. Its settings are those of the parts of `recordedWith`, each a value over the axes. Leave out what nobody knows; it is not taken to have been off",
+        description=RECORDING_DESCRIPTION,
     )
     started_at: datetime.datetime | None = strawberry.field(
         default=None,
-        description="When the recording began, with a time zone. Every time in `recording` counts from here",
+        description=STARTED_AT_DESCRIPTION,
     )
     ended_at: datetime.datetime | None = strawberry.field(
         default=None,
-        description="When it was over. Left out: when the last read of the `recording` ended, if it says",
+        description=ENDED_AT_DESCRIPTION,
     )
     stated: list[ClaimInput] | None = strawberry.field(
         default=None,
-        description="What the machine states about its own doing that is no part's setting: a dose, the angle its light met the sample at, a reconstruction kernel",
+        description=STATED_DESCRIPTION,
     )
 
 
@@ -1686,23 +1693,23 @@ class StateRecordingInput:
     dataset: strawberry.ID = strawberry.field(description="The array dataset's id")
     recorded_with: RecordedWithInput | None = strawberry.field(
         default=None,
-        description="What it was recorded with: every part, and how they were connected, once for the whole dataset. The `recording` said before must still fit it",
+        description=f"{RECORDED_WITH_DESCRIPTION}. The `recording` said before must still fit it",
     )
     recording: RecordingBlockInput | None = strawberry.field(
         default=None,
-        description="How it was recorded: what was held, repeated and read, as a tree of blocks. Its settings are those of the parts of `recordedWith`, each a value over the axes. Leave out what nobody knows; it is not taken to have been off",
+        description=RECORDING_DESCRIPTION,
     )
     started_at: datetime.datetime | None = strawberry.field(
         default=None,
-        description="When the recording began, with a time zone. Every time in `recording` counts from here",
+        description=STARTED_AT_DESCRIPTION,
     )
     ended_at: datetime.datetime | None = strawberry.field(
         default=None,
-        description="When it was over. Left out: when the last read of the `recording` ended, if it says",
+        description=ENDED_AT_DESCRIPTION,
     )
     stated: list[ClaimInput] | None = strawberry.field(
         default=None,
-        description="What the machine states about its own doing that is no part's setting: a dose, the angle its light met the sample at, a reconstruction kernel",
+        description=STATED_DESCRIPTION,
     )
 
 

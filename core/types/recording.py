@@ -700,7 +700,7 @@ class StatedAt:
 
 @strawberry.type(description="One read that made a position, and what was so meanwhile")
 class ReadoutAt:
-    recorded: strawberry.Private[models.ArrayDataset]
+    recorded: strawberry.Private[models.ArrayDataset | None]
     path: strawberry.Private[LightPathModel | None]
     part: strawberry.ID | None = strawberry.field(
         description="The id in `recordedWith` of what made the data. Null: nobody said"
@@ -753,7 +753,7 @@ class ReadoutAt:
 
 
 def recording_at(
-    dataset: models.ArrayDataset, at: Mapping[str, int]
+    dataset: recording_logic.Recorded, at: Mapping[str, int]
 ) -> list[ReadoutAt]:
     """Every read that made one position."""
     recording = recording_logic.recording_of(dataset)
@@ -773,7 +773,8 @@ def recording_at(
 
     return [
         ReadoutAt(
-            recorded=dataset,
+            # A table has no pixels to hold the image's scale against.
+            recorded=dataset if isinstance(dataset, models.ArrayDataset) else None,
             path=path and recording_logic.lit_path(path, placed, one),
             part=strawberry.ID(one.part) if one.part else None,
             block=one.read.index,

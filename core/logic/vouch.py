@@ -513,10 +513,11 @@ def _facts(
         rows: Any = query.select_related("store") if has_store else query
         # Left out silently, an export would look whole without its settings.
         stated: set[int] = set()
-        if kind == "dataset":
+        of = {"dataset": "dataset_id", "tabledataset": "table_id"}.get(kind)
+        if of is not None:
             for said in (models.RecordedWith, models.Recording):
-                rows_of = said.objects.filter(dataset_id__in=pks)
-                stated.update(rows_of.values_list("dataset_id", flat=True))
+                rows_of = said.objects.filter(**{f"{of}__in": pks})
+                stated.update(rows_of.values_list(of, flat=True))
         for row in rows:
             fields = {
                 name: value

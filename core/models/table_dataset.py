@@ -32,6 +32,7 @@ from core import enums
 from core.logic import coords as coords_logic
 from core.made import Keyed, MadeWith
 from embeddings.models import EmbeddedDescriptionMixin
+from recordkit.values import ENDLESS
 
 if TYPE_CHECKING:
     from django.db.models.fields.related_descriptors import RelatedManager
@@ -218,6 +219,21 @@ class TableDataset(EmbeddedDescriptionMixin, Described, MadeWith, Keyed):
     def axis_names(self) -> list:
         """The table's axis names, in order. Derived from the owned system's axes."""
         return [axis.name for axis in self.axes]
+
+    @property
+    def extent(self) -> dict[str, range]:
+        """The positions along every axis: its rows say where they are, so nobody knows the end."""
+        return dict.fromkeys(self.axis_names, ENDLESS)
+
+    @property
+    def measured_axis_names(self) -> frozenset[str]:
+        """The axes whose values are measured, as a time in seconds is, and so no positions to count through."""
+        return frozenset(
+            column.name
+            for column in self.columns.all()
+            if column.role == enums.ColumnRoleChoices.COORDINATE
+            and (column.unit or not coords_logic.is_integer_dtype(column.dtype))
+        )
 
     def columns_by_role(self, role: str) -> list["Column"]:
         """The declared columns of a given role, in declared order."""

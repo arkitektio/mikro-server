@@ -9,6 +9,8 @@ single INDEX axis whose only honest edge is UNMAPPABLE -- the measurement-table 
 the old FeatureCollection served.
 """
 
+import datetime
+
 import kante
 import strawberry
 from arkitekt_datalayer.datalayer import get_current_datalayer
@@ -36,17 +38,24 @@ from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
 from core.logic import identification as identification_logic
+from core.logic import recording as recording_logic
 from core.logic import tables as tables_logic
 from core.mutations._generic import assert_app_may_judge, make_delete, self_owner
 from core.mutations.array_dataset import (
+    RECORDED_WITH_DESCRIPTION,
+    RECORDING_DESCRIPTION,
+    STARTED_AT_DESCRIPTION,
+    STATED_DESCRIPTION,
     CoordinateAnchorInput,
     CoordinateAnchorInputModel,
+    RecordedInputModel,
     _get_or_create_anchor,
     _write_anchor_spokes,
     assert_anchors_name_axes,
 )
 from core.scoping import get_for_org
 from kanne_server import scalars as kanne_scalars
+from recordkit.inputs import ClaimInput, RecordedWithInput, RecordingBlockInput
 
 #: The degenerate space of a table with no coordinate columns: one axis enumerating the
 #: rows. No unit (nothing to measure between object 3 and object 4), no second axis (the
@@ -201,7 +210,11 @@ class ColumnInput:
     )
 
 
-class CreateTableDatasetInputModel(BaseModel):
+#: How a recording speaks of a table, whose axes are its coordinate columns.
+_OVER_COLUMNS = "Its axes are the coordinate columns. A column the instrument measured, as the time of each event is, is what a read `gives`, and no loop runs over it. How many positions the others have nobody knows, so a loop over one says its own `stop`"
+
+
+class CreateTableDatasetInputModel(RecordedInputModel):
     name: str
     data: str
     columns: list[ColumnInputModel] = Field(default_factory=list)
@@ -220,6 +233,7 @@ class CreateDerivedTableDatasetInputModel(DerivedSources):
     anchors: list[CoordinateAnchorInputModel] | None = None
 
 
+@prose_errors
 @kante.pydantic_input(
     CreateTableDatasetInputModel,
     description=(
@@ -262,6 +276,23 @@ class CreateTableDatasetInput:
             "coordinate columns: each `axisAnchors` entry names an axis-typed column and the (integer) value along it, and an empty `axisAnchors` list is an anchor global over the "
             "whole table. The same hub an array dataset uses, so a measurement table carries the acquisition facts of the image it was segmented out of. Phasor spokes are array-only"
         ),
+    )
+    recorded_with: RecordedWithInput | None = strawberry.field(
+        default=None,
+        description=RECORDED_WITH_DESCRIPTION,
+    )
+    recording: RecordingBlockInput | None = strawberry.field(
+        default=None,
+        description=f"{RECORDING_DESCRIPTION}. {_OVER_COLUMNS}",
+    )
+    started_at: datetime.datetime | None = strawberry.field(
+        default=None, description=STARTED_AT_DESCRIPTION
+    )
+    ended_at: datetime.datetime | None = strawberry.field(
+        default=None, description="When it was over, with a time zone"
+    )
+    stated: list[ClaimInput] | None = strawberry.field(
+        default=None, description=STATED_DESCRIPTION
     )
 
 
@@ -839,6 +870,7 @@ def _create_table_dataset(
             for anchor_input in model.anchors or []:
                 anchor = _get_or_create_anchor(dataset, anchor_input.axis_anchors)
                 _write_anchor_spokes(anchor, anchor_input)
+            recording_logic.record(dataset.organization, dataset, **model.said())
 
         # The lens selecting all of it, from the start: the handle an action is handed for the table.
         coordinate_system_logic.whole_lens(dataset)
@@ -890,6 +922,49 @@ def update_table_dataset(
         dataset.description = model.description
     dataset.save()
     return dataset
+
+
+class StateTableRecordingInputModel(RecordedInputModel):
+    table: str
+
+
+@prose_errors
+@kante.pydantic_input(
+    StateTableRecordingInputModel,
+    description="Input for saying, or correcting, how a table was recorded. What is given replaces what was said before, whole; what is left out stays",
+)
+class StateTableRecordingInput:
+    """Input for saying how a table dataset was recorded."""
+
+    table: strawberry.ID = strawberry.field(description="The table dataset's id")
+    recorded_with: RecordedWithInput | None = strawberry.field(
+        default=None,
+        description=f"{RECORDED_WITH_DESCRIPTION}. The `recording` said before must still fit it",
+    )
+    recording: RecordingBlockInput | None = strawberry.field(
+        default=None,
+        description=f"{RECORDING_DESCRIPTION}. {_OVER_COLUMNS}",
+    )
+    started_at: datetime.datetime | None = strawberry.field(
+        default=None, description=STARTED_AT_DESCRIPTION
+    )
+    ended_at: datetime.datetime | None = strawberry.field(
+        default=None, description="When it was over, with a time zone"
+    )
+    stated: list[ClaimInput] | None = strawberry.field(
+        default=None, description=STATED_DESCRIPTION
+    )
+
+
+@transaction.atomic
+def state_table_recording(
+    info: Info, input: StateTableRecordingInput
+) -> types.TableDataset:
+    """Say how a table was recorded, after it was made."""
+    model = input.to_pydantic()
+    dataset = get_for_org(models.TableDataset, info, id=model.table)
+    recording_logic.record(dataset.organization, dataset, **model.said())
+    return dataset  # pyright: ignore[reportReturnType]
 
 
 class DeleteTableDatasetInputModel(BaseModel):

@@ -1,7 +1,7 @@
 """What a dataset was recorded with and its recording, over GraphQL."""
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import patch
 
@@ -1523,3 +1523,120 @@ async def test_a_rig_that_cannot_have_recorded_it_is_refused(
     assert "bits" in await _refusal(
         ctx, cell, recordedWith={"kind": "RIG", "rig": bits}
     )
+
+
+# ---- Tables ----
+
+_TABLE = """
+    mutation Table($input: CreateTableDatasetInput!) { createTableDataset(input: $input) { id } }
+"""
+_STATE_TABLE = """
+    mutation State($input: StateTableRecordingInput!) { stateTableRecording(input: $input) { id } }
+"""
+_READ_TABLE = _READ.replace("arrayDataset(id: $dataset)", "tableDataset(id: $dataset)")
+_READ_TABLE = _READ_TABLE.replace("acquisitionStart", "").replace("acquisitionEnd", "")
+
+EVENTS = [
+    {"name": "t", "dtype": "BIGINT", "axisType": "TIME", "unit": "microsecond"},
+    {"name": "y", "dtype": "INTEGER", "axisType": "SPACE"},
+    {"name": "x", "dtype": "INTEGER", "axisType": "SPACE"},
+    {"name": "brighter", "dtype": "BOOLEAN"},
+]
+LIT = hold(
+    of("LASER", "blue", power=q("2 mW")),
+    do=[read("left", gives=["t", "y", "x"], duration=q("10 s"))],
+)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_table_of_events_says_how_it_was_recorded(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """An event camera: a row per event, with its own time, from one long read."""
+    ctx = authenticated_context
+    given = await seed.table_input(
+        ctx,
+        "events",
+        EVENTS,
+        recordedWith=WIDEFIELD,
+        recording=LIT,
+        startedAt=STARTED,
+        stated=[claim("FIELD_WIDTH", q("200 um"))],
+    )
+    table = (await _run(ctx, _TABLE, {"input": given}))["createTableDataset"]["id"]
+
+    async def asked(**at: int) -> ExecutionResult:
+        pins = [{"name": axis, "value": index} for axis, index in at.items()]
+        given = {"dataset": table, "at": pins}
+        result = await schema.execute(
+            _READ_TABLE, variable_values=given, context_value=ctx
+        )
+        assert isinstance(result, ExecutionResult)
+        return result
+
+    async def refused(**said: object) -> str:
+        given = {"input": {"table": table, **said}}
+        result = await schema.execute(
+            _STATE_TABLE, variable_values=given, context_value=ctx
+        )
+        assert result.errors
+        return result.errors[0].message
+
+    result = await asked(y=700, x=2)
+    assert not result.errors, result.errors
+    assert result.data is not None
+    told = result.data["tableDataset"]
+    assert told["recordedWith"]["parts"][0]["key"] == "laser-7"
+    assert [b["kind"] for b in told["recording"]["blocks"]] == ["HOLD", "READ"]
+    assert _moment(told["recording"]["startedAt"]) == _moment(STARTED)
+    (readout,) = told["recordingAt"]
+    assert (readout["part"], readout["needs"]) == ("left", [])
+    assert _moment(readout["end"]) - _moment(readout["start"]) == timedelta(seconds=10)
+    assert _held(readout, "blue")["power"]["quantity"] == "2 milliwatt"
+    assert "left" in {e["id"] for e in readout["lightPath"]["elements"]}
+
+    # The row says when it was. The recording has nothing to count there.
+    result = await asked(t=3)
+    assert result.errors
+    assert "are measured and no positions" in result.errors[0].message
+    steps = loop("t", do=[read("left", gives=["y", "x"])])
+    assert "counts through 't'" in await refused(recording=steps)
+    follows = {"kind": "LINEAR", "axis": "t", "start": "1 um", "step": "1 um"}
+    said = [claim("FIELD_WIDTH", follows)]
+    assert "are measured and no positions" in await refused(stated=said)
+
+    # Said again, it replaces only itself.
+    given = {"input": {"table": table, "recording": read("right", gives=["t"])}}
+    await _run(ctx, _STATE_TABLE, given)
+    row = await models.Recording.objects.aget(table_id=table)
+    assert (row.dataset_id, len(row.stated)) == (None, 1)
+    assert await models.Recording.objects.acount() == 1
+    facts = await sync_to_async(_problems)(int(table))
+    assert facts == ["Its recording has no statement yet"]
+
+
+def _problems(table: int) -> list[str]:
+    kind = "tabledataset"
+    node: Any = object()
+    told = vouch._facts({(kind, table): node})[(kind, table)][2]
+    return [problem for problem in told if "recording" in problem]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_table_computed_from_other_data_was_not_recorded(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    given = await seed.table_input(ctx, "cells", EVENTS)
+    table = (await _run(ctx, _TABLE, {"input": given}))["createTableDataset"]["id"]
+    assert not await models.Recording.objects.aexists()
+    await models.TableDataset.objects.filter(pk=table).aupdate(key="cells")
+    result = await schema.execute(
+        _STATE_TABLE,
+        variable_values={"input": {"table": table, "startedAt": STARTED}},
+        context_value=ctx,
+    )
+    assert result.errors
+    assert "computed" in result.errors[0].message

@@ -20,7 +20,7 @@ have to be run to be understood is a plan, and belongs to whatever made the reco
 """
 
 import math
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from itertools import combinations, product
@@ -49,6 +49,7 @@ from recordkit.values import (
     along,
     assumes,
     each_axis_once,
+    endless,
     lookups,
     meet,
 )
@@ -505,13 +506,10 @@ def _narrowed(extent: Extent, kept: list[Selected]) -> Extent:
 _TIMES = ("at", "duration", "every", "starts", "measured_at")
 
 
-def _not_calculated(here: Placed, block: AnyBlock) -> None:
-    """Refuse a block about an axis that was calculated from what is read in it."""
-    if not here.calculated:
-        return
+def _counted_along(block: AnyBlock) -> list[str]:
+    """The axes a block names positions of: in what it keeps, runs over, and what its values follow."""
     named = [one.axis for one in block.where]
     named += [one.axis for one in (getattr(block, "over", None) or [])]
-    named += getattr(block, "gives", None) or []
     named += [one.axis for one in (getattr(block, "into", None) or [])]
     held = [*(getattr(block, "settings", None) or []), *(getattr(block, "found", []))]
     values = [getattr(block, name, None) for name in _TIMES]
@@ -519,11 +517,29 @@ def _not_calculated(here: Placed, block: AnyBlock) -> None:
     values += [claim.value for claim in getattr(block, "stated", [])]
     for value in values:
         named += [] if value is None else value.follows()
+    return named
+
+
+def _not_calculated(here: Placed, block: AnyBlock) -> None:
+    """Refuse a block about an axis that was calculated from what is read in it."""
+    if not here.calculated:
+        return
+    named = [*_counted_along(block), *(getattr(block, "gives", None) or [])]
     wrong = [axis for axis in named if axis in here.calculated]
     if wrong:
         raise ValueError(
             f"names {wrong[0]!r}, which was calculated from what was read there: inside the RECONSTRUCTION, name what was read, {sorted(here.raw)}"
         )
+
+
+def check_measured(placed: Iterable[Placed], measured: Collection[str]) -> None:
+    """Refuse a block that counts through an axis whose values are measured, as the time of an event is."""
+    for here in placed:
+        for axis in _counted_along(here.block):
+            if axis in measured:
+                raise ValueError(
+                    f"In the recording, {here.called()} counts through {axis!r}, but its values are measured and no positions: the READ that measured them `gives` it."
+                )
 
 
 def _reconstruction(here: Placed, block: Reconstruction, dataset: Extent) -> None:
@@ -995,6 +1011,8 @@ def _counted(here: Placed, axes: list[str], position: Mapping[str, int]) -> int 
             covered = here.extent[axis]
             if position[axis] not in covered:
                 return None
+            if turn and endless(covered):
+                return None
             turn = turn * len(covered) + covered.index(position[axis])
         elif turn:
             return None
@@ -1016,6 +1034,9 @@ def over(placed: list[Placed], *, centred: bool = False) -> float | None:
 
 def _latest(read: Placed, *, centred: bool) -> float | None:
     """The end of a read's last readout."""
+    # Nobody knows the last turn of a loop over an axis without an end.
+    if any(endless(read.extent[axis]) for axis in read.looped if axis in read.extent):
+        return None
     # Loops that keep a pace end with their last turn. Along what a time is listed for, any
     # position may be the last.
     listed = {

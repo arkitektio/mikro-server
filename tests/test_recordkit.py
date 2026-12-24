@@ -15,6 +15,7 @@ from recordkit.blocks import (
     Routine,
     began,
     check_blocks,
+    check_measured,
     over,
     place,
     stored_block,
@@ -22,7 +23,7 @@ from recordkit.blocks import (
 from recordkit.reading import HeldRelation, Readout, readouts
 from recordkit.route import path_at
 from recordkit.settings import SettingsKind, Settled, settle
-from recordkit.values import Answer, LinearValue, PiecesValue, Scalar, meet
+from recordkit.values import ENDLESS, Answer, LinearValue, PiecesValue, Scalar, meet
 
 EXTENT = {
     "t": range(60),
@@ -1503,3 +1504,94 @@ def test_a_routine_finds_a_value_every_time_it_ran() -> None:
 def test_a_routine_says_which_parts_took_part(more: dict, words: str) -> None:
     with pytest.raises(ValueError, match=words):
         checked(loop("t", do=[autofocus(**more), read()]))
+
+
+# ---- A table, a row per event: nobody knows where its axes end ----
+
+EVENTS = {"t": ENDLESS, "y": ENDLESS, "x": ENDLESS}
+
+
+def events(root: dict) -> list[Placed]:
+    placed = place(stored_block(root), EVENTS)
+    list(check_blocks(placed, EVENTS, KINDS, {}, SEEING))
+    check_measured(placed, {"t"})
+    return placed
+
+
+def test_a_table_is_recorded_as_an_image_is() -> None:
+    """An event camera makes all of it at once; a laser scan goes through y and x."""
+    made = read(gives=["t", "y", "x"], duration=q("10 s"))
+    placed = events(laser("blue", do=[made]))
+    assert over(placed) == 10
+    (one,) = readouts(placed, {"y": 4711, "x": 3}, EVENTS)
+    assert number(one, "blue") == 1
+
+    deeper = {"kind": "LINEAR", "axis": "y", "start": "1 mW", "stop": "3 mW"}
+    line = loop(cut("x", 0, 512), every=q("10 us"), do=[read(gives=["t"])])
+    scan = loop(
+        cut("y", 0, 512),
+        every=q("10 ms"),
+        do=[laser("blue", deeper, do=[line], duration=q("6 ms"))],
+    )
+    placed = events(scan)
+    (one,) = readouts(placed, {"y": 511, "x": 2}, EVENTS)
+    assert number(one, "blue") == pytest.approx(3)
+    assert one.start == pytest.approx(5.11002)
+
+
+def test_a_loop_without_an_end_has_no_last_turn() -> None:
+    turn = read(gives=["t", "x"], duration=q("1 ms"))
+    placed = events(loop("y", every=q("10 ms"), do=[turn]))
+    assert over(placed) is None
+    (one,) = readouts(placed, {"y": 3, "x": 0}, EVENTS)
+    assert one.start == pytest.approx(0.03)
+    # Every third line, and still without an end.
+    some = loop(cut("y", step=3), every=q("10 ms"), do=[turn])
+    assert over(events(some)) is None
+    (one,) = readouts(events(some), {"y": 6, "x": 0}, EVENTS)
+    assert one.start == pytest.approx(0.02)
+
+
+@pytest.mark.parametrize(
+    ("root", "words"),
+    [
+        (loop("t", do=[read(gives=["y", "x"])]), "counts through 't'"),
+        (read(gives=["y", "x"], into=[cut("t", 0, 1)]), "counts through 't'"),
+        (
+            laser(
+                "blue",
+                {"kind": "LINEAR", "axis": "t", "start": "1 mW", "step": "1 mW"},
+                do=[read(gives=["t", "y", "x"])],
+            ),
+            "counts through 't'",
+        ),
+        (
+            loop(
+                "y",
+                do=[laser("blue", listed("y", 1, 2, unit="mW"), duration=q("1 s"))],
+            ),
+            "say the `stop` of the LOOP",
+        ),
+        (
+            loop(
+                "y",
+                do=[
+                    laser(
+                        "blue",
+                        {
+                            "kind": "LINEAR",
+                            "axis": "y",
+                            "start": "1 mW",
+                            "stop": "2 mW",
+                        },
+                        duration=q("1 s"),
+                    )
+                ],
+            ),
+            "say the `stop` of the LOOP",
+        ),
+    ],
+)
+def test_what_a_table_cannot_say_is_refused(root: dict, words: str) -> None:
+    with pytest.raises(ValueError, match=words):
+        events(root)

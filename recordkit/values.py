@@ -35,6 +35,30 @@ MAX_PIECES = 1000
 #: The positions a value covers along each axis: `{"z": range(40), "t": range(0, 60, 5)}`.
 Extent = Mapping[str, range]
 
+#: The positions of an axis nobody knows the end of: a table's, whose rows say where they are.
+ENDLESS = range(2**53)
+
+
+def endless(positions: range) -> bool:
+    """Whether nobody knows where these positions end."""
+    return positions.stop == ENDLESS.stop
+
+
+def positions_there(positions: range) -> str:
+    """The positions there are, for a message."""
+    first = f"positions {positions[0]}"
+    return f"{first} and on" if endless(positions) else f"{first} to {positions[-1]}"
+
+
+def _end_known(axis: str, extent: Extent) -> int:
+    """How many positions there are along an axis; refuses one that is not known to end."""
+    positions = along(axis, extent)
+    if endless(positions):
+        raise ValueError(
+            f"counts through {axis!r}, but nobody said how many positions it has: say the `stop` of the LOOP over it"
+        )
+    return len(positions)
+
 
 @strawberry.enum(
     description="How a value runs over the axes. CONSTANT: The same everywhere. LINEAR: In equal steps along one axis. LIST: One value per position, of one axis or several. PIECES: Another value for each part. LOOKUP: Read from an array dataset with the same axes. SUM: Several of them added, each along its own axes"
@@ -328,9 +352,11 @@ class LinearValue(_Value):
 
     def check(self, takes: Takes, extent: Extent) -> Bounds:
         """Refuse what the setting does not take; its lowest and highest value."""
-        size = len(along(self.axis, extent))
         if takes.whole:
             raise ValueError("takes whole numbers: list them instead of a LINEAR")
+        if self.step is not None and endless(along(self.axis, extent)):
+            return _around([takes.canonical(self._scalar_at(0, 2))])
+        size = _end_known(self.axis, extent)
         return _around(
             takes.canonical(self._scalar_at(index, size)) for index in (0, size - 1)
         )
@@ -400,7 +426,7 @@ class ListValue(_Value):
 
     def check(self, takes: Takes, extent: Extent) -> Bounds:
         """Refuse what the setting does not take; its lowest and highest value."""
-        sizes = [len(along(axis, extent)) for axis in self.axes]
+        sizes = [_end_known(axis, extent) for axis in self.axes]
         held = len(self.numbers or self.texts or self.flags or [])
         if held != math.prod(sizes):
             shape = " x ".join(
@@ -502,7 +528,7 @@ class Selected(_Strict):
             if kept:
                 return kept
         raise ValueError(
-            f"keeps {start} to {stop} along {self.axis!r}, where there are positions {first} to {last}"
+            f"keeps {start} to {'the end' if stop == ENDLESS.stop else stop} along {self.axis!r}, where there are {positions_there(covered)}"
         )
 
 

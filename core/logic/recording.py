@@ -32,6 +32,7 @@ from recordkit.blocks import (
     Placed,
     Reconstruction,
     check_blocks,
+    check_measured,
     place,
     stored_block,
 )
@@ -44,10 +45,20 @@ from recordkit.instruments import (
 from recordkit.reading import HeldPart, HeldRelation, Readout, readouts
 from recordkit.route import path_at
 from recordkit.settings import MODE, SOURCES, SettingsKind, Settled, settle
-from recordkit.values import Answer, Extent, KnownBy, LookupValue
+from recordkit.values import (
+    Answer,
+    Extent,
+    KnownBy,
+    LookupValue,
+    endless,
+    positions_there,
+)
 
 if TYPE_CHECKING:
     from authentikate.models import Organization
+
+#: What an instrument makes: an array, or a table with a row per event.
+Recorded = models.ArrayDataset | models.TableDataset
 
 
 def instrument_of(recorded: models.RecordedWith) -> Instrument:
@@ -55,20 +66,32 @@ def instrument_of(recorded: models.RecordedWith) -> Instrument:
     return stored_instrument(recorded.kind, recorded.content)
 
 
-def recorded_with_of(dataset: models.ArrayDataset) -> models.RecordedWith | None:
+def recorded_with_of(dataset: Recorded) -> models.RecordedWith | None:
     """What a dataset was recorded with; None when nobody said."""
     return getattr(dataset, "recorded_with", None)
 
 
-def recording_of(dataset: models.ArrayDataset) -> models.Recording | None:
+def recording_of(dataset: Recorded) -> models.Recording | None:
     """A dataset's recording; None when nobody said anything of it."""
     return getattr(dataset, "recording", None)
+
+
+def _of(dataset: Recorded) -> dict[str, Any]:
+    """The column that says what a row is of."""
+    return {"table" if isinstance(dataset, models.TableDataset) else "dataset": dataset}
+
+
+def _measured(dataset: Recorded) -> frozenset[str]:
+    """The axes whose values are no positions to count through. An array has none."""
+    if isinstance(dataset, models.TableDataset):
+        return dataset.measured_axis_names
+    return frozenset()
 
 
 # ---- Storing ----
 
 
-def assert_acquired(dataset: models.ArrayDataset) -> None:
+def assert_acquired(dataset: Recorded) -> None:
     """Refuse data computed from other data: its source says what recorded it."""
     if dataset.key not in (derivation_key.ROOT, derivation_key.PENDING):
         raise ValueError(
@@ -78,7 +101,7 @@ def assert_acquired(dataset: models.ArrayDataset) -> None:
 
 def record(
     organization: "Organization",
-    dataset: models.ArrayDataset,
+    dataset: Recorded,
     *,
     recorded_with: Instrument | None = None,
     recording: AnyBlock | None = None,
@@ -101,9 +124,10 @@ def record(
         if recorded_with is not None:
             _record_with(organization, dataset, recorded_with)
         row = models.Recording.objects.select_for_update().filter(
-            dataset=dataset
+            **_of(dataset)
         ).first() or models.Recording(stated=[])
-        row.dataset = dataset  # which is also what the dataset now reads
+        for name, value in _of(dataset).items():
+            setattr(row, name, value)  # which is also what the dataset now reads
         for name, value in said.items():
             setattr(row, name, value)
         if row.started_at and row.ended_at and row.ended_at < row.started_at:
@@ -119,7 +143,7 @@ def record(
 
 
 def _record_with(
-    organization: "Organization", dataset: models.ArrayDataset, instrument: Instrument
+    organization: "Organization", dataset: Recorded, instrument: Instrument
 ) -> None:
     """Store the parts a dataset was recorded with, and their connections."""
     axes = dataset.extent
@@ -135,11 +159,12 @@ def _record_with(
             organization, instrument.light_path
         )
     row, _ = models.RecordedWith.objects.update_or_create(
-        dataset=dataset,
+        **_of(dataset),
         defaults={"kind": instrument.held_as.value, "content": _dump(held)},
     )
     row.parts.set(parts)
-    row.dataset = dataset
+    for name, value in _of(dataset).items():
+        setattr(row, name, value)
 
 
 def _only_what_was_there(path: LightPathModel) -> None:
@@ -167,7 +192,7 @@ def _only_what_was_there(path: LightPathModel) -> None:
 
 def _check(
     organization: "Organization",
-    dataset: models.ArrayDataset,
+    dataset: Recorded,
     row: models.Recording,
     can: Mapping[str, Mapping[str, frozenset[str]]],
 ) -> list[models.ArrayDataset]:
@@ -179,8 +204,13 @@ def _check(
     recorded = recorded_with_of(dataset)
     instrument = None if recorded is None else instrument_of(recorded)
     kinds = dict(instrument.named()) if instrument else {}
-    extent = dataset.extent
+    extent, measured = dataset.extent, _measured(dataset)
     claims = [Claim.model_validate(claim) for claim in row.stated]
+    for claim in claims:
+        if follows := measured.intersection(claim.value.follows()):
+            raise ValueError(
+                f"What is `stated` follows {min(follows)!r}, but its values are measured and no positions."
+            )
     found: list[tuple[LookupValue, Extent]] = list(check_claims(claims, kinds, extent))
     if row.root is not None:
         if instrument is None:
@@ -189,6 +219,7 @@ def _check(
             )
         root = stored_block(row.root)
         placed = place(root, extent)
+        check_measured(placed, measured)
         found += check_blocks(
             placed,
             extent,
@@ -208,7 +239,7 @@ def _check(
 
 def _look_up(
     organization: "Organization",
-    dataset: models.ArrayDataset,
+    dataset: Recorded,
     lookups: Iterable[tuple[LookupValue, Extent]],
 ) -> list[models.ArrayDataset]:
     """The datasets values are read from, each held against the axes it follows."""
@@ -222,10 +253,13 @@ def _look_up(
         )
         if held is None:
             raise ValueError(f"There is no array dataset {lookup.dataset}.")
-        if held.pk == dataset.pk:
+        if held == dataset:
             raise ValueError("A dataset cannot be looked up in itself.")
         for axis, positions in held.extent.items():
-            have = len(extent[axis]) if axis in extent else "no such axis"
+            have = "no such axis"
+            if axis in extent:
+                ends = not endless(extent[axis])
+                have = len(extent[axis]) if ends else "no known end"
             if have != len(positions):
                 raise ValueError(
                     f"'{held.name}' has {len(positions)} positions along {axis!r}, but where it is read '{dataset.name}' has {have}: a lookup has the axes it follows, by name and size."
@@ -246,7 +280,7 @@ def blocks_of(recording: models.Recording) -> list[Placed]:
     """A recording's blocks, as listed; none when only its times or claims are known."""
     if recording.root is None:
         return []
-    return place(stored_block(recording.root), recording.dataset.extent)
+    return place(stored_block(recording.root), recording.container.extent)
 
 
 def claims_of(recording: models.Recording) -> list[Claim]:
@@ -255,7 +289,7 @@ def claims_of(recording: models.Recording) -> list[Claim]:
 
 
 def _position(
-    dataset: models.ArrayDataset, placed: list[Placed], at: Mapping[str, int]
+    dataset: Recorded, placed: list[Placed], at: Mapping[str, int]
 ) -> dict[str, int]:
     """A position, held against the axes there are and the named loops of the recording."""
     extent = dict(dataset.extent)
@@ -268,14 +302,19 @@ def _position(
                 # Another reconstruction may have read more under the same name.
                 known = max(raw.size or 0, len(extent.get(raw.name, ())))
                 extent[raw.name] = range(known)
+    measured = _measured(dataset)
     for axis, index in at.items():
+        if axis in measured:
+            raise ValueError(
+                f"The values of {axis!r} in '{dataset.name}' are measured and no positions: a row says when or where it was itself."
+            )
         if axis in extent and not extent[axis]:
             raise ValueError(f"Nobody said how many {axis!r} there were.")
         if axis not in extent:
             raise ValueError(f"'{dataset.name}' has no axis {axis!r}: {list(extent)}.")
         if index not in extent[axis]:
             raise ValueError(
-                f"'{dataset.name}' has positions 0 to {extent[axis][-1]} along {axis!r}, not {index}."
+                f"'{dataset.name}' has {positions_there(extent[axis])} along {axis!r}, not {index}."
             )
     return dict(at)
 
@@ -284,7 +323,7 @@ def readouts_at(
     recording: models.Recording, at: Mapping[str, int]
 ) -> tuple[list[Placed], list[Readout]]:
     """The recording's blocks, and every read that made one position."""
-    dataset, placed = recording.dataset, blocks_of(recording)
+    dataset, placed = recording.container, blocks_of(recording)
     position = _position(dataset, placed, at)
     recorded = recorded_with_of(dataset)
     centred = recorded is not None and instrument_of(recorded).centred

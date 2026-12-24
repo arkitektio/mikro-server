@@ -1129,10 +1129,21 @@ class RecordedWith(models.Model):
     dataset = models.OneToOneField(
         ArrayDataset,
         on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         related_name="recorded_with",
-        help_text="The dataset it recorded",
+        help_text="The array dataset it recorded. Null: a table",
     )
-    dataset_id: int
+    dataset_id: int | None
+    table = models.OneToOneField(
+        "TableDataset",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="recorded_with",
+        help_text="The table it recorded, a row per event. Null: an array dataset",
+    )
+    table_id: int | None
     kind = models.CharField(
         max_length=20,
         help_text="What sort of instrument it is, and so what `content` holds: LIGHT_PATH",
@@ -1147,6 +1158,23 @@ class RecordedWith(models.Model):
         help_text="The hardware its elements are, by their identifiers",
     )
 
+    class Meta:
+        """Meta options."""
+
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(dataset__isnull=True) ^ Q(table__isnull=True),
+                name="recorded_with_has_one_container",
+            )
+        ]
+
+    @property
+    def container(self) -> "ArrayDataset | TableDataset":
+        """The array or the table it is of."""
+        container = self.dataset or self.table
+        assert container is not None
+        return container
+
 
 class Recording(models.Model):
     """How a dataset was recorded: what was held, repeated and read, and when.
@@ -1160,10 +1188,21 @@ class Recording(models.Model):
     dataset = models.OneToOneField(
         ArrayDataset,
         on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         related_name="recording",
-        help_text="The dataset it is of",
+        help_text="The array dataset it is of. Null: a table",
     )
-    dataset_id: int
+    dataset_id: int | None
+    table = models.OneToOneField(
+        "TableDataset",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="recording",
+        help_text="The table it is of. Null: an array dataset",
+    )
+    table_id: int | None
     root = models.JSONField(
         null=True,
         blank=True,
@@ -1180,6 +1219,23 @@ class Recording(models.Model):
         blank=True,
         help_text="What the machine claims that is no part's setting (`recordkit.claims`)",
     )
+
+    class Meta:
+        """Meta options."""
+
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(dataset__isnull=True) ^ Q(table__isnull=True),
+                name="recording_has_one_container",
+            )
+        ]
+
+    @property
+    def container(self) -> "ArrayDataset | TableDataset":
+        """The array or the table it is of."""
+        container = self.dataset or self.table
+        assert container is not None
+        return container
 
 
 class RecordingLookup(models.Model):
