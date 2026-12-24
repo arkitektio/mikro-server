@@ -438,7 +438,7 @@ class RecordedReconstruction(RecordedBlock):
 
 
 @strawberry.type(
-    description="How something was gone about, such as an autofocus. Only a description: nothing the server says of a position is worked out from it, or from the blocks in it"
+    description="Something that worked by itself: once, as an autofocus, or while everything in it ran, as a focus lock. What it did is only a description: nothing the server says of a position is worked out from it, or from its `steps`"
 )
 class RecordedRoutine(RecordedBlock):
     # It always has one. As nullable as a loop's, or no query could ask for both.
@@ -453,7 +453,10 @@ class RecordedRoutine(RecordedBlock):
         description="What it came up with. Empty: nobody said, or nothing"
     )
     duration: AxisValue | None = strawberry.field(description="How long it took")
-    how: blocks.BlockOrder = strawberry.field(description="How the steps in it ran")
+    how: blocks.BlockOrder = strawberry.field(description="How the blocks in it ran")
+    steps: list[int] = strawberry.field(
+        description="Which of the blocks with it as their `parent` are how it worked, by `index`. The others ran while it did"
+    )
 
 
 def _optional(value: Any) -> Any:  # noqa: ANN401 -- any member of `AxisValue`, or none
@@ -537,6 +540,7 @@ def _block(placed: blocks.Placed) -> RecordedBlock:
             found=_held(block.found),
             duration=_optional(block.duration),
             how=block.how,
+            steps=[step.index for step in placed.steps],
         )
     return RecordedGroup(**shared, how=block.how, combined=block.combined)
 

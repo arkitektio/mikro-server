@@ -9,8 +9,9 @@ read has axes of its own -- the lines of an MR scan, the stripes of a SIM -- whi
 inside it, and it says which axes of the dataset came of them. So an axis of the dataset is made
 in one of three ways: a loop runs over it, a read makes it, or it was calculated.
 
-A sixth tells how something was gone about: a routine, such as an autofocus. It is a description.
-Nothing is ever worked out from it.
+A sixth is a routine: something that worked by itself, such as an autofocus. As a hold does, it
+lasted while everything in it ran, like a focus lock; with nothing in it, it ran once. What it did
+is a description, and so are its steps. Nothing is ever worked out from them.
 
 A recording says what happened; it is no program that says what to do. So every value in it is
 written out, it has no variables and no conditions, and it is looked up and never run. What would
@@ -57,7 +58,7 @@ TIME = Takes(like="1 s")
 
 
 @strawberry.enum(
-    description="A kind of block. LOOP: Repeats what is in it, over axes or a number of times. HOLD: Settings that were kept while everything in it ran, or for a time. READ: A detector making data. BLOCK: Only groups what is in it. RECONSTRUCTION: Around the reads that axes of the dataset were calculated from: the lines of an MR scan, the angles of a CT, the stripes of a SIM. ROUTINE: Describes how something was gone about, such as an autofocus; nothing is worked out from it"
+    description="A kind of block. LOOP: Repeats what is in it, over axes or a number of times. HOLD: Settings that were kept while everything in it ran, or for a time. READ: A detector making data. BLOCK: Only groups what is in it. RECONSTRUCTION: Around the reads that axes of the dataset were calculated from: the lines of an MR scan, the angles of a CT, the stripes of a SIM. ROUTINE: Something that worked by itself: with nothing in it, it ran once, as an autofocus does; else it kept running while everything in it ran, as a focus lock does. What it did is a description, and nothing is worked out from it"
 )
 class BlockKind(str, Enum):
     LOOP = "LOOP"
@@ -318,10 +319,11 @@ class Reconstruction(_Around):
         return frozenset(axis for raw in self.axes for axis in raw.becomes)
 
 
-class Routine(_Block):
-    """How something was gone about: an autofocus, a shim, a seal test.
+class Routine(_Around):
+    """Something that worked by itself: an autofocus, a shim, a seal test, a focus lock.
 
-    What it `found` is not what was set afterwards, which only a hold says.
+    It ran once, or while everything in it ran. What it `found` is not what was set
+    afterwards, which only a hold says.
     """
 
     kind: Literal[BlockKind.ROUTINE] = BlockKind.ROUTINE
@@ -331,9 +333,8 @@ class Routine(_Block):
     description: str | None = Field(None, min_length=1)
     found: list[Settings] = Field(default_factory=list)
     duration: AxisValue | None = None
-    how: BlockOrder = BlockOrder.UNKNOWN
-    #: Its steps, where they are known. What they read is not in the dataset.
-    do: list["Block"] = Field(default_factory=list)
+    #: How it worked, where that is known. What they read is not in the dataset.
+    steps: list["Block"] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _names_a_part_once(self) -> "Routine":
@@ -388,13 +389,24 @@ class Placed:
     raw: Mapping[str, RawAxis] = field(default_factory=dict)
     #: The axes of the dataset it calculated, and the positions of them it made. No extent has them.
     calculated: Extent = field(default_factory=dict)
+    #: What ran in it: its `do`.
     inside: list["Placed"] = field(default_factory=list)
+    #: A routine's, which are told apart from what ran in it.
+    steps: list["Placed"] = field(default_factory=list)
+    #: Whether it is only told of: a step of a routine, or in one.
+    described: bool = False
 
     def walk(self) -> Iterator["Placed"]:
-        """Itself and everything in it, as listed."""
+        """Itself and what ran in it, as listed. The steps of a routine did not: they are how it worked."""
         yield self
         for one in self.inside:
             yield from one.walk()
+
+    def told(self) -> Iterator["Placed"]:
+        """Itself, what ran in it, and how that worked."""
+        yield self
+        for one in (*self.steps, *self.inside):
+            yield from one.told()
 
     def up(self) -> Iterator["Placed"]:
         """What is around it, the nearest first."""
@@ -407,21 +419,6 @@ class Placed:
     def covers(self) -> Extent:
         """The positions it is about, calculated ones included."""
         return {**self.extent, **self.calculated}
-
-    @property
-    def described(self) -> bool:
-        """Whether it is only told of: a routine, or a step of one."""
-        return isinstance(self.block, Routine) or any(
-            isinstance(one.block, Routine) for one in self.up()
-        )
-
-    def recorded(self) -> Iterator["Placed"]:
-        """Itself and what is in it, less the routines."""
-        if isinstance(self.block, Routine):
-            return
-        yield self
-        for one in self.inside:
-            yield from one.recorded()
 
     def called(self) -> str:
         """Which one it is, for a message."""
@@ -454,6 +451,8 @@ def _place(
     parent: Placed | None,
     dataset: Extent,
     placed: list[Placed],
+    *,
+    step: bool = False,
 ) -> Placed:
     outer = parent.extent if parent else dataset
     here = Placed(
@@ -465,6 +464,7 @@ def _place(
         looped=parent.looped if parent else frozenset(),
         raw=parent.raw if parent else {},
         calculated=parent.calculated if parent else {},
+        described=step or (parent is not None and parent.described),
     )
     placed.append(here)
     if len(placed) > MAX_BLOCKS:
@@ -482,6 +482,10 @@ def _place(
             _reconstruction(here, block, dataset)
     except ValueError as error:
         raise ValueError(f"In the recording, {here.called()} {error}.") from error
+    if isinstance(block, Routine):
+        here.steps = [
+            _place(one, here, dataset, placed, step=True) for one in block.steps
+        ]
     if not isinstance(block, Read):
         here.inside = [_place(one, here, dataset, placed) for one in block.do]
     return here
@@ -668,7 +672,7 @@ def _check_one(
             raise ValueError(
                 f"it is triggered by {block.triggered_by!r}, which is not one of the parts: the dataset was recorded with {sorted(kinds)}."
             )
-    read = any(isinstance(one.block, Read) for one in _runs(here))
+    read = any(isinstance(one.block, Read) for one in here.walk())
     if getattr(block, "combined", None) is not None and not read:
         raise ValueError("it is `combined`, but nothing in it was read.")
     if isinstance(block, Reconstruction) and not read:
@@ -691,11 +695,6 @@ def _check_one(
             yield from checked.lookups
 
 
-def _runs(here: Placed) -> Iterator[Placed]:
-    """What ran in a block: all of it, for a step of a routine; else less the routines."""
-    return here.walk() if here.described else here.recorded()
-
-
 def _all_took_part(here: Placed, routine: Routine, kinds: Mapping[str, str]) -> None:
     """Refuse a routine that names no part there is, or whose steps name one it does not."""
     unknown = [part for part in routine.parts if part not in kinds]
@@ -704,7 +703,8 @@ def _all_took_part(here: Placed, routine: Routine, kinds: Mapping[str, str]) -> 
             f"In the recording, {here.called()} was done by {unknown[0]!r}, which is not one of the parts: the dataset was recorded with {sorted(kinds)}."
         )
     named = [settings.part for settings in routine.found]
-    for one in here.walk():
+    # What ran in it is no part of it: a focus lock does nothing to the laser.
+    for one in (one for step in here.steps for one in step.told()):
         if isinstance(one.block, Hold | Read):
             named += [settings.part for settings in one.block.settings]
         if isinstance(one.block, Read) and one.block.part is not None:
@@ -730,7 +730,7 @@ def _held_once(together: Placed) -> None:
     """Refuse two things run together that hold one setting at the same moment."""
     held: dict[tuple[str, str], list[tuple[int, Placed]]] = {}
     for track, child in enumerate(together.inside):
-        for one in _runs(child):
+        for one in child.walk():
             if isinstance(one.block, Hold):
                 for settings in one.block.settings:
                     for name in settings.values():
@@ -843,8 +843,8 @@ def began(
         if offset is not None and centred and isinstance(block, Hold | Read):
             offset -= (lasted(here, position) or 0) / 2
     else:
-        # A routine is only told of: that it is listed first does not say when it began.
-        known = _first(here) and not isinstance(block, Routine)
+        # One that ran once is only told of: that it is listed first does not say when it began.
+        known = _first(here) and not (isinstance(block, Routine) and not block.do)
         offset = 0.0 if known else None
     if offset is None or parent is None or parent is since:
         return offset
@@ -856,7 +856,11 @@ def began(
 def _first(here: Placed) -> bool:
     """Whether it began with what is around it."""
     parent = here.parent
-    if parent is None or len(parent.inside) == 1:
+    if parent is None:
+        return True
+    if here in parent.steps:  # a BLOCK of them can say their order
+        return len(parent.steps) == 1
+    if len(parent.inside) == 1:
         return True
     how = getattr(parent.block, "how", BlockOrder.UNKNOWN)
     return how is BlockOrder.TOGETHER or (

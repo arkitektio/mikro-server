@@ -44,7 +44,7 @@ The rule: *what you would have to run to understand does not belong in the recor
 | `READ` | A detector made data |
 | `BLOCK` | These belong together, one after the other or at the same time |
 | `RECONSTRUCTION` | Axes of the dataset were calculated from what was read in here |
-| `ROUTINE` | This is how something was gone about: an autofocus, a shim, a seal test |
+| `ROUTINE` | Something worked by itself: once, as an autofocus, or while everything in it ran, as a focus lock |
 
 What nobody mentions is not known. It is never taken to have been off, and an order nobody stated is
 `UNKNOWN`.
@@ -117,10 +117,25 @@ A structured illumination image, from 15 pictures of a camera:
 - **`centerIndex`** is the turn that read the middle of the frequencies. The middle decides the
   contrast, so it is the read that `untilRead` counts to.
 
+## Once, or meanwhile
+
+A `HOLD` and a `ROUTINE` both last while what is in their `do` runs. With nothing in it, it happened once.
+
+| | nothing in `do` | blocks in `do` |
+| --- | --- | --- |
+| `HOLD` | a pulse, a bleach, a flash | the laser stayed at 5 mW during all of it |
+| `ROUTINE` | an autofocus, a shim, a seal test | a focus lock, a temperature control |
+
+To run before every frame, it stands in the loop, next to the read. To keep running, it stands around the
+loop.
+
+There is no block for "from now on": *set the laser, then read, then read* is a `HOLD` around both reads. So
+what was so for a read is always found around it, and nobody has to run through what came before.
+
 ## Routines are descriptions
 
 A `ROUTINE` has a `name`, the `parts` that took part, and, where they are known, a `description`, what it
-`found`, how long it took and its steps.
+`found`, how long it took and its `steps`.
 
 ```graphql
 {
@@ -132,19 +147,35 @@ A `ROUTINE` has a `name`, the `parts` that took part, and, where they are known,
 }
 ```
 
-- **Nothing is worked out from it.** What it found is not what was set afterwards: an offset may have been
-  added, or a stack taken around it. Only a `HOLD` says how a part was set. What its steps read is not in
-  the dataset, and what they lit is not in `recordingAt`.
-- **It takes at least one part**, and `parts` names everything its `found` and its steps mention. What no
-  part of the instrument did, such as a drug added by hand, is not in a recording.
+One that kept running has what ran in its `do`, and finds a value every time:
+
+```graphql
+{
+  kind: ROUTINE
+  name: "Focus lock"
+  parts: ["stage", "autofocus"]
+  found: [{ kind: STAGE, part: "stage"
+            z: { kind: LIST, axes: ["t"], numbers: [909.7, 909.9, 910.2], unit: "um" } }]
+  do: [{ kind: LOOP, over: [{ axis: "t" }], do: [{ kind: READ, part: "camera", gives: ["y", "x"] }] }]
+}
+```
+
+- **`do` is what ran meanwhile, `steps` is how it worked.** A read in `do` made data like any other, and what
+  was held there was held: every answer is the same as without the `ROUTINE` around it. What its `steps` read
+  is not in the dataset, and what they lit is not in `recordingAt`. A `BLOCK` of steps says their order.
+- **Nothing is worked out from what it did.** What it found is not what was set afterwards: an offset may have
+  been added, or a stack taken around it. Only a `HOLD` says how a part was set.
+- **It takes at least one part**, and `parts` names everything its `found` and its `steps` mention, not what is
+  in its `do`. What no part of the instrument did, such as a drug added by hand, is not in a recording.
 - **It ran.** A file that has an autofocus planned does not say that it happened.
-- **What comes after it** began when it says, with `at`. The time a routine took is not added up.
+- **What comes after one that ran once** began when it says, with `at`. The time a routine took is not added
+  up.
 
 What is no routine:
 
 | What happened | Where it goes |
 | --- | --- |
-| A focus lock that was always on | a `HOLD` |
+| A part that was only switched on, or set | a `HOLD` |
 | Bleaching | a `HOLD` of the laser |
 | Repetitions that made no data, as MR dummy scans | turns of the loop |
 | A scout image, a flat field | a dataset of its own |

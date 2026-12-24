@@ -317,7 +317,7 @@ class RecordingBlockInput:
     )
     do: list["RecordingBlockInput"] | None = strawberry.field(
         default=None,
-        description="(LOOP, HOLD, BLOCK, RECONSTRUCTION, ROUTINE) The blocks in it. Of a ROUTINE its steps, where they are known: what they held and read is not taken for how the data was made",
+        description="(LOOP, HOLD, BLOCK, RECONSTRUCTION, ROUTINE) The blocks in it. Those in a HOLD or a ROUTINE ran while it lasted. A ROUTINE without any ran once",
     )
     combined: Combination | None = strawberry.field(
         default=None,
@@ -365,7 +365,7 @@ class RecordingBlockInput:
     )
     parts: list[strawberry.ID] | None = strawberry.field(
         default=None,
-        description="(ROUTINE) The ids in `recordedWith` of everything that took part, at least one. What no part of the instrument did is not part of a recording",
+        description="(ROUTINE) The ids in `recordedWith` of everything that took part, at least one. That is not what the blocks in it name. What no part of the instrument did is not part of a recording",
     )
     description: str | None = strawberry.field(
         default=None,
@@ -373,7 +373,11 @@ class RecordingBlockInput:
     )
     found: list[SettingsInput] | None = strawberry.field(  # pyright: ignore[reportInvalidTypeForm]
         default=None,
-        description="(ROUTINE) What it came up with, one entry per part. That is not how the part was set afterwards, which only a HOLD says",
+        description="(ROUTINE) What it came up with, one entry per part: a value that follows `t` for one that kept looking. That is not how the part was set afterwards, which only a HOLD says",
+    )
+    steps: list["RecordingBlockInput"] | None = strawberry.field(
+        default=None,
+        description="(ROUTINE) How it worked, where that is known. What they held and read is not taken for how the data was made: that is in `do`. A BLOCK of them says their order",
     )
     axes: list["RawAxisInput"] | None = strawberry.field(
         default=None,

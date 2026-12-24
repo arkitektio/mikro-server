@@ -1323,7 +1323,7 @@ def autofocus(**more: Any) -> dict:
         "name": "Autofocus",
         "parts": ["stage", "camera", "green"],
         "found": [{"kind": "STAGE", "part": "stage", "z": q("12 um")}],
-        "do": [looks],
+        "steps": [looks],
         **more,
     }
 
@@ -1344,6 +1344,83 @@ def test_a_picture_after_a_routine_began_when_it_says() -> None:
     root = group("IN_TURN", autofocus(), read(gives=["t", "c", "z", "y", "x"]))
     (one,) = at(root, t=0, c=0, z=0, y=0, x=0)
     assert one.start is None
+
+
+def focus_lock(*do: dict, **more: Any) -> dict:
+    """Kept running while `do` did: it names its own parts, and not the lasers'."""
+    return {
+        "kind": "ROUTINE",
+        "name": "Focus lock",
+        "parts": ["stage"],
+        "do": [*do],
+        **more,
+    }
+
+
+@pytest.mark.parametrize("how", ["IN_TURN", "TOGETHER", "UNKNOWN"])
+def test_what_ran_during_a_routine_is_as_if_it_had_not_been_there(how: str) -> None:
+    colours = [
+        laser(
+            "red",
+            do=[read(gives=["y", "x"], into=[cut("c", 0, 1)], duration=q("10 ms"))],
+        ),
+        laser("green", role="DEPLETION", duration=q("1 ms")),
+    ]
+    scan = loop("t", "z", do=colours, how=how, every=q("1 s"))
+    found = [
+        {"kind": "STAGE", "part": "stage", "z": listed("t", *range(60), unit="um")}
+    ]
+    steps = [laser("blue", "9 mW", do=[read("camera", duration=q("1 ms"))])]
+    lock = focus_lock(
+        scan, found=found, steps=steps, parts=["stage", "blue", "camera"], how=how
+    )
+
+    def answers(root: dict) -> list:
+        return [
+            (one.start, one.end, one.part, one.calculated, one.unsaid)
+            + tuple(
+                (h.part, h.relation, h.role, h.until_read, str(h.settings))
+                for h in one.held
+            )
+            for one in at(root, t=3, c=0, z=1, y=0, x=0)
+        ]
+
+    assert answers(lock) == answers(scan)
+    assert over(checked(lock)) == over(checked(scan))
+    # And beside it: what was lit during the lock was lit, what its steps lit was not.
+    (one,) = at(
+        group("TOGETHER", focus_lock(laser("green"), steps=steps, parts=["stage", "blue", "camera"]),
+              read(gives=["t", "c", "z", "y", "x"])),
+        t=0,
+    )  # fmt: skip
+    assert held(one) == {"green": HeldRelation.TOGETHER}
+
+
+def test_only_the_steps_of_a_routine_are_told_of() -> None:
+    root = focus_lock(
+        loop("t", do=[read()]), steps=[laser("red")], parts=["stage", "red"]
+    )
+    lock, step, turns, picture = checked(root)
+    assert lock.steps == [step] and lock.inside == [turns]
+    assert [one.described for one in (lock, step, turns, picture)] == [
+        False,
+        True,
+        False,
+        False,
+    ]
+    with pytest.raises(ValueError, match="says something of 'red'"):
+        checked(focus_lock(loop("t", do=[read()]), steps=[laser("red")]))
+    # Two detectors that made the same data are refused, whatever ran around them.
+    every = {"gives": ["t", "c", "z", "y", "x"]}
+    checked(
+        focus_lock(
+            read(**every),
+            steps=[read(**every), read("other", **every)],
+            parts=["camera", "other"],
+        )
+    )
+    with pytest.raises(ValueError, match="made the same data"):
+        checked(focus_lock(read(**every), read("other", **every)))
 
 
 def test_a_routine_finds_a_value_every_time_it_ran() -> None:
@@ -1369,7 +1446,7 @@ def test_a_routine_finds_a_value_every_time_it_ran() -> None:
     ("more", "words"),
     [
         ({"parts": []}, "at least 1 item"),
-        ({"parts": ["nurse"], "found": [], "do": []}, "not one of the parts"),
+        ({"parts": ["nurse"], "found": [], "steps": []}, "not one of the parts"),
         ({"parts": ["green", "camera"]}, "something of 'stage'"),
         ({"parts": ["stage", "camera"]}, "something of 'green'"),
         ({"parts": ["stage", "stage"]}, "names a part once"),

@@ -292,8 +292,8 @@ def _beside(
 ) -> Iterator[HeldPart]:
     """What was held in a block next to the one the read is in."""
     how = getattr(outer.block, "how", BlockOrder.UNKNOWN)
-    # What a routine tried or found was not what was held.
-    everything = list(sibling.recorded())
+    # What a routine tried or found was not what was held: its steps are left out.
+    everything = list(sibling.walk())
     if how is not BlockOrder.TOGETHER and any(
         isinstance(o.block, Read) for o in everything
     ):

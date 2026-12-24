@@ -79,7 +79,7 @@ _READ = (
                     ... on RecordedReconstruction { how method kernel corrections
                         axes { name size becomes by centerIndex reversed oversampling
                             acceleration referenceLines fraction } }
-                    ... on RecordedRoutine { name parts description how
+                    ... on RecordedRoutine { name parts description how steps
                         found { part kind settings { name value { ...Value } } } }
                 }
             }
@@ -386,7 +386,7 @@ async def test_a_routine_is_told_and_changes_no_answer(
         "parts": ["stage", "violet", "left"],
         "description": "Searched 10 um, on the first channel",
         "found": [of("STAGE", "stage", z=q("909.711 um"))],
-        "do": [hold(of("LASER", "violet"), do=[read("left", duration=q("10 ms"))])],
+        "steps": [hold(of("LASER", "violet"), do=[read("left", duration=q("10 ms"))])],
     }
     await _state(ctx, stack, recordedWith=WIDEFIELD, recording=block("IN_TURN", lit))
     (without,) = (await _read(ctx, stack, c=1, z=0, y=0, x=0))["recordingAt"]
@@ -395,6 +395,7 @@ async def test_a_routine_is_told_and_changes_no_answer(
     routine = told["recording"]["blocks"][1]
     assert routine["kind"] == "ROUTINE" and routine["name"] == "Autofocus"
     assert routine["parts"] == ["stage", "violet", "left"]
+    assert routine["steps"] == [2]
     (found,) = routine["found"]
     assert found["part"] == "stage"
     assert found["settings"][0]["value"]["quantity"] == "909.711 micrometer"
@@ -405,6 +406,18 @@ async def test_a_routine_is_told_and_changes_no_answer(
         for held in one["held"]:
             held.pop("block")
     assert readout == without and readout["after"] is not None
+
+    # One that kept running is around what ran, and changes as little.
+    lock = {"kind": "ROUTINE", "name": "Focus lock", "parts": ["stage"], "do": [lit]}
+    await _state(ctx, stack, recording=block("IN_TURN", lock))
+    kept = await _read(ctx, stack, c=1, z=0, y=0, x=0)
+    routine, inside = kept["recording"]["blocks"][1:3]
+    assert routine["steps"] == [] and inside["parent"] == routine["index"]
+    (during,) = kept["recordingAt"]
+    during.pop("block")
+    for held in during["held"]:
+        held.pop("block")
+    assert during == without
 
     by_hand = {"kind": "ROUTINE", "name": "Drug added", "parts": []}
     assert "at least 1" in await _refusal(ctx, stack, recording=by_hand)
