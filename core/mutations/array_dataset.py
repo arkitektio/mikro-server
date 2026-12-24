@@ -332,6 +332,23 @@ class LabelInput:
     )
 
 
+class ValueMeaningInputModel(BaseModel):
+    quantity: enums.ValueQuantity
+    unit: str | None = Field(None, min_length=1, max_length=100)
+
+
+@kante.pydantic_input(
+    ValueMeaningInputModel,
+    description="What the values at the anchor's coordinates are of, where they are not simply how much signal there was",
+)
+class ValueMeaningInput:
+    quantity: enums.ValueQuantity = strawberry.field(description="What they are of")
+    unit: str | None = strawberry.field(
+        default=None,
+        description="Their unit, as the source spells it, e.g. 'rad', 'cm/s' or 'HU'",
+    )
+
+
 class SegmentationInputModel(BaseModel):
     kind: enums.SegmentationKind
 
@@ -396,6 +413,7 @@ class CoordinateAnchorInputModel(BaseModel):
     acquisition_metadata: AcquisitionMetadataInputModel | None = None
     value_histogram: ValueHistogramInputModel | None = None
     label: LabelInputModel | None = None
+    meaning: ValueMeaningInputModel | None = None
     segmentation: SegmentationInputModel | None = None
     default_display: DefaultDisplayInputModel | None = None
     phasor_histogram: PhasorHistogramInputModel | None = None
@@ -447,6 +465,10 @@ class CoordinateAnchorInput:
     label: LabelInput | None = strawberry.field(
         default=None,
         description="Optional label to associate with the coordinate anchor, which can provide additional context about the significance of the coordinate anchor or the content of the image at that coordinate",
+    )
+    meaning: ValueMeaningInput | None = strawberry.field(
+        default=None,
+        description="What the values here are of: a phase in rad, a velocity in cm/s, a CT's HU. Left out: how much signal there was, or not known",
     )
     segmentation: SegmentationInput | None = strawberry.field(
         default=None,
@@ -1130,6 +1152,7 @@ def _write_phasor_calibration(
 _ARRAY_ONLY_SPOKES: tuple[str, ...] = (
     "phasor_histogram",
     "phasor_calibration",
+    "meaning",
     "segmentation",
     "default_display",
 )
@@ -1327,6 +1350,15 @@ def _write_anchor_spokes(
     if input.label:
         models.ChannelLabel.objects.update_or_create(
             anchor=anchor, defaults={"label": input.label.label}
+        )
+
+    if input.meaning:
+        models.ValueMeaning.objects.update_or_create(
+            anchor=anchor,
+            defaults={
+                "quantity": input.meaning.quantity.value,
+                "unit": input.meaning.unit,
+            },
         )
 
     if input.segmentation:

@@ -19,6 +19,8 @@ from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 from devicekit.models import DetectorMode
 from emkit.models import Signal
 from kanne_server import scalars
+from mrkit.nucleus import Nucleus
+from mrkit.train import Trajectory
 from recordkit.values import (
     Answer,
     AxisValue,
@@ -33,7 +35,7 @@ from rigkit.models import ClampMode
 
 
 @strawberry.enum(
-    description="Which kind of part settings are of. Those of an MR scanner and its sequence, an electron microscope, a CT scanner and an electrophysiology rig begin with MR_, EM_, CT_ and RIG_"
+    description="Which kind of part settings are of. Those of an MR scanner, an electron microscope, a CT scanner and an electrophysiology rig begin with MR_, EM_, CT_ and RIG_"
 )
 class SettingsKind(str, Enum):
     LASER = "LASER"
@@ -57,11 +59,12 @@ class SettingsKind(str, Enum):
     STAGE = "STAGE"
     CHANGER = "CHANGER"
     CUSTOM = "CUSTOM"
-    MR_SEQUENCE = "MR_SEQUENCE"
     MR_SCANNER = "MR_SCANNER"
     MR_MAGNET = "MR_MAGNET"
     MR_GRADIENT = "MR_GRADIENT"
     MR_COIL = "MR_COIL"
+    MR_TABLE = "MR_TABLE"
+    MR_SHIM = "MR_SHIM"
     EM_MICROSCOPE = "EM_MICROSCOPE"
     EM_SOURCE = "EM_SOURCE"
     EM_LENS = "EM_LENS"
@@ -79,6 +82,7 @@ class SettingsKind(str, Enum):
     CT_FILTER = "CT_FILTER"
     CT_GANTRY = "CT_GANTRY"
     CT_TABLE = "CT_TABLE"
+    CT_DETECTOR = "CT_DETECTOR"
     RIG_ELECTRODE = "RIG_ELECTRODE"
     RIG_HEADSTAGE = "RIG_HEADSTAGE"
     RIG_AMPLIFIER = "RIG_AMPLIFIER"
@@ -113,6 +117,21 @@ def _number(
 
 def _like(example: str) -> Setting:
     return Setting(Takes(like=example))
+
+
+def _text() -> Setting:
+    return Setting(Takes(text=True))
+
+
+def _one_of(names: type[Enum]) -> Setting:
+    return Setting(Takes(text=True, choices=frozenset(name.value for name in names)))
+
+
+class Selects(str, Enum):
+    """What a pulse excited alone."""
+
+    WATER = "WATER"
+    FAT = "FAT"
 
 
 _FLAG = Takes(flag=True)
@@ -193,27 +212,40 @@ _OWN: dict[SettingsKind, dict[str, Setting]] = {
 _ALWAYS_THERE = (SettingsKind.SAMPLE, SettingsKind.STAGE)
 _IN_BEAM = {IN_BEAM: Setting(_FLAG)}
 
+#: What moves the subject, on any scanner.
+_TABLE = {
+    **{axis: _quantity(_LENGTH) for axis in ("x", "y", "z")},
+    "patient_position": _text(),
+}
+
 #: A coil has settings as a transmitter and as a receiver: a body coil is often both.
 _MR: dict[SettingsKind, dict[str, Setting]] = {
-    SettingsKind.MR_SEQUENCE: {
-        "in_plane_acceleration": _number(above=0),
-        "multiband_factor": _number(whole=True, least=1),
-        "echo_train_length": _number(whole=True, least=1),
-        "partial_fourier_fraction": _number(least=0.5, most=1),
+    SettingsKind.MR_SCANNER: {
+        "imaging_frequency": _quantity(scalars.Frequency),
+        "nucleus": _one_of(Nucleus),
     },
-    SettingsKind.MR_SCANNER: {"imaging_frequency": _quantity(scalars.Frequency)},
     SettingsKind.MR_MAGNET: {},
     SettingsKind.MR_GRADIENT: {
         "b_value": _like("1000 s/mm**2"),
         **{f"direction_{axis}": _number(least=-1, most=1) for axis in ("x", "y", "z")},
         "gradient_duration": _quantity(_TIME),
         "gradient_separation": _quantity(_TIME),
+        "velocity_encoding": _like("150 cm/s"),
+        "flow_compensated": Setting(_FLAG),
+        "angle": _quantity(_ANGLE),
+        "trajectory": _one_of(Trajectory),
     },
     SettingsKind.MR_COIL: {
         "flip_angle": _quantity(_ANGLE),
         "thickness": _quantity(_LENGTH),
         "pixel_bandwidth": _quantity(scalars.Frequency),
+        "elements": _text(),
+        "reference_voltage": _quantity(scalars.ElectricPotential),
+        "selects": _one_of(Selects),
+        "multiband_factor": _number(whole=True, least=1),
     },
+    SettingsKind.MR_TABLE: _TABLE,
+    SettingsKind.MR_SHIM: {},
 }
 
 _BEAM = {
@@ -262,6 +294,7 @@ _CT: dict[SettingsKind, dict[str, Setting]] = {
     SettingsKind.CT_TUBE: {
         **_BEAM,
         "focal_spot": _quantity(_LENGTH),
+        "current_modulation": _text(),
     },
     SettingsKind.CT_FILTER: _IN_BEAM,
     SettingsKind.CT_GANTRY: {
@@ -270,7 +303,11 @@ _CT: dict[SettingsKind, dict[str, Setting]] = {
         "source_to_detector": _quantity(_LENGTH),
         "source_to_isocenter": _quantity(_LENGTH),
     },
-    SettingsKind.CT_TABLE: {"pitch": _number()},
+    SettingsKind.CT_TABLE: {"pitch": _number(), **_TABLE},
+    SettingsKind.CT_DETECTOR: {
+        "row_width": _quantity(_LENGTH),
+        "collimation": _quantity(_LENGTH),
+    },
 }
 
 #: An amplifier's own, or one cell's: a file may know either.

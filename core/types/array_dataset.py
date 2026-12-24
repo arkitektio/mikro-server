@@ -1469,6 +1469,21 @@ class ChannelLabel:
 
 
 @kante.django_type(
+    models.ValueMeaning,
+    pagination=True,
+    description="What the values at an anchor's coordinates are of, and in which unit",
+)
+class ValueMeaning:
+    """What the values at an anchor's coordinates are of."""
+
+    id: auto
+    quantity: enums.ValueQuantity = kante.django_field(description="What they are of")
+    unit: str | None = kante.django_field(
+        description="Their unit, as the source spells it, e.g. 'cm/s' or 'HU'. Null: they have none, or nobody said"
+    )
+
+
+@kante.django_type(
     models.Segmentation,
     pagination=True,
     description="The values at an anchor's coordinates are a segmentation, and of which kind",
@@ -1618,6 +1633,9 @@ class CoordinateAnchor:
     value_histogram: ValueHistogram | None
     channel_label: ChannelLabel | None = kante.django_field(
         description="The channel label ingest recorded at this coordinate"
+    )
+    meaning: ValueMeaning | None = kante.django_field(
+        description="What the values at this coordinate are of. Null: nobody said, or simply how much signal there was"
     )
     segmentation: Segmentation | None = kante.django_field(
         description="Whether the values at this coordinate are a segmentation, and which kind"

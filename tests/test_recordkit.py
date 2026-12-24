@@ -311,118 +311,749 @@ def weighting(role: str, **more: Any) -> dict:
     return {"kind": "HOLD", "role": role, "settings": [held]}
 
 
-def lines(*do: dict, every: str = "2 s", how: str = "IN_TURN") -> dict:
-    """A repetition per line of k-space, which the image does not show."""
-    hidden = loop(do=list(do), name="line", times=8, every=q(every), how=how)
-    hidden.pop("over")
-    return {**hidden, "combined": "RECONSTRUCTED"}
+def weighting_around(settings: dict, *do: dict) -> dict:
+    held = {"kind": "MR_GRADIENT", "part": "gradients", **settings}
+    return {"kind": "HOLD", "settings": [held], "do": list(do)}
 
 
-def echo(at: str, **more: Any) -> dict:
-    return read("head", gives=["x"], at=q(at), **more)
+def echo(at: str, *gives: str, **more: Any) -> dict:
+    return read("head", gives=list(gives or ["kx"]), at=q(at), **more)
 
 
-SCANNER = {"body": "MR_COIL", "head": "MR_COIL", "gradients": "MR_GRADIENT"}
-TURBO = {
-    **lines(pulse("REFOCUSING", q("150 deg")), echo("5 ms"), every="10 ms"),
-    "name": "echo",
-    "at": q("5 ms"),
+def raw(name: str, size: int | None, *becomes: str, **more: Any) -> dict:
+    """An axis of what was read, as frequencies unless it says otherwise."""
+    return {
+        "name": name,
+        "size": size,
+        "becomes": list(becomes),
+        "by": "FOURIER",
+        **more,
+    }
+
+
+def made_of(*axes: dict, do: list, **more: Any) -> dict:
+    return {
+        "kind": "RECONSTRUCTION",
+        "how": "IN_TURN",
+        "axes": list(axes),
+        "do": do,
+        **more,
+    }
+
+
+def turns(*axes: str, do: list, **more: Any) -> dict:
+    return loop(*axes, do=do, how="IN_TURN", **more)
+
+
+KX = raw("kx", 512, "x", oversampling=2)
+IMAGE = {"y": range(256), "x": range(256)}
+SCANNER = {
+    "body": "MR_COIL",
+    "head": "MR_COIL",
+    "gradients": "MR_GRADIENT",
+    "ecg": "CUSTOM",
 }
 
 
+def seen(
+    root: dict, extent: dict[str, range], position: dict, parts: dict = SCANNER
+) -> list[Readout]:
+    placed = place(stored_block(root), extent)
+    listening = frozenset({"head", "camera", "other"})
+    list(check_blocks(placed, extent, parts, {}, listening))
+    return readouts(placed, position, extent, centred=parts is SCANNER)
+
+
+def until(readout: Readout) -> dict[str, float | None]:
+    """How long after each hold the read of the middle of the frequencies was."""
+    return {
+        one.role.value: one.until_read and round(one.until_read, 6)
+        for one in readout.held
+        if one.role is not None and one.role is not HoldRole.SPOILING
+    }
+
+
 @pytest.mark.parametrize(
-    ("root", "position", "start", "pulses"),
+    ("extent", "root", "position", "start", "times"),
     [
         pytest.param(
-            lines(
-                pulse("INVERSION", q("180 deg"), at=q("0 ms")),
-                pulse("FAT_SUPPRESSION"),
-                pulse("EXCITATION", q("9 deg"), at=q("900 ms"), duration=q("1 ms")),
-                echo("903 ms"),
-                weighting("SPOILING"),
-            ),
-            {},
-            0.903,
-            {"INVERSION": 180, "FAT_SUPPRESSION": None, "EXCITATION": 9},
-            id="mprage",
-        ),
-        pytest.param(
-            lines(pulse("EXCITATION", q("9 deg")), echo("3 ms"), how="UNKNOWN"),
-            {},
-            0.003,
-            {"EXCITATION": 9},
-            id="a header with TR, TE and flip angle",
-        ),
-        pytest.param(
-            loop(
-                "t",
-                every=q("3 s"),
-                how="IN_TURN",
+            {"z": range(24), **IMAGE},
+            made_of(
+                raw("shot", 16, "y"),
+                raw("echo", 16, "y", center_index=9),
+                KX,
                 do=[
-                    pulse("EXCITATION", q("90 deg")),
-                    weighting(
-                        "DIFFUSION",
-                        b_value={
-                            "kind": "LINEAR",
-                            "axis": "t",
-                            "start": "0 s/mm**2",
-                            "step": "10 s/mm**2",
-                        },
-                    ),
-                    pulse("REFOCUSING", q("180 deg"), at=q("44 ms")),
-                    echo("89 ms"),
-                ],
-            ),
-            {"t": 2},
-            6.089,
-            {"EXCITATION": 90, "DIFFUSION": 20, "REFOCUSING": 180},
-            id="diffusion",
-        ),
-        pytest.param(
-            lines(pulse("EXCITATION", q("90 deg")), TURBO),
-            {},
-            0.010,
-            {"EXCITATION": 90, "REFOCUSING": 150},
-            id="turbo spin echo",
-        ),
-        pytest.param(
-            loop(
-                "t",
-                every=q("1 min"),
-                do=[
-                    lines(
-                        pulse("EXCITATION", listed("t", *range(60), unit="deg")),
-                        echo("3 ms"),
+                    turns(
+                        "shot",
+                        every=q("4 s"),
+                        do=[
+                            turns(
+                                "z",
+                                every=q("160 ms"),
+                                do=[
+                                    pulse("EXCITATION", q("90 deg"), at=q("0 ms")),
+                                    turns(
+                                        "echo",
+                                        at=q("10 ms"),
+                                        every=q("10 ms"),
+                                        do=[
+                                            pulse(
+                                                "REFOCUSING",
+                                                q("150 deg"),
+                                                at=q("-5 ms"),
+                                            ),
+                                            echo("0 ms"),
+                                        ],
+                                    ),
+                                ],
+                            )
+                        ],
                     )
                 ],
             ),
-            {"t": 7},
-            420.003,
-            {"EXCITATION": 7},
-            id="variable flip angle",
+            {"z": 2, "y": 7},
+            0.330,
+            {"EXCITATION": 0.1, "REFOCUSING": 0.005},
+            id="turbo spin echo",
+        ),
+        pytest.param(
+            {"t": range(65), "z": range(60), **IMAGE},
+            turns(
+                "t",
+                every=q("5.1 s"),
+                do=[
+                    made_of(
+                        raw(
+                            "ky",
+                            82,
+                            "y",
+                            center_index=24,
+                            acceleration=2,
+                            fraction=0.75,
+                            reversed=True,
+                        ),
+                        KX,
+                        method="GRAPPA",
+                        do=[
+                            turns(
+                                "z",
+                                # Two at once: they began together.
+                                starts=listed(
+                                    "z",
+                                    *(round((i % 30) * 0.17, 3) for i in range(60)),
+                                    unit="s",
+                                ),
+                                do=[
+                                    pulse("FAT_SUPPRESSION"),
+                                    pulse("EXCITATION", q("90 deg"), at=q("0 ms")),
+                                    weighting(
+                                        "DIFFUSION",
+                                        b_value=listed(
+                                            "t", 0, *([1000] * 64), unit="s/mm**2"
+                                        ),
+                                    ),
+                                    pulse("REFOCUSING", q("180 deg"), at=q("44 ms")),
+                                    turns(
+                                        "ky",
+                                        at=q("75.56 ms"),
+                                        every=q("0.56 ms"),
+                                        do=[echo("0 ms")],
+                                    ),
+                                ],
+                            )
+                        ],
+                    )
+                ],
+            ),
+            {"t": 1, "z": 31},
+            5.1 + 0.17 + 0.07556,
+            {
+                "EXCITATION": 0.089,
+                "REFOCUSING": 0.045,
+                "DIFFUSION": None,
+                "FAT_SUPPRESSION": None,
+            },
+            id="diffusion, two slices at once",
+        ),
+        pytest.param(
+            {"z": range(176), **IMAGE},
+            made_of(
+                raw("ky", 256, "y"),
+                raw("kz", 176, "z", center_index=88),
+                KX,
+                do=[
+                    turns(
+                        "ky",
+                        every=q("2.3 s"),
+                        do=[
+                            pulse("INVERSION", q("180 deg"), at=q("0 ms")),
+                            turns(
+                                "kz",
+                                at=q("284 ms"),
+                                every=q("7 ms"),
+                                do=[
+                                    pulse("EXCITATION", q("9 deg"), at=q("0 ms")),
+                                    echo("3 ms"),
+                                    weighting("SPOILING"),
+                                ],
+                            ),
+                        ],
+                    )
+                ],
+            ),
+            {"z": 3},
+            0.287,
+            {"INVERSION": 0.903, "EXCITATION": 0.003},
+            id="mprage",
+        ),
+        pytest.param(
+            {"c": range(2), "z": range(176), **IMAGE},
+            made_of(
+                raw("ky", 256, "y"),
+                raw("kz", 176, "z", center_index=88),
+                KX,
+                do=[
+                    turns(
+                        "ky",
+                        every=q("5 s"),
+                        do=[
+                            pulse("INVERSION", q("180 deg"), at=q("0 ms")),
+                            *(
+                                turns(
+                                    "kz",
+                                    at=q(at_),
+                                    every=q("7 ms"),
+                                    do=[
+                                        pulse("EXCITATION", q(angle), at=q("0 ms")),
+                                        echo("3 ms", into=[cut("c", c, c + 1)]),
+                                    ],
+                                )
+                                for c, (at_, angle) in enumerate(
+                                    (("84 ms", "4 deg"), ("1884 ms", "5 deg"))
+                                )
+                            ),
+                        ],
+                    )
+                ],
+            ),
+            {"c": 1},
+            1.887,
+            {"INVERSION": 2.503, "EXCITATION": 0.003},
+            id="mp2rage",
+        ),
+        pytest.param(
+            {"t": range(40), "z": range(32), **IMAGE},
+            made_of(
+                raw("spoke", 1000, "x", "y", "t"),
+                raw("sample", 512, "x", "y"),
+                raw("kz", 32, "z", center_index=16),
+                do=[
+                    turns(
+                        "spoke",
+                        every=q("144 ms"),
+                        do=[
+                            weighting_around(
+                                {
+                                    "angle": {
+                                        "kind": "LINEAR",
+                                        "axis": "spoke",
+                                        "start": "0 deg",
+                                        "step": "111.25 deg",
+                                    }
+                                },
+                                turns(
+                                    "kz",
+                                    every=q("4.5 ms"),
+                                    do=[
+                                        pulse("EXCITATION", q("12 deg"), at=q("0 ms")),
+                                        echo("2 ms", "sample"),
+                                    ],
+                                ),
+                            )
+                        ],
+                    )
+                ],
+            ),
+            {"t": 5, "spoke": 10},
+            1.442,
+            {"EXCITATION": 0.002},
+            id="radial, at the golden angle",
+        ),
+        pytest.param(
+            {"t": range(25), **IMAGE},
+            made_of(
+                raw("ky", 256, "y"),
+                KX,
+                do=[
+                    turns(
+                        "ky",
+                        triggered_by="ecg",
+                        do=[
+                            turns(
+                                "t",
+                                every=q("40 ms"),
+                                do=[
+                                    pulse("EXCITATION", q("50 deg"), at=q("0 ms")),
+                                    echo("1.5 ms"),
+                                ],
+                            )
+                        ],
+                    )
+                ],
+            ),
+            {"t": 2},
+            0.0815,
+            {"EXCITATION": 0.0015},
+            id="a beating heart",
+        ),
+        pytest.param(
+            {"c": range(4), "t": range(20), "z": range(40), **IMAGE},
+            made_of(
+                raw("ky", 128, "y"),
+                raw("kz", 40, "z"),
+                KX,
+                raw("flow", 4, "c", by="DIFFERENCE"),
+                do=[
+                    turns(
+                        "kz",
+                        "ky",
+                        ordered=False,
+                        do=[
+                            turns(
+                                "t",
+                                every=q("20 ms"),
+                                do=[
+                                    turns(
+                                        "flow",
+                                        every=q("5 ms"),
+                                        do=[
+                                            pulse(
+                                                "EXCITATION", q("8 deg"), at=q("0 ms")
+                                            ),
+                                            weighting(
+                                                "FLOW_ENCODING",
+                                                velocity_encoding=q("150 cm/s"),
+                                                direction_x=listed("flow", 0, 1, 0, 0),
+                                                direction_y=listed("flow", 0, 0, 1, 0),
+                                                direction_z=listed("flow", 0, 0, 0, 1),
+                                            ),
+                                            echo("2.6 ms"),
+                                        ],
+                                    )
+                                ],
+                            )
+                        ],
+                    )
+                ],
+            ),
+            {"t": 2, "c": 1},
+            None,
+            {"EXCITATION": 0.0026, "FLOW_ENCODING": None},
+            id="flow in all directions",
+        ),
+        pytest.param(
+            {"c": range(2), **IMAGE},
+            made_of(
+                raw("ky", 256, "y"),
+                KX,
+                raw("echo", 2, "c", by="UNMIXING"),
+                do=[
+                    turns(
+                        "ky",
+                        every=q("6 ms"),
+                        do=[
+                            pulse("EXCITATION", q("10 deg"), at=q("0 ms")),
+                            turns(
+                                "echo",
+                                at=q("1.2 ms"),
+                                every=q("1.2 ms"),
+                                do=[echo("0 ms")],
+                            ),
+                        ],
+                    )
+                ],
+            ),
+            {"c": 1},
+            0.0012,
+            {"EXCITATION": 0.0012},
+            id="water and fat",
+        ),
+        pytest.param(
+            {"t": range(60), "z": range(20), **IMAGE},
+            turns(
+                "t",
+                every=q("4.5 s"),
+                do=[
+                    pulse(
+                        "LABELLING",
+                        at=q("0.9 s"),
+                        duration=q("1.8 s"),
+                        where=[cut("t", 0, step=2)],
+                    ),
+                    made_of(
+                        raw("ky", 64, "y", center_index=32),
+                        KX,
+                        at=q("3.6 s"),
+                        do=[
+                            turns(
+                                "z",
+                                every=q("40 ms"),
+                                do=[
+                                    pulse("EXCITATION", q("90 deg"), at=q("0 ms")),
+                                    turns(
+                                        "ky",
+                                        at=q("0 ms"),
+                                        every=q("0.5 ms"),
+                                        do=[echo("0 ms")],
+                                    ),
+                                ],
+                            )
+                        ],
+                    ),
+                ],
+            ),
+            {"t": 2, "z": 1},
+            12.64,
+            {"EXCITATION": 0.016, "LABELLING": 2.756},
+            id="labelled blood",
+        ),
+        pytest.param(
+            {"c": range(2), **IMAGE},
+            made_of(
+                raw("pulse", 100, "c", "x", "y", by=None),
+                raw("sample", 2048, "x", "y"),
+                do=[
+                    pulse("INVERSION", q("180 deg"), at=q("0 ms")),
+                    turns(
+                        "pulse",
+                        at=q("20 ms"),
+                        every=listed(
+                            "pulse", *(12 + i % 3 for i in range(100)), unit="ms"
+                        ),
+                        do=[
+                            pulse(
+                                "EXCITATION",
+                                listed(
+                                    "pulse",
+                                    *(10 + i % 60 for i in range(100)),
+                                    unit="deg",
+                                ),
+                                at=q("0 ms"),
+                            ),
+                            echo("2 ms", "sample"),
+                        ],
+                    ),
+                ],
+            ),
+            {"pulse": 3},
+            0.061,
+            {"EXCITATION": 0.002, "INVERSION": 0.061},
+            id="fingerprinting",
+        ),
+        pytest.param(
+            {"z": range(24), **IMAGE},
+            made_of(
+                raw("ky", None, "y"),
+                raw("kx", None, "x"),
+                do=[
+                    {
+                        "kind": "LOOP",
+                        "name": "repetition",
+                        "every": q("4 s"),
+                        "do": [
+                            pulse("EXCITATION", q("90 deg"), at=q("0 ms")),
+                            echo("100 ms", "ky", "kx"),
+                        ],
+                    }
+                ],
+            ),
+            {"z": 3},
+            0.1,
+            {"EXCITATION": 0.1},
+            id="a header with TR, TE and flip angle",
+        ),
+        pytest.param(
+            IMAGE,
+            made_of(
+                raw("ky", None, "y", center_index=20),
+                raw("kx", None, "x"),
+                do=[
+                    pulse("EXCITATION", q("90 deg"), at=q("0 ms")),
+                    turns("ky", at=q("10 ms"), every=q("1 ms"), do=[echo("0 ms")]),
+                ],
+            ),
+            {},
+            0.01,
+            {"EXCITATION": 0.03},
+            id="a train nobody said the length of",
+        ),
+        pytest.param(
+            IMAGE,
+            made_of(
+                raw("ky", 64, "y"),
+                KX,
+                do=[
+                    pulse("EXCITATION", q("90 deg"), at=q("0 ms")),
+                    turns("ky", at=q("10 ms"), every=q("1 ms"), do=[echo("0 ms")]),
+                ],
+            ),
+            {},
+            0.01,
+            {"EXCITATION": None},
+            id="a train nobody said the middle of",
         ),
     ],
 )
-def test_an_mr_scan_is_pulses_of_a_coil_and_a_read_of_another(
-    root: dict, position: dict, start: float, pulses: dict
+def test_an_mr_image_is_calculated_from_its_lines(
+    extent: dict,
+    root: dict,
+    position: dict,
+    start: float | None,
+    times: dict,
 ) -> None:
-    placed = place(stored_block(root), EXTENT)
-    list(check_blocks(placed, EXTENT, SCANNER, {}, frozenset({"head"})))
-    (one,) = readouts(placed, position, EXTENT, centred=True)
-    assert one.start == pytest.approx(start)
-    told = {
-        held.role.value: next(
-            (answer.scalar.number for answer in held.settings.values()), None
+    (one,) = seen(root, extent, position, SCANNER)
+    assert one.start == (None if start is None else pytest.approx(start))
+    assert until(one) == times
+    assert {"x", "y"} <= set(one.calculated)
+    unknown = {"z"} if root.get("axes", [{}])[0].get("size", 0) is None else set()
+    assert set(one.unsaid) == unknown & extent.keys()
+
+
+#: 3 angles, 5 phases, and twice as many pixels as the camera has.
+STRIPES = made_of(
+    raw("angle", 3, "y", "x"),
+    raw("phase", 5, "y", "x"),
+    raw("row", 128, "y"),
+    raw("column", 128, "x"),
+    do=[
+        turns(
+            "angle",
+            every=q("120 ms"),
+            do=[
+                turns(
+                    "phase",
+                    every=q("20 ms"),
+                    do=[
+                        {
+                            "kind": "HOLD",
+                            "settings": [
+                                {
+                                    "kind": "MODULATOR",
+                                    "part": "slm",
+                                    "angle": listed("angle", 0, 60, 120, unit="deg"),
+                                    "phase": {
+                                        "kind": "LINEAR",
+                                        "axis": "phase",
+                                        "start": "0 deg",
+                                        "step": "72 deg",
+                                    },
+                                },
+                                _laser("blue", q("5 mW")),
+                            ],
+                            "do": [
+                                read(
+                                    "camera",
+                                    gives=["row", "column"],
+                                    duration=q("10 ms"),
+                                )
+                            ],
+                        }
+                    ],
+                )
+            ],
         )
-        for held in one.held
-        if held.role and held.role is not HoldRole.SPOILING
-    }
-    assert told == pulses
+    ],
+)
+
+
+def test_a_sim_image_is_calculated_from_its_stripes_as_an_mr_image_from_its_lines() -> (
+    None
+):
+    extent = {"t": range(4), "c": range(1), **IMAGE}
+    root = loop("t", every=q("1 s"), do=[STRIPES])
+    (one,) = seen(root, extent, {"t": 2, "y": 9}, KINDS)
+    # Which stripes it was lit with depends on what was read, and there were fifteen.
+    slm = {n: a for h in one.held if h.part == "slm" for n, a in h.settings.items()}
+    assert slm["angle"].needs == ("angle",) and slm["phase"].needs == ("phase",)
+    assert number(one, "blue") == 5
+    assert one.calculated == ("y", "x") and one.unsaid == () and one.needs == ()
+    assert (one.start, one.end) == (pytest.approx(2), pytest.approx(2.33))
+
+    (one,) = seen(root, extent, {"t": 2, "angle": 1, "phase": 3}, KINDS)
+    assert (number(one, "slm", "angle"), number(one, "slm", "phase")) == (60, 216)
+    assert one.start == pytest.approx(2.18)
+
+
+@pytest.mark.parametrize(
+    ("extent", "root", "calculated"),
+    [
+        pytest.param(
+            {"c": range(3), "z": range(5), **IMAGE},
+            loop(
+                "z",
+                do=[
+                    made_of(
+                        raw("line", 128, "y", by="REASSIGNMENT"),
+                        raw("pixel", 128, "x", by="REASSIGNMENT"),
+                        raw("element", 32, "y", "x", by="REASSIGNMENT"),
+                        do=[
+                            loop(
+                                "c",
+                                "line",
+                                "pixel",
+                                do=[read("camera", gives=["element"])],
+                            )
+                        ],
+                    )
+                ],
+            ),
+            ("y", "x"),
+            id="airyscan",
+        ),
+        pytest.param(
+            {"z": range(256), **IMAGE},
+            made_of(
+                raw("angle", 400, "z", "x", by="PROJECTION"),
+                raw("column", 300, "z", "x", by="PROJECTION"),
+                do=[
+                    loop(
+                        "angle",
+                        do=[
+                            {
+                                "kind": "HOLD",
+                                "settings": [{"kind": "STAGE", "part": "stage"}],
+                                "do": [read("camera", gives=["y", "column"])],
+                            }
+                        ],
+                    )
+                ],
+            ),
+            ("z", "x"),
+            id="a rotating sample",
+        ),
+        pytest.param(
+            {"c": range(4), **IMAGE},
+            made_of(
+                raw("band", 32, "c", by="UNMIXING"),
+                do=[loop("y", "x", do=[read("camera", gives=["band"])])],
+            ),
+            ("c",),
+            id="unmixed spectra",
+        ),
+    ],
+)
+def test_microscopes_calculate_axes_too(
+    extent: dict, root: dict, calculated: tuple[str, ...]
+) -> None:
+    (one,) = seen(root, extent, {}, KINDS)
+    assert one.calculated == calculated and one.unsaid == ()
+
+
+def test_slabs_are_calculated_each_for_itself() -> None:
+    """A part of an axis can be calculated from reads the rest is not of."""
+    extent = {"z": range(20), **IMAGE}
+    slabs = [
+        made_of(
+            raw("kz", 16, "z"),
+            raw("ky", 256, "y"),
+            KX,
+            where=[cut("z", first, first + 10)],
+            do=[loop("kz", "ky", do=[echo("0 ms")])],
+        )
+        for first in (0, 10)
+    ]
+    root = group("IN_TURN", *slabs)
+    assert [one.read.parent.parent.index for one in seen(root, extent, {"z": 12})] == [  # pyright: ignore[reportOptionalMemberAccess]
+        4
+    ]
+    both = seen(root, extent, {})
+    assert [one.needs for one in both] == [("z",), ("z",)]
+
+
+def test_two_coils_an_image_was_calculated_from_need_no_word_more() -> None:
+    reads = group("TOGETHER", echo("0 ms"), read("camera", gives=["kx"]))
+    root = made_of(raw("ky", 8, "y"), KX, do=[loop("ky", do=[reads])])
+    assert len(seen(root, dict(IMAGE), {})) == 2
+
+
+Y = raw("ky", 8, "y")
+
+
+@pytest.mark.parametrize(
+    ("root", "words"),
+    [
+        (
+            made_of(Y, do=[loop("y", do=[echo("0 ms", "x")])]),
+            "names 'y', which was calc",
+        ),
+        (made_of(Y, do=[loop("ky", do=[echo("0 ms", "x", "y")])]), "names 'y', which"),
+        (
+            made_of(Y, do=[loop("ky", do=[echo("0 ms", "x", into=[cut("y", 0, 1)])])]),
+            "names 'y', which",
+        ),
+        (
+            made_of(
+                Y,
+                do=[
+                    pulse("EXCITATION", listed("y", *range(8), unit="deg")),
+                    echo("0 ms", "ky", "x"),
+                ],
+            ),
+            "name what was read, ['ky']",
+        ),
+        (loop("y", do=[made_of(Y, do=[echo("0 ms", "ky", "x")])]), "already runs over"),
+        (loop("ky", do=[echo("0 ms", "x")]), "runs over 'ky'"),
+        (
+            group(
+                "IN_TURN",
+                made_of(Y, do=[echo("0 ms", "ky", "x")]),
+                pulse("EXCITATION", listed("ky", *range(8), unit="deg")),
+            ),
+            "follows axis 'ky'",
+        ),
+        (made_of(raw("y", 8, "y"), do=[echo("0 ms", "x")]), "already the name"),
+        (made_of(raw("ky", 8, "v"), do=[echo("0 ms", "x")]), "calculates 'v'"),
+        (made_of(Y, Y, do=[echo("0 ms", "x")]), "names a raw axis once"),
+        (made_of(Y, do=[pulse("EXCITATION")]), "nothing in it was read"),
+        (made_of(Y, do=[]), "nothing in it was read"),
+        (made_of(do=[echo("0 ms", "x")]), "at least 1"),
+        (
+            made_of(raw("ky", 8, "y", center_index=8), do=[echo("0 ms", "x")]),
+            "has 8 positions",
+        ),
+        (
+            made_of(
+                raw("angle", 8, "y", center_index=4, by="PROJECTION"),
+                do=[echo("0 ms", "x")],
+            ),
+            "only frequencies have a middle",
+        ),
+        (
+            made_of(
+                raw("ky", None, "y"),
+                do=[loop(cut("ky", 0, 4), do=[echo("0 ms", "x")])],
+            ),
+            "give the raw axis a `size`",
+        ),
+        (
+            made_of(Y, do=[made_of(raw("line", 8, "y"), do=[echo("0 ms", "x")])]),
+            "around it already does",
+        ),
+        (
+            loop("t", triggered_by="heart", do=[echo("0 ms", "x")]),
+            "triggered by 'heart'",
+        ),
+    ],
+)
+def test_a_reconstruction_that_cannot_be_is_refused(root: dict, words: str) -> None:
+    with pytest.raises(ValueError) as error:
+        seen(root, EXTENT, {}, SCANNER)
+    assert words in str(error.value)
 
 
 def test_pulses_of_one_coil_need_an_order_or_their_times() -> None:
     both = [pulse("INVERSION", q("180 deg")), pulse("EXCITATION", q("9 deg"))]
-    root = lines(*both, echo("3 ms"), how="TOGETHER")
+    root = group("TOGETHER", *both, echo("3 ms", "x"))
     placed = place(stored_block(root), EXTENT)
     with pytest.raises(ValueError, match="say when each was"):
         list(check_blocks(placed, EXTENT, SCANNER, {}, frozenset({"head"})))

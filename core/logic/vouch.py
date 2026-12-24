@@ -95,6 +95,11 @@ SPOKES: dict[str, tuple[type["Model"], Callable[[Any], Any], Callable[[Any], Any
         lambda said: {"metadata_string": json.dumps(said)},
     ),
     "label": (models.ChannelLabel, lambda row: row.label, lambda said: {"label": said}),
+    "meaning": (
+        models.ValueMeaning,
+        lambda row: {"quantity": row.quantity, "unit": row.unit},
+        _as_given,
+    ),
     "segmentation": (
         models.Segmentation,
         lambda row: row.kind,

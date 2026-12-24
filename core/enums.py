@@ -42,6 +42,18 @@ class SegmentationKindChoices(TextChoices):
     SEMANTIC = "SEMANTIC", "Semantic (one id per class)"
 
 
+class ValueQuantityChoices(TextChoices):
+    """What the values at an anchor's coordinates are of."""
+
+    MAGNITUDE = "MAGNITUDE", "Magnitude"
+    PHASE = "PHASE", "Phase"
+    REAL = "REAL", "Real part"
+    IMAGINARY = "IMAGINARY", "Imaginary part"
+    FIELD_MAP = "FIELD_MAP", "Field map"
+    VELOCITY = "VELOCITY", "Velocity"
+    ATTENUATION = "ATTENUATION", "Attenuation"
+
+
 class ValueRelationChoices(TextChoices):
     """What a derivation did to the *values*: the axis the spatial kind deliberately says nothing about. A threshold is spatially IDENTITY with categorized values; a crop is value-identical."""
 
@@ -1518,6 +1530,33 @@ _describe(
 
 
 @strawberry.enum(
+    description="What the values are of, where they are not simply how much signal there was"
+)
+class ValueQuantity(str, Enum):
+    """What the values are of."""
+
+    MAGNITUDE = "MAGNITUDE"
+    PHASE = "PHASE"
+    REAL = "REAL"
+    IMAGINARY = "IMAGINARY"
+    FIELD_MAP = "FIELD_MAP"
+    VELOCITY = "VELOCITY"
+    ATTENUATION = "ATTENUATION"
+
+
+_describe(
+    ValueQuantity,
+    MAGNITUDE="How long the signal's vector was, whatever way it pointed: an ordinary MR image.",
+    PHASE="Which way the signal's vector pointed.",
+    REAL="The real part of a complex signal.",
+    IMAGINARY="The imaginary part of a complex signal.",
+    FIELD_MAP="How far the static field was off, as a frequency.",
+    VELOCITY="How fast something moved.",
+    ATTENUATION="How much of the X-rays was taken away: a CT's values, in Hounsfield units.",
+)
+
+
+@strawberry.enum(
     description="What the integer values of a segmentation mean, recorded on an anchor"
 )
 class SegmentationKind(str, Enum):
@@ -1681,6 +1720,7 @@ class AnchorSpoke(str, Enum):
     VALUE_HISTOGRAM = "VALUE_HISTOGRAM"
     CHANNEL_LABEL = "CHANNEL_LABEL"
     POSITION_LABEL = "POSITION_LABEL"
+    MEANING = "MEANING"
     SEGMENTATION = "SEGMENTATION"
     DEFAULT_DISPLAY = "DEFAULT_DISPLAY"
     PHASOR_HISTOGRAM = "PHASOR_HISTOGRAM"

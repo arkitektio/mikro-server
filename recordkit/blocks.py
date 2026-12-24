@@ -4,7 +4,12 @@ Four blocks make it. A loop repeats what is in it, over axes or a number of time
 settings while everything in it runs, or for a time. A read is a detector making data. A block
 only groups. What nobody mentions is not known: it is never taken to have been off.
 
-A fifth tells how something was gone about: a routine, such as an autofocus. It is a description.
+A fifth is around reads the dataset's values were calculated from: a reconstruction. What was
+read has axes of its own -- the lines of an MR scan, the stripes of a SIM -- which are only known
+inside it, and it says which axes of the dataset came of them. So an axis of the dataset is made
+in one of three ways: a loop runs over it, a read makes it, or it was calculated.
+
+A sixth tells how something was gone about: a routine, such as an autofocus. It is a description.
 Nothing is ever worked out from it.
 
 A recording says what happened; it is no program that says what to do. So every value in it is
@@ -52,18 +57,19 @@ TIME = Takes(like="1 s")
 
 
 @strawberry.enum(
-    description="A kind of block. LOOP: Repeats what is in it, over axes or a number of times. HOLD: Settings that were kept while everything in it ran, or for a time. READ: A detector making data. BLOCK: Only groups what is in it. ROUTINE: Describes how something was gone about, such as an autofocus; nothing is worked out from it"
+    description="A kind of block. LOOP: Repeats what is in it, over axes or a number of times. HOLD: Settings that were kept while everything in it ran, or for a time. READ: A detector making data. BLOCK: Only groups what is in it. RECONSTRUCTION: Around the reads that axes of the dataset were calculated from: the lines of an MR scan, the angles of a CT, the stripes of a SIM. ROUTINE: Describes how something was gone about, such as an autofocus; nothing is worked out from it"
 )
 class BlockKind(str, Enum):
     LOOP = "LOOP"
     HOLD = "HOLD"
     READ = "READ"
     BLOCK = "BLOCK"
+    RECONSTRUCTION = "RECONSTRUCTION"
     ROUTINE = "ROUTINE"
 
 
 @strawberry.enum(
-    description="What something was held for, as light has a role. A light source's. EXCITATION: Makes the sample emit; an MR scanner's, tips the magnetization into view. DEPLETION: Switches emission off again around the spot, as in STED. ACTIVATION: Switches fluorophores on to be excited: PALM, RESOLFT. MANIPULATION: Changes the sample instead of imaging it: bleaching, uncaging, optogenetics, ablation. ILLUMINATION: Is imaged itself. REFERENCE: Interferes with the light from the sample. FOCUS: Finds or holds the focus. An MR scanner's coil or gradients. REFOCUSING: Brings the spins back together for a spin echo. INVERSION, SATURATION_RECOVERY, T2_PREPARATION: Prepares the contrast before the excitation. FAT_SUPPRESSION, WATER_SUPPRESSION, SPATIAL_SATURATION: Takes a signal away. MAGNETIZATION_TRANSFER, TAGGING, LABELLING: Marks tissue, or blood. DIFFUSION: Weights the signal by how far water moved. SPOILING: Destroys what magnetization was left over"
+    description="What something was held for, as light has a role. A light source's. EXCITATION: Makes the sample emit; an MR scanner's, tips the magnetization into view. DEPLETION: Switches emission off again around the spot, as in STED. ACTIVATION: Switches fluorophores on to be excited: PALM, RESOLFT. MANIPULATION: Changes the sample instead of imaging it: bleaching, uncaging, optogenetics, ablation. ILLUMINATION: Is imaged itself. REFERENCE: Interferes with the light from the sample. FOCUS: Finds or holds the focus. An MR scanner's coil or gradients. REFOCUSING: Brings the spins back together for a spin echo. INVERSION, SATURATION_RECOVERY, T2_PREPARATION: Prepares the contrast before the excitation. FAT_SUPPRESSION, WATER_SUPPRESSION, SPATIAL_SATURATION: Takes a signal away. MAGNETIZATION_TRANSFER, TAGGING, LABELLING: Marks tissue, or blood. BLOOD_SUPPRESSION: Takes the signal of flowing blood away. DIFFUSION: Weights the signal by how far water moved. FLOW_ENCODING: Makes the phase tell how fast something moved. SPOILING: Destroys what magnetization was left over"
 )
 class HoldRole(str, Enum):
     EXCITATION = "EXCITATION"
@@ -84,7 +90,9 @@ class HoldRole(str, Enum):
     SPATIAL_SATURATION = "SPATIAL_SATURATION"
     TAGGING = "TAGGING"
     LABELLING = "LABELLING"
+    BLOOD_SUPPRESSION = "BLOOD_SUPPRESSION"
     DIFFUSION = "DIFFUSION"
+    FLOW_ENCODING = "FLOW_ENCODING"
     SPOILING = "SPOILING"
 
 
@@ -98,14 +106,26 @@ class BlockOrder(str, Enum):
 
 
 @strawberry.enum(
-    description="How several reads became one value. SUM: Added up. MEAN: Averaged. MAX: The largest was kept. ROOT_SUM_OF_SQUARES: The root of their squares added up, as for the coils of an MR scanner. RECONSTRUCTED: No value is of one read: the image was solved from all of them, as from the lines of an MR scan, the angles of a CT, the stripes of a SIM"
+    description="How several reads became one value. SUM: Added up. MEAN: Averaged. MAX: The largest was kept. ROOT_SUM_OF_SQUARES: The root of their squares added up, as for the coils of an MR scanner. ADAPTIVE: Added up, each weighted by how well it heard that place. Where no value is of one read at all, a RECONSTRUCTION is around them"
 )
 class Combination(str, Enum):
     SUM = "SUM"
     MEAN = "MEAN"
     MAX = "MAX"
     ROOT_SUM_OF_SQUARES = "ROOT_SUM_OF_SQUARES"
-    RECONSTRUCTED = "RECONSTRUCTED"
+    ADAPTIVE = "ADAPTIVE"
+
+
+@strawberry.enum(
+    description="How axes of a dataset were calculated from what was read. FOURIER: From frequencies: the lines of an MR scan, the stripes of a SIM, the spectrum of an OCT. PROJECTION: From views through the sample: a CT, a tilt series, a rotating sample. DIFFERENCE: By subtracting reads: flow, or a label. UNMIXING: By telling apart what each read had of several things: fluorophores, or water and fat. REASSIGNMENT: By moving what each detector element saw to where it came from, as in an Airyscan. LOCALIZATION: From the positions of single emitters"
+)
+class ReconstructedBy(str, Enum):
+    FOURIER = "FOURIER"
+    PROJECTION = "PROJECTION"
+    DIFFERENCE = "DIFFERENCE"
+    UNMIXING = "UNMIXING"
+    REASSIGNMENT = "REASSIGNMENT"
+    LOCALIZATION = "LOCALIZATION"
 
 
 class _Block(BaseModel):
@@ -127,11 +147,16 @@ class _Around(_Block):
 
     how: BlockOrder = BlockOrder.UNKNOWN
     do: list["Block"] = Field(default_factory=list)
+
+
+class _Combining(_Around):
+    """One whose reads can have become one value."""
+
     #: How the reads in it that made the same data became one value.
     combined: Combination | None = None
 
 
-class Loop(_Around):
+class Loop(_Combining):
     """Repeats what is in it. A loop over no axis can have a name for values to follow."""
 
     kind: Literal[BlockKind.LOOP] = BlockKind.LOOP
@@ -141,20 +166,22 @@ class Loop(_Around):
     every: AxisValue | None = None
     starts: AxisValue | None = None
     ordered: bool = True
+    #: The part each turn waited for: a camera's trigger, a heartbeat's.
+    triggered_by: str | None = Field(None, min_length=1)
 
     @model_validator(mode="after")
     def _one_way_to_say_it(self) -> "Loop":
         hidden = self.name is not None or self.times is not None
         if bool(self.over) == hidden:
             raise ValueError(
-                "A LOOP runs `over` axes of the dataset, or else has a `name` or a number of `times`."
+                "A LOOP runs `over` axes, or else has a `name` or a number of `times`."
             )
         each_axis_once(self.over, "`over`")
         if not self.do:
             raise ValueError("A LOOP says what it repeats in `do`.")
         if self.combined is not None and self.over:
             raise ValueError(
-                "A LOOP over axes of the dataset keeps its turns apart: `combined` is for one the data does not show, or for the blocks in it."
+                "A LOOP over axes keeps its turns apart: `combined` is for one the data does not show, or for the blocks in it."
             )
         if self.every is not None and self.starts is not None:
             raise ValueError("A LOOP has `every` or `starts`, not both.")
@@ -165,7 +192,7 @@ class Loop(_Around):
         return self
 
 
-class Hold(_Around):
+class Hold(_Combining):
     """Settings that were kept: while everything in it ran, or for a time, known or not."""
 
     kind: Literal[BlockKind.HOLD] = BlockKind.HOLD
@@ -216,7 +243,7 @@ class Read(_Block):
         return self
 
 
-class Group(_Around):
+class Group(_Combining):
     """Several blocks as one."""
 
     kind: Literal[BlockKind.BLOCK] = BlockKind.BLOCK
@@ -226,6 +253,69 @@ class Group(_Around):
         if not self.do:
             raise ValueError("A BLOCK has something in it, in `do`.")
         return self
+
+
+class RawAxis(BaseModel):
+    """An axis of what was read, of which the dataset only has what was calculated from it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1)
+    #: How many were really read; None: nobody said.
+    size: int | None = Field(None, ge=1)
+    #: The axes of the dataset that came of it.
+    becomes: list[str] = Field(min_length=1)
+    by: ReconstructedBy | None = None
+    #: The turn that read the middle of the frequencies: what decides the contrast.
+    center_index: int | None = Field(None, ge=0)
+    reversed: bool | None = None
+    oversampling: float | None = Field(None, ge=1)
+    acceleration: float | None = Field(None, ge=1)
+    reference_lines: int | None = Field(None, ge=1)
+    fraction: float | None = Field(None, gt=0, le=1)
+
+    @model_validator(mode="after")
+    def _makes_sense(self) -> "RawAxis":
+        if len(set(self.becomes)) != len(self.becomes):
+            raise ValueError(
+                f"The raw axis {self.name!r} names an axis once in `becomes`, not {self.becomes}."
+            )
+        if self.center_index is None:
+            return self
+        if self.by not in (None, ReconstructedBy.FOURIER):
+            raise ValueError(
+                f"The raw axis {self.name!r} has a `centerIndex`, but only frequencies have a middle, and it was read for {self.by.value}."
+            )
+        if self.size is not None and self.center_index >= self.size:
+            raise ValueError(
+                f"The raw axis {self.name!r} has {self.size} positions, so its `centerIndex` is not {self.center_index}."
+            )
+        return self
+
+
+class Reconstruction(_Around):
+    """Around the reads that axes of the dataset were calculated from.
+
+    Only of what was done before the data was there. What was calculated from the dataset
+    later is a dataset of its own.
+    """
+
+    kind: Literal[BlockKind.RECONSTRUCTION] = BlockKind.RECONSTRUCTION
+    axes: list[RawAxis] = Field(min_length=1)
+    method: str | None = Field(None, min_length=1)
+    kernel: str | None = Field(None, min_length=1)
+    corrections: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _names_an_axis_once(self) -> "Reconstruction":
+        names = [axis.name for axis in self.axes]
+        if len(set(names)) != len(names):
+            raise ValueError(f"A RECONSTRUCTION names a raw axis once, not {names}.")
+        return self
+
+    def made(self) -> frozenset[str]:
+        """The axes of the dataset it calculated."""
+        return frozenset(axis for raw in self.axes for axis in raw.becomes)
 
 
 class Routine(_Block):
@@ -256,9 +346,9 @@ class Routine(_Block):
         return self
 
 
-AnyBlock = Loop | Hold | Read | Group | Routine
+AnyBlock = Loop | Hold | Read | Group | Reconstruction | Routine
 Block = Annotated[AnyBlock, Field(discriminator="kind")]
-for _model in (Loop, Hold, Group, Routine):
+for _model in (Loop, Hold, Group, Reconstruction, Routine):
     _model.model_rebuild()
 
 #: As sent: a flat GraphQL input, read into the strict members.
@@ -276,6 +366,7 @@ BLOCK_MEMBERS: dict[BlockKind, type[AnyBlock]] = {
     BlockKind.HOLD: Hold,
     BlockKind.READ: Read,
     BlockKind.BLOCK: Group,
+    BlockKind.RECONSTRUCTION: Reconstruction,
     BlockKind.ROUTINE: Routine,
 }
 
@@ -293,6 +384,10 @@ class Placed:
     extent: Extent
     #: The axes, and named loops, repeated around it or by it.
     looped: frozenset[str] = frozenset()
+    #: The axes a reconstruction around it read, by name. One nobody gave a size has no extent.
+    raw: Mapping[str, RawAxis] = field(default_factory=dict)
+    #: The axes of the dataset it calculated, and the positions of them it made. No extent has them.
+    calculated: Extent = field(default_factory=dict)
     inside: list["Placed"] = field(default_factory=list)
 
     def walk(self) -> Iterator["Placed"]:
@@ -307,6 +402,11 @@ class Placed:
         while one is not None:
             yield one
             one = one.parent
+
+    @property
+    def covers(self) -> Extent:
+        """The positions it is about, calculated ones included."""
+        return {**self.extent, **self.calculated}
 
     @property
     def described(self) -> bool:
@@ -335,6 +435,8 @@ class Placed:
             what = f"LOOP over {', '.join(over)}"
         elif isinstance(block, Routine):
             what = f"ROUTINE {block.name!r}"
+        elif isinstance(block, Reconstruction):
+            what = f"RECONSTRUCTION of {', '.join(sorted(block.made()))}"
         else:
             what = "BLOCK"
         return f"the {what} (block {self.index})"
@@ -361,6 +463,8 @@ def _place(
         around=outer,
         extent=outer,
         looped=parent.looped if parent else frozenset(),
+        raw=parent.raw if parent else {},
+        calculated=parent.calculated if parent else {},
     )
     placed.append(here)
     if len(placed) > MAX_BLOCKS:
@@ -368,11 +472,14 @@ def _place(
             f"A recording has up to {MAX_BLOCKS} blocks. Say what repeats as a LOOP, with values that follow its axes."
         )
     try:
+        _not_calculated(here, block)
         here.around = here.extent = _narrowed(outer, block.where)
         if isinstance(block, Loop):
             _loop(here, block, dataset)
         elif isinstance(block, Read):
             _read(here, block, dataset)
+        elif isinstance(block, Reconstruction):
+            _reconstruction(here, block, dataset)
     except ValueError as error:
         raise ValueError(f"In the recording, {here.called()} {error}.") from error
     if not isinstance(block, Read):
@@ -384,6 +491,76 @@ def _narrowed(extent: Extent, kept: list[Selected]) -> Extent:
     return {**extent, **{one.axis: one.of(along(one.axis, extent)) for one in kept}}
 
 
+#: The fields of a block whose values can follow axes.
+_TIMES = ("at", "duration", "every", "starts", "measured_at")
+
+
+def _not_calculated(here: Placed, block: AnyBlock) -> None:
+    """Refuse a block about an axis that was calculated from what is read in it."""
+    if not here.calculated:
+        return
+    named = [one.axis for one in block.where]
+    named += [one.axis for one in (getattr(block, "over", None) or [])]
+    named += getattr(block, "gives", None) or []
+    named += [one.axis for one in (getattr(block, "into", None) or [])]
+    held = [*(getattr(block, "settings", None) or []), *(getattr(block, "found", []))]
+    values = [getattr(block, name, None) for name in _TIMES]
+    values += [value for settings in held for value in settings.values().values()]
+    for value in values:
+        named += [] if value is None else value.follows()
+    wrong = [axis for axis in named if axis in here.calculated]
+    if wrong:
+        raise ValueError(
+            f"names {wrong[0]!r}, which was calculated from what was read there: inside the RECONSTRUCTION, name what was read, {sorted(here.raw)}"
+        )
+
+
+def _reconstruction(here: Placed, block: Reconstruction, dataset: Extent) -> None:
+    taken = {*dataset, *here.around, *here.looped, *here.raw}
+    for raw in block.axes:
+        if raw.name in taken:
+            raise ValueError(
+                f"has a raw axis {raw.name!r}, but that is already the name of an axis or a loop: give what was read a name of its own"
+            )
+        for axis in raw.becomes:
+            if axis not in dataset:
+                raise ValueError(
+                    f"calculates {axis!r}, but the dataset has {sorted(dataset)}"
+                )
+            if axis in here.calculated:
+                raise ValueError(
+                    f"calculates {axis!r}, but a RECONSTRUCTION around it already does"
+                )
+            if axis in here.looped:
+                raise ValueError(
+                    f"calculates {axis!r}, but a loop around it already runs over it"
+                )
+    here.raw = {**here.raw, **{raw.name: raw for raw in block.axes}}
+    made = block.made()
+    here.calculated = {
+        **here.calculated,
+        **{axis: here.around[axis] for axis in dataset if axis in made},
+    }
+    here.extent = {
+        **{axis: kept for axis, kept in here.around.items() if axis not in made},
+        **{raw.name: range(raw.size) for raw in block.axes if raw.size is not None},
+    }
+
+
+def _of_unknown_size(here: Placed, kept: list[Selected]) -> list[Selected]:
+    """Those that have an extent, less the raw axes nobody gave a size."""
+    sized = []
+    for one in kept:
+        if one.axis in here.raw and one.axis not in here.around:
+            if (one.start, one.stop, one.step) != (None, None, None):
+                raise ValueError(
+                    f"names positions of {one.axis!r}, but nobody said how many there are: give the raw axis a `size`"
+                )
+            continue
+        sized.append(one)
+    return sized
+
+
 def _loop(here: Placed, loop: Loop, dataset: Extent) -> None:
     again = here.looped.intersection(one.axis for one in loop.over)
     if again:
@@ -391,14 +568,12 @@ def _loop(here: Placed, loop: Loop, dataset: Extent) -> None:
             f"repeats {min(again)!r}, which a loop around it already does: to keep some of its positions, say `where`"
         )
     axes = [one.axis for one in loop.over]
-    unknown = [axis for axis in axes if axis not in dataset]
+    unknown = [axis for axis in axes if axis not in dataset and axis not in here.raw]
     if unknown:
-        raise ValueError(
-            f"runs over {unknown[0]!r}, but the dataset has {sorted(dataset)}"
-        )
-    here.extent = _narrowed(here.around, loop.over)
+        raise ValueError(f"runs over {unknown[0]!r}, but {_there_are(here, dataset)}")
+    here.extent = _narrowed(here.around, _of_unknown_size(here, loop.over))
     if loop.name is not None:
-        if loop.name in here.around:
+        if loop.name in here.around or loop.name in here.raw or loop.name in dataset:
             raise ValueError("has the name of an axis or a loop around it")
         axes = [loop.name]
         if loop.times is not None:
@@ -406,22 +581,32 @@ def _loop(here: Placed, loop: Loop, dataset: Extent) -> None:
     here.looped = here.looped.union(axes)
 
 
+def _there_are(here: Placed, dataset: Extent) -> str:
+    """Which axes there are, for a message."""
+    if not here.raw:
+        return f"the dataset has {sorted(dataset)}"
+    left = [axis for axis in dataset if axis not in here.calculated]
+    return f"here there are {sorted({*left, *here.raw})}"
+
+
 def _read(here: Placed, read: Read, dataset: Extent) -> None:
     for axis in [*read.gives, *(one.axis for one in read.into)]:
-        if axis not in dataset:
-            raise ValueError(f"makes {axis!r}, but the dataset has {sorted(dataset)}")
+        if axis not in dataset and axis not in here.raw:
+            raise ValueError(f"makes {axis!r}, but {_there_are(here, dataset)}")
         if axis in here.looped:
             raise ValueError(
                 f"makes {axis!r}, but a loop around it already runs over it"
             )
-    here.extent = _narrowed(here.around, read.into)
+    here.extent = _narrowed(here.around, _of_unknown_size(here, read.into))
 
 
 def said(read: Placed) -> frozenset[str]:
     """The axes a read is told to have made, one way or another."""
     block = read.block
     assert isinstance(block, Read)
-    return read.looped.union(block.gives, (one.axis for one in block.into))
+    return read.looped.union(
+        block.gives, (one.axis for one in block.into), read.calculated
+    )
 
 
 # ---- Checking ----
@@ -462,7 +647,7 @@ def _check_one(
     seeing: frozenset[str],
 ) -> Iterator[tuple[LookupValue, Extent]]:
     block = here.block
-    for name in ("at", "duration", "every", "starts", "measured_at"):
+    for name in _TIMES:
         value = getattr(block, name, None)
         if value is None:
             continue
@@ -478,10 +663,18 @@ def _check_one(
         raise ValueError(
             f"{block.part!r} does not make data; what does is {sorted(seeing)}."
         )
-    if getattr(block, "combined", None) is not None and not any(
-        isinstance(one.block, Read) for one in _runs(here)
-    ):
+    if isinstance(block, Loop) and block.triggered_by is not None:
+        if block.triggered_by not in kinds:
+            raise ValueError(
+                f"it is triggered by {block.triggered_by!r}, which is not one of the parts: the dataset was recorded with {sorted(kinds)}."
+            )
+    read = any(isinstance(one.block, Read) for one in _runs(here))
+    if getattr(block, "combined", None) is not None and not read:
         raise ValueError("it is `combined`, but nothing in it was read.")
+    if isinstance(block, Reconstruction) and not read:
+        raise ValueError(
+            "nothing in it was read: a RECONSTRUCTION is around the reads it was calculated from."
+        )
     held: list[PartSettings] = []
     if isinstance(block, Hold | Read):
         held = [*block.settings]
@@ -553,8 +746,8 @@ def _held_once(together: Placed) -> None:
 def _apart(one: Placed, other: Placed, together: Placed) -> bool:
     """Whether two holds were never at the same moment: at other positions, or other times."""
     if any(
-        not meet(one.extent[axis], other.extent[axis])
-        for axis in one.extent.keys() & other.extent.keys()
+        not meet(one.covers[axis], other.covers[axis])
+        for axis in one.covers.keys() & other.covers.keys()
     ):
         return True
     spans = [_span(hold, together) for hold in (one, other)]
@@ -590,7 +783,7 @@ def _made_once(placed: list[Placed], dataset: Extent) -> None:
     for (one, read), (other, other_read) in combinations(reads, 2):
         if read.part == other_read.part or _combined(one, other):
             continue
-        if all(meet(one.extent[axis], other.extent[axis]) for axis in dataset):
+        if all(meet(one.covers[axis], other.covers[axis]) for axis in dataset):
             raise ValueError(
                 f"In the recording, {one.called()} and {other.called()} made the same data: say which part each made with `into`, or on a block around both how they were `combined`."
             )
@@ -600,7 +793,11 @@ def _combined(one: Placed, other: Placed) -> bool:
     """Whether something around both says how what they read became one value."""
     around = {id(here) for here in one.up()}
     return any(
-        id(here) in around and getattr(here.block, "combined", None) is not None
+        id(here) in around
+        and (
+            isinstance(here.block, Reconstruction)
+            or getattr(here.block, "combined", None) is not None
+        )
         for here in other.up()
     )
 
@@ -634,7 +831,8 @@ def began(
 ) -> float | None:
     """When a block began, in seconds from the recording's start; None when nobody said.
 
-    Of a loop the data does not show, in its first turn, or the `last`. `since` counts from a
+    Of a loop the data does not show, or one over a raw axis the position leaves out, in its
+    first turn, or the `last`. `since` counts from a
     block around it instead. `centred`: the `at` of what has a duration says its middle.
     """
     block, parent = here.block, here.parent
@@ -679,13 +877,11 @@ def _turn(here: Placed, position: Mapping[str, int], last: bool) -> float | None
         if loop.name is not None:
             turn = position.get(loop.name, turn)
             position = {**position, loop.name: turn}
-    elif any(axis not in position for axis in axes):
-        return None
     else:
-        turn = 0
-        for axis in axes:
-            covered = here.extent[axis]
-            turn = turn * len(covered) + covered.index(position[axis])
+        position = _raw_turns(here, axes, position, last)
+        turn = _counted(here, axes, position)
+        if turn is None:
+            return None
     if loop.starts is not None:
         return _seconds(loop.starts, position, here.extent)
     if turn == 0 and loop.ordered:
@@ -695,7 +891,7 @@ def _turn(here: Placed, position: Mapping[str, int], last: bool) -> float | None
     if not set(loop.every.follows()).intersection(axes):
         each = _seconds(loop.every, position, here.extent)
         return None if each is None else turn * each
-    if turn > _MAX_ADDED:
+    if turn > _MAX_ADDED or any(axis not in here.extent for axis in axes):
         return None
     total = 0.0
     for before in range(turn):
@@ -708,6 +904,40 @@ def _turn(here: Placed, position: Mapping[str, int], last: bool) -> float | None
             return None
         total += each
     return total
+
+
+def _raw_turns(
+    here: Placed, axes: list[str], position: Mapping[str, int], last: bool
+) -> Mapping[str, int]:
+    """A position, with the first or the last turn of every raw axis it leaves out."""
+    left = [axis for axis in axes if axis in here.raw and axis not in position]
+    if not left:
+        return position
+    turns = {}
+    for axis in left:
+        if axis in here.extent:
+            turns[axis] = here.extent[axis][-1 if last else 0]
+        elif not last:
+            turns[axis] = 0
+    return {**position, **turns}
+
+
+def _counted(here: Placed, axes: list[str], position: Mapping[str, int]) -> int | None:
+    """Which turn of a loop a position is; None when an axis is missing, or nobody said how long one is."""
+    turn = 0
+    for axis in axes:
+        if axis not in position:
+            return None
+        if axis in here.extent:
+            covered = here.extent[axis]
+            if position[axis] not in covered:
+                return None
+            turn = turn * len(covered) + covered.index(position[axis])
+        elif turn:
+            return None
+        else:
+            turn = position[axis]
+    return turn
 
 
 def over(placed: list[Placed], *, centred: bool = False) -> float | None:

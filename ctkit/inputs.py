@@ -8,7 +8,6 @@ from core.input_unions import parse_union_member, prose_errors, union_member_inp
 from ctkit import hardware, models, recorded
 from ctkit.hardware import DetectorType, HardwareKind
 from ctkit.models import AcquisitionKind
-from ctkit.recorded import ReconstructionMethod
 from devicekit.inputs import (
     ComponentGroupInput,
     ComponentStateInput,
@@ -204,25 +203,11 @@ class CtHardwareInput:
     )
 
 
-@pydantic.input(
-    recorded.CtReconstructionModel,
-    name="CtReconstructionInput",
-    description="How the volume was computed from its projections. Its kernel and slice thickness are claims of the machine, in `stated`",
-)
-class ReconstructionInput:
-    id: strawberry.ID = strawberry.field(
-        description="Its id in the recording, e.g. 'reconstruction'. Its settings name it by this"
-    )
-    method: ReconstructionMethod | None = strawberry.field(
-        default=None, description="Which method"
-    )
-
-
 @prose_errors
 @pydantic.input(
     recorded.CtRecordingModel,
     name="CtRecordingInput",
-    description="The CT scanner a dataset was recorded with. How it was set -- tube voltage, tilt, pitch, kernel -- is in the `recording`",
+    description="The CT scanner a dataset was recorded with. How it was set -- tube voltage, tilt, pitch -- is in the `recording`, and so is how the volume was calculated",
 )
 class CtRecordingInput:
     hardware: CtHardwareInput = strawberry.field(description="The scanner's parts")
@@ -231,8 +216,4 @@ class CtRecordingInput:
     )
     contrast_agent: str | None = strawberry.field(
         default=None, description="What the subject was given, e.g. 'iohexol'"
-    )
-    reconstruction: ReconstructionInput | None = strawberry.field(
-        default=None,
-        description="How the volume was computed. Left out for data that still is projections",
     )

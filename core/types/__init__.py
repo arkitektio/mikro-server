@@ -65,6 +65,7 @@ from core.types.array_dataset import (
     TableLens,
     TrackLayer,
     ValueHistogram,
+    ValueMeaning,
     VectorLayer,
     Window,
 )
@@ -232,6 +233,7 @@ __all__ = [
     "BoundingBox",
     "ChannelLabel",
     "Segmentation",
+    "ValueMeaning",
     "DefaultDisplay",
     "PositionLabel",
     "CoordinateAnchor",

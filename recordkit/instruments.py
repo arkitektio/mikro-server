@@ -28,7 +28,7 @@ from rigkit.recorded import RigRecordingModel
 
 
 @strawberry.enum(
-    description="What sort of instrument recorded a dataset. LIGHT_PATH: A microscope, as what its light went through. MR: A magnetic resonance scanner and the sequence it played. EM: An electron microscope. CT: An X-ray computed tomography scanner. RIG: An electrophysiology rig"
+    description="What sort of instrument recorded a dataset. LIGHT_PATH: A microscope, as what its light went through. MR: A magnetic resonance scanner. EM: An electron microscope. CT: An X-ray computed tomography scanner. RIG: An electrophysiology rig"
 )
 class InstrumentKind(str, Enum):
     LIGHT_PATH = "LIGHT_PATH"
@@ -133,11 +133,16 @@ class LightPathInstrument(Instrument):
 PULSES = frozenset(
     {
         HoldRole.REFOCUSING,
+        HoldRole.BLOOD_SUPPRESSION,
         HoldRole.DIFFUSION,
+        HoldRole.FLOW_ENCODING,
         HoldRole.SPOILING,
         *(HoldRole(kind.value) for kind in Preparation),
     }
 )
+
+#: What the gradients do alone.
+_BY_GRADIENTS = (HoldRole.DIFFUSION, HoldRole.FLOW_ENCODING)
 
 #: A part no kind fits has the same kind of settings on every instrument.
 _CUSTOM = "CUSTOM"
@@ -159,12 +164,8 @@ class _Machine(Instrument):
         return self.held.axes()
 
 
-def _without(mr: MrRecordingModel) -> set[str]:
-    return {kind.value for kind in mr.sequence.without} if mr.sequence else set()
-
-
 class MrInstrument(_Machine):
-    """An MR scanner, and the sequence it played."""
+    """An MR scanner."""
 
     holder = "mr"
 
@@ -177,10 +178,10 @@ class MrInstrument(_Machine):
         return True
 
     def refuse(self, hold: Hold) -> str | None:
-        """A pulse needs a coil that transmits, a diffusion weighting the gradients."""
-        parts = {part.id: part for part in getattr(self.mr.hardware, "components", ())}
+        """A pulse needs a coil that transmits, a diffusion or flow weighting the gradients."""
+        parts = {part.id: part for part in self.mr.hardware.components}
         held = [parts.get(settings.part) for settings in hold.settings]
-        pulsed = hold.role is not None and hold.role is not HoldRole.DIFFUSION
+        pulsed = hold.role is not None and hold.role not in _BY_GRADIENTS
         for settings, part in zip(hold.settings, held, strict=True):
             if isinstance(part, CoilModel) and part.transmits is False:
                 if pulsed or "flip_angle" in settings.values():
@@ -189,11 +190,9 @@ class MrInstrument(_Machine):
             return None
         if hold.role not in PULSES and hold.role is not HoldRole.EXCITATION:
             return f"{hold.role.value} is what light was for."
-        if hold.role.value in _without(self.mr):
-            return f"the sequence says it was `without` {hold.role.value}."
         doing: tuple[type, ...] = (CoilModel, CustomHardwareModel)
         what = "a coil"
-        if hold.role is HoldRole.DIFFUSION:
+        if hold.role in _BY_GRADIENTS:
             doing, what = (GradientModel, CustomHardwareModel), "the gradients"
         elif hold.role is HoldRole.SPOILING:
             doing, what = (*doing, GradientModel), "a coil or the gradients"

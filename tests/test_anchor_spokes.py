@@ -377,3 +377,57 @@ async def test_a_pulse_train_reads_back_in_order_and_may_not_contradict_its_stat
     ):
         refused = await attach(**changes)
         assert refused.errors and said in refused.errors[0].message, refused.errors
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_an_anchor_says_what_its_values_are_of(
+    authenticated_context: HttpContext,
+) -> None:
+    """One channel is a phase in rad; of the others nobody says anything."""
+    store = await _store(authenticated_context, "phase-anchored")
+    with patch("arkitekt_datalayer.models.ZarrStore.fill_info", return_value=None):
+        made = await schema.execute(
+            CREATE,
+            variable_values={
+                "input": {
+                    "data": str(store.pk),
+                    "name": "Phase",
+                    "scales": [],
+                    "axes": [
+                        {"name": "c", "type": "CHANNEL"},
+                        {"name": "y", "type": "SPACE"},
+                        {"name": "x", "type": "SPACE"},
+                    ],
+                    "anchors": [
+                        {
+                            "axisAnchors": [{"axis": "c", "value": 1}],
+                            "label": {"label": "phase"},
+                            "meaning": {"quantity": "PHASE", "unit": "rad"},
+                        },
+                        {"axisAnchors": [{"axis": "c", "value": 0}]},
+                    ],
+                }
+            },
+            context_value=authenticated_context,
+        )
+    assert isinstance(made, ExecutionResult) and made.data, made
+    read = await schema.execute(
+        """
+        query Read($id: ID!, $with: CoordinateAnchorFilter) { arrayDataset(id: $id) {
+            anchors(filters: $with) { channelLabel { label } meaning { quantity unit } }
+        } }
+        """,
+        variable_values={
+            "id": made.data["createArrayDataset"]["id"],
+            "with": {"spokes": ["MEANING"]},
+        },
+        context_value=authenticated_context,
+    )
+    assert isinstance(read, ExecutionResult) and read.data, read
+    assert read.data["arrayDataset"]["anchors"] == [
+        {
+            "channelLabel": {"label": "phase"},
+            "meaning": {"quantity": "PHASE", "unit": "rad"},
+        }
+    ]

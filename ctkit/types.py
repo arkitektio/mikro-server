@@ -6,7 +6,6 @@ from strawberry.experimental import pydantic
 from ctkit import hardware, models, recorded
 from ctkit.hardware import DetectorType, HardwareKind
 from ctkit.models import AcquisitionKind
-from ctkit.recorded import ReconstructionMethod
 from devicekit.types import (
     ComponentGroup,
     ComponentState,
@@ -191,16 +190,7 @@ class CtHardware:
     )
 
 
-@strawberry.type(
-    name="CtReconstruction",
-    description="How the volume was computed. Its kernel and slice thickness are claims, in `stated`",
-)
-class Reconstruction:
-    id: strawberry.ID = strawberry.field(description="Its id in the recording")
-    method: ReconstructionMethod | None = strawberry.field(description="Which method")
-
-
-@strawberry.type(description="The CT scanner, how it moved, and the reconstruction")
+@strawberry.type(description="The CT scanner, and how it moved")
 class CtRecording:
     hardware: CtHardware = strawberry.field(description="The scanner's parts")
     acquisition: AcquisitionKind | None = strawberry.field(
@@ -209,18 +199,12 @@ class CtRecording:
     contrast_agent: str | None = strawberry.field(
         description="What the subject was given"
     )
-    reconstruction: Reconstruction | None = strawberry.field(
-        description="How the volume was computed. Null: it still is projections, or nobody said"
-    )
 
 
 def ct_recording(model: recorded.CtRecordingModel) -> CtRecording:
     """A recorded CT scanner, as GraphQL reads it."""
-    made = model.reconstruction
     return CtRecording(
         hardware=CtHardware.from_pydantic(model.hardware),  # pyright: ignore[reportAttributeAccessIssue]
         acquisition=model.acquisition,
         contrast_agent=model.contrast_agent,
-        reconstruction=made
-        and Reconstruction(id=strawberry.ID(made.id), method=made.method),
     )

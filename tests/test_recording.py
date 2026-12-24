@@ -10,6 +10,7 @@ from arkitekt_datalayer.models import ZarrStore
 from asgiref.sync import sync_to_async
 from django.db.models import RestrictedError
 from kante.context import HttpContext
+from strawberry.types import ExecutionResult
 
 from core import enums, models
 from core.logic import instrument as instrument_logic
@@ -53,12 +54,11 @@ _READ = (
                 lightPath { elements { id slots { name holds { id } } } }
                 mr {
                     hardware { components { id kind ... on MrMagnet { fieldStrength } } }
-                    sequence { id families phaseEncoding { axis reversed }
-                        trajectory partialFourier without }
+                    contrastAgent
                 }
                 em { mode specimen { id sectioning }
                     hardware { components { id kind ... on EmLens { role } } } }
-                ct { acquisition contrastAgent reconstruction { id method }
+                ct { acquisition contrastAgent 
                     hardware { components { id kind ... on CtTube { anode } } } }
                 rig { hardware {
                     components { id kind ... on RigElectrode { electrodeType resistance } }
@@ -67,23 +67,26 @@ _READ = (
             recording {
                 startedAt
                 endedAt
-                stated { kind name part dependsOn value { ...Value } }
+                stated { kind name of part dependsOn value { ...Value } }
                 blocks {
                     __typename index parent kind where { axis start stop step } at { ...Value }
-                    ... on RecordedLoop { how combined over { axis start stop step } name times ordered
+                    ... on RecordedLoop { how combined over { axis start stop step } name times ordered triggeredBy
                         every { ...Value } starts { ...Value } }
                     ... on RecordedHold { how combined role duration { ...Value }
                         settings { part kind settings { name dependsOn value { ...Value } } } }
                     ... on RecordedRead { part gives into { axis start stop }
                         duration { ...Value } measuredAt { ...Value } }
+                    ... on RecordedReconstruction { how method kernel corrections
+                        axes { name size becomes by centerIndex reversed oversampling
+                            acceleration referenceLines fraction } }
                     ... on RecordedRoutine { name parts description how
                         found { part kind settings { name value { ...Value } } } }
                 }
             }
             recordingAt(at: $at) {
-                part block start end after needs unsaid
+                part block start end after needs unsaid calculated
                 duration { quantity knownBy }
-                held { part kind relation block role duration { quantity } settings {
+                held { part kind relation block role untilRead duration { quantity } settings {
                     name quantity number text flag needs knownBy
                     lookup { dataset axes indices }
                 } }
@@ -256,6 +259,25 @@ async def _scan(ctx: HttpContext, first: str, size: int) -> str:
 async def _read(ctx: HttpContext, dataset: str, **at: int) -> dict:
     pins = [{"name": axis, "value": index} for axis, index in at.items()]
     return (await _run(ctx, _READ, {"dataset": dataset, "at": pins}))["arrayDataset"]
+
+
+async def _asked(ctx: HttpContext, dataset: str, **at: int) -> ExecutionResult:
+    """The answer to a position, whatever it is."""
+    pins = [{"name": axis, "value": index} for axis, index in at.items()]
+    given = {"dataset": dataset, "at": pins}
+    result = await schema.execute(_READ, variable_values=given, context_value=ctx)
+    assert isinstance(result, ExecutionResult)
+    return result
+
+
+def _blocks(told: dict, kind: str, over: str | None = None) -> list[dict]:
+    """A recording's blocks of one kind, or its loops over one axis."""
+    return [
+        block
+        for block in told["recording"]["blocks"]
+        if block["__typename"] == kind
+        and (over is None or [kept["axis"] for kept in block["over"]] == [over])
+    ]
 
 
 def _held(readout: dict, part: str) -> dict:
@@ -806,56 +828,66 @@ def test_what_a_kind_needs_is_published_as_needed() -> None:
 
 # ---- Scanners and electron microscopes ----
 
-#: An inversion recovery spin echo on a 3 T scanner.
-MR = {
+#: A 3 T scanner.
+MR: dict[str, Any] = {
     "kind": "MR",
     "mr": {
+        "contrastAgent": "gadobutrol",
         "hardware": {
             "components": [
+                {"kind": "SCANNER", "id": "scanner"},
                 {"kind": "MAGNET", "id": "magnet", "fieldStrength": "3 T"},
                 {"kind": "GRADIENT", "id": "gradients"},
                 {"kind": "COIL", "id": "body", "transmits": True, "receives": False},
                 {"kind": "COIL", "id": "head", "transmits": False},
+                {"kind": "TABLE", "id": "table"},
+                {"kind": "SHIM", "id": "shim"},
+                {"kind": "CUSTOM", "id": "ecg", "customKind": "electrocardiograph"},
             ]
-        },
-        "sequence": {
-            "id": "sequence",
-            "name": "tse2d1_9",
-            "families": ["SPIN_ECHO", "INVERSION_RECOVERY"],
-            "acquisition": "TWO_D",
-            "phaseEncoding": {"axis": "y", "reversed": True},
-            "nucleus": "H1",
-            "without": ["FAT_SUPPRESSION"],
-            "trajectory": "RECTILINEAR",
         },
     },
 }
 
 
+def raw(name: str, size: int | None, *becomes: str, **more: object) -> dict:
+    return {"name": name, "size": size, "becomes": list(becomes), **more}
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_an_mr_scan_holds_its_coils_and_gradients_in_every_repetition(
+async def test_an_mr_scan_is_calculated_from_its_lines(
     db: None, authenticated_context: HttpContext
 ) -> None:
-    """TE is when the readout was, TI how long before the excitation, and both can vary."""
+    """An inversion recovery EPI: TE is when the middle line was, TI how long before the excitation."""
     ctx = authenticated_context
     scan = await _scan(ctx, "volume", 3)
-    echo_time = {
-        "kind": "LINEAR",
-        "axis": "volume",
-        "start": "10 ms",
-        "step": "5 ms",
-    }
-    repetition = {
-        "kind": "LOOP",
-        "name": "line",
-        "times": 128,
-        "every": q("2300 ms"),
+    lines = loop(
+        "ky",
+        at=q("20 ms"),
+        every=q("0.5 ms"),
+        how="IN_TURN",
+        do=[read("head", gives=["kx"], at=q("0 ms"))],
+    )
+    image = {
+        "kind": "RECONSTRUCTION",
         "how": "IN_TURN",
+        "axes": [
+            raw("ky", 96, "y", by="FOURIER", centerIndex=32, reversed=True)
+            | {"acceleration": 2, "referenceLines": 24, "fraction": 0.75},
+            raw("kx", 256, "x", by="FOURIER", oversampling=2),
+        ],
+        "method": "GRAPPA",
+        "corrections": ["DIS2D"],
         "do": [
             hold(of("MR_COIL", "body"), role="INVERSION", at=q("-900 ms")),
             hold(
-                of("MR_COIL", "body", flipAngle=q("90 deg")),
+                of(
+                    "MR_COIL",
+                    "body",
+                    flipAngle=q("90 deg"),
+                    multibandFactor=constant(number=2),
+                    selects=constant(text="WATER"),
+                ),
                 role="EXCITATION",
                 at=q("0 ms"),
                 duration=q("3 ms"),
@@ -866,83 +898,119 @@ async def test_an_mr_scan_holds_its_coils_and_gradients_in_every_repetition(
                     "gradients",
                     bValue=listed("volume", 0, 1000, 2000, unit="s/mm**2"),
                     directionX=listed("volume", 0, 1, 0.6),
+                    trajectory=constant(text="RECTILINEAR"),
                 ),
                 role="DIFFUSION",
             ),
-            read("head", gives=["x"], at=echo_time, duration=q("2 ms")),
+            lines,
         ],
     }
-    sar = {"name": "SAR", "value": constant(number=0.4)}
-    sequence = of("MR_SEQUENCE", "sequence", multibandFactor=constant(number=2))
-    root = hold({**sequence, "named": [sar]}, do=[loop("volume", do=[repetition])])
-    await _state(ctx, scan, recordedWith=MR, recording=root)
+    root = hold(
+        of("MR_SCANNER", "scanner", nucleus=constant(text="H1")),
+        of("MR_TABLE", "table", z=q("-12 mm"), patientPosition=constant(text="HFS")),
+        {"kind": "MR_SHIM", "part": "shim"}
+        | {"named": [{"name": "Z2", "value": constant(number=7)}]},
+        do=[loop("volume", every=q("2300 ms"), triggeredBy="ecg", do=[image])],
+    )
+    stated = [
+        {"kind": "SAR", "of": "whole body", "value": q("0.1 W/kg")},
+        {"kind": "SAR", "of": "head", "value": q("0.4 W/kg")},
+        {"kind": "B1_RMS", "value": q("1.5 uT")},
+        {"kind": "DB_DT", "value": q("10.6 T/s")},
+        {"kind": "SEQUENCE", "of": "name", "value": constant(text="ep2d_diff")},
+    ]
+    await _state(ctx, scan, recordedWith=MR, recording=root, stated=stated)
 
     told = await _read(ctx, scan, volume=1)
     with_ = told["recordedWith"]
     assert with_["kind"] == "MR" and with_["lightPath"] is None
     assert with_["em"] is None and with_["ct"] is None
+    assert with_["mr"]["contrastAgent"] == "gadobutrol"
     parts = {part["id"]: part for part in with_["mr"]["hardware"]["components"]}
     assert parts["magnet"]["fieldStrength"] == "3 T"
-    assert with_["mr"]["sequence"]["phaseEncoding"] == {"axis": "y", "reversed": True}
-    assert with_["mr"]["sequence"]["trajectory"] == "RECTILINEAR"
-    assert with_["mr"]["sequence"]["partialFourier"] is None
+    assert parts["table"]["kind"] == "TABLE" and parts["shim"]["kind"] == "SHIM"
+    claims = told["recording"]["stated"]
+    assert [claim["of"] for claim in claims] == [
+        "whole body",
+        "head",
+        None,
+        None,
+        "name",
+    ]
+
+    (volumes,) = _blocks(told, "RecordedLoop", over="volume")
+    assert volumes["triggeredBy"] == "ecg"
+    (made,) = _blocks(told, "RecordedReconstruction")
+    assert (made["method"], made["kernel"], made["corrections"]) == (
+        "GRAPPA",
+        None,
+        ["DIS2D"],
+    )
+    assert made["axes"][0] == {
+        "name": "ky",
+        "size": 96,
+        "becomes": ["y"],
+        "by": "FOURIER",
+        "centerIndex": 32,
+        "reversed": True,
+        "oversampling": None,
+        "acceleration": 2,
+        "referenceLines": 24,
+        "fraction": 0.75,
+    }
 
     (readout,) = told["recordingAt"]
-    assert readout["part"] == "head"
+    assert readout["part"] == "head" and readout["calculated"] == ["y", "x"]
+    assert readout["unsaid"] == [] and readout["needs"] == []
     assert readout["lightPath"] is None and readout["imaging"] == []
-    assert _held(readout, "sequence")["multiband_factor"]["number"] == 2
-    assert _held(readout, "sequence")["SAR"]["number"] == 0.4
+    assert _held(readout, "scanner")["nucleus"]["text"] == "H1"
+    assert _held(readout, "table")["patient_position"]["text"] == "HFS"
     pulses = {h["role"]: h for h in readout["held"] if h["role"]}
     assert list(pulses) == ["INVERSION", "EXCITATION", "DIFFUSION"]
     assert {pulse["relation"] for pulse in pulses.values()} == {"BEFORE"}
     tipped = {one["name"]: one for one in pulses["EXCITATION"]["settings"]}
     assert tipped["flip_angle"]["quantity"] == "90 degree"
+    assert tipped["multiband_factor"]["number"] == 2
+    assert pulses["EXCITATION"]["untilRead"] == "36 ms"  # TE
+    assert pulses["INVERSION"]["untilRead"] == "936 ms"  # less TE: TI
+    assert pulses["DIFFUSION"]["untilRead"] is None
     diffusion = _held(readout, "gradients")
     assert diffusion["b_value"]["quantity"] == "1000 second / millimeter ** 2"
     assert diffusion["direction_x"]["number"] == 1
-    assert readout["unsaid"] == ["y"]
-    # The volumes began nobody knows when; within the first, the echo's middle is at TE.
-    assert readout["after"] is None
-    (first,) = (await _read(ctx, scan, volume=0, line=2))["recordingAt"]
-    assert first["after"] == "4.609 s"
+    assert readout["after"] == "2.32 s"  # its first line
+    (line,) = (await _read(ctx, scan, volume=0, ky=2))["recordingAt"]
+    assert line["after"] == "21 ms"
+    refused = await _asked(ctx, scan, ky=96)
+    assert refused.errors and "0 to 95 along 'ky'" in refused.errors[0].message
+
+    unsized = {**image, "axes": [raw("ky", None, "y"), raw("kx", None, "x")]}
+    await _state(ctx, scan, recording=unsized)
+    refused = await _asked(ctx, scan, ky=0)
+    assert refused.errors and "how many 'ky'" in refused.errors[0].message
 
     for block_, words in (
         (
             hold(of("MR_GRADIENT", "gradients", bValue=q("5 ms"))),
             "like '1000 s/mm**2'",
         ),
+        (
+            hold(of("MR_GRADIENT", "gradients", trajectory=constant(text="ZIGZAG"))),
+            "'ZIGZAG'",
+        ),
         (hold(of("MR_COIL", "head"), role="EXCITATION"), "does not transmit"),
         (hold(of("MR_COIL", "head", flipAngle=q("9 deg"))), "does not transmit"),
-        (hold(of("MR_COIL", "body"), role="FAT_SUPPRESSION"), "`without`"),
         (hold(of("MR_COIL", "body"), role="DIFFUSION"), "the gradients"),
+        (hold(of("MR_COIL", "body"), role="FLOW_ENCODING"), "the gradients"),
         (hold(of("MR_GRADIENT", "gradients"), role="REFOCUSING"), "a coil"),
         (hold(of("MR_COIL", "body"), role="DEPLETION"), "what light was for"),
         (read("body"), "'head'"),
+        (loop("y", do=[image]), "already runs over it"),
     ):
         assert words in await _refusal(ctx, scan, recording=block_)
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
-async def test_a_scanner_that_cannot_be_is_refused(
-    db: None, authenticated_context: HttpContext
-) -> None:
-    """An encoding runs along an axis there is, and something is known."""
-    ctx = authenticated_context
-    scan = await _scan(ctx, "volume", 3)
-
-    def playing(**sequence: object) -> dict:
-        mr = {**MR["mr"], "sequence": {"id": "sequence"} | sequence}  # pyright: ignore[reportGeneralTypeIssues]
-        return {"kind": "MR", "mr": mr}
-
-    for wrong, said in (
-        (playing(id="head"), "repeat"),
-        (playing(phaseEncoding={"axis": "phase"}), "names axis 'phase'"),
-        ({"kind": "MR", "em": None}, "mr"),
-        ({"kind": "MR", "mr": {}}, "`hardware`"),
-    ):
-        message = await _refusal(ctx, scan, recordedWith=wrong)
-        assert said in message, message
+    twice = [stated[0], stated[0]]
+    assert "`of` what each is" in await _refusal(ctx, scan, stated=twice)
+    for wrong, said in (({"kind": "MR", "em": None}, "mr"),):
+        assert said in await _refusal(ctx, scan, recordedWith=wrong)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1035,7 +1103,6 @@ async def test_a_ct_turns_a_thousand_times_for_one_volume(
         "ct": {
             "acquisition": "SPIRAL",
             "contrastAgent": "iohexol",
-            "reconstruction": {"id": "volume", "method": "ITERATIVE"},
             "hardware": {
                 "components": [
                     {"kind": "SCANNER", "id": "scanner", "manufacturer": "Siemens"},
@@ -1050,6 +1117,7 @@ async def test_a_ct_turns_a_thousand_times_for_one_volume(
     }
     turned = {"kind": "LINEAR", "axis": "projection", "start": "0 deg", "step": "1 deg"}
     tube = of("CT_TUBE", "tube", voltage=listed("energy", 80, 140, unit="kV"))
+    rows = of("CT_DETECTOR", "rows", rowWidth=q("0.6 mm"), collimation=q("38.4 mm"))
     rate = {"name": "rate", "value": q("3 ml/s")}
     root = hold(
         of("CT_TABLE", "table", pitch=constant(number=0.8)),
@@ -1059,14 +1127,30 @@ async def test_a_ct_turns_a_thousand_times_for_one_volume(
                 "energy",
                 do=[
                     {
-                        "kind": "LOOP",
-                        "name": "projection",
-                        "times": 1000,
+                        "kind": "RECONSTRUCTION",
+                        "axes": [
+                            raw("projection", 1000, "y", "x", by="PROJECTION"),
+                            raw("column", 736, "y", "x", by="PROJECTION"),
+                        ],
+                        "method": "iterative",
+                        "kernel": "B30f",
                         "do": [
-                            hold(
-                                of("CT_GANTRY", "gantry", angle=turned),
-                                tube,
-                                do=[read("rows", duration=q("1 ms"))],
+                            loop(
+                                "projection",
+                                do=[
+                                    hold(
+                                        of("CT_GANTRY", "gantry", angle=turned),
+                                        tube,
+                                        do=[
+                                            read(
+                                                "rows",
+                                                gives=["column"],
+                                                duration=q("1 ms"),
+                                                settings=[rows],
+                                            )
+                                        ],
+                                    )
+                                ],
                             )
                         ],
                     }
@@ -1078,9 +1162,9 @@ async def test_a_ct_turns_a_thousand_times_for_one_volume(
         {"kind": "CT_DOSE_INDEX", "value": q("12 mGy")},
         {"kind": "TUBE_CHARGE", "part": "tube", "value": q("125 mA*s")},
         {
-            "kind": "RECONSTRUCTION_KERNEL",
-            "part": "volume",
-            "value": constant(text="B30f"),
+            "kind": "DOSE_LENGTH_PRODUCT",
+            "of": "32 cm phantom",
+            "value": q("500 mGy*cm"),
         },
     ]
     await _state(ctx, scan, recordedWith=scanner, recording=root, stated=stated)
@@ -1088,11 +1172,14 @@ async def test_a_ct_turns_a_thousand_times_for_one_volume(
     told = await _read(ctx, scan, energy=1)
     ct = told["recordedWith"]["ct"]
     assert ct["acquisition"] == "SPIRAL"
-    assert ct["reconstruction"] == {"id": "volume", "method": "ITERATIVE"}
     assert ct["hardware"]["components"][1]["anode"] == "W"
     (readout,) = told["recordingAt"]
     assert _held(readout, "tube")["voltage"]["quantity"] == "140 kilovolt"
     assert _held(readout, "gantry")["angle"]["needs"] == ["projection"]
+    assert _held(readout, "rows")["row_width"]["quantity"] == "0.6 millimeter"
+    assert readout["calculated"] == ["y", "x"]
+    (made,) = _blocks(told, "RecordedReconstruction")
+    assert (made["method"], made["kernel"]) == ("iterative", "B30f")
     assert _held(readout, "pump")["rate"]["quantity"] == "3 milliliter / second"
     assert len(told["recording"]["stated"]) == 3
     (one,) = (await _read(ctx, scan, energy=1, projection=90))["recordingAt"]

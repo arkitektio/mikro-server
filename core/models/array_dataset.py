@@ -711,6 +711,25 @@ class ChannelLabel(models.Model):
     )
 
 
+class ValueMeaning(models.Model):
+    """1:1 Spoke: what the values at these coordinates are of, and in which unit."""
+
+    anchor = models.OneToOneField(
+        CoordinateAnchor, related_name="meaning", on_delete=models.CASCADE
+    )
+    quantity = models.CharField(
+        max_length=32,
+        choices=enums.ValueQuantityChoices.choices,
+        help_text="What they are of",
+    )
+    unit = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        help_text="Their unit, as the source spells it. Null: they have none, or nobody said",
+    )
+
+
 class Segmentation(models.Model):
     """1:1 Spoke: the values at these coordinates are a segmentation, and of which kind."""
 

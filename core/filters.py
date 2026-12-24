@@ -1755,6 +1755,7 @@ ANCHOR_SPOKE_MODELS: dict[enums.AnchorSpoke, type[Model]] = {
     enums.AnchorSpoke.VALUE_HISTOGRAM: models.ValueHistogram,
     enums.AnchorSpoke.CHANNEL_LABEL: models.ChannelLabel,
     enums.AnchorSpoke.POSITION_LABEL: models.PositionLabel,
+    enums.AnchorSpoke.MEANING: models.ValueMeaning,
     enums.AnchorSpoke.SEGMENTATION: models.Segmentation,
     enums.AnchorSpoke.DEFAULT_DISPLAY: models.DefaultDisplay,
     enums.AnchorSpoke.PHASOR_HISTOGRAM: models.PhasorHistogram,

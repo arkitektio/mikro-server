@@ -22,6 +22,7 @@ from recordkit.blocks import (
     Hold,
     Loop,
     Placed,
+    Reconstruction,
     check_blocks,
     place,
     stored_block,
@@ -244,7 +245,15 @@ def _position(
     for here in placed:
         if isinstance(here.block, Loop) and here.block.name and here.block.times:
             extent.setdefault(here.block.name, range(here.block.times))
+    for here in placed:
+        if isinstance(here.block, Reconstruction):
+            for raw in here.block.axes:
+                # Another reconstruction may have read more under the same name.
+                known = max(raw.size or 0, len(extent.get(raw.name, ())))
+                extent[raw.name] = range(known)
     for axis, index in at.items():
+        if axis in extent and not extent[axis]:
+            raise ValueError(f"Nobody said how many {axis!r} there were.")
         if axis not in extent:
             raise ValueError(f"'{dataset.name}' has no axis {axis!r}: {list(extent)}.")
         if index not in extent[axis]:

@@ -242,7 +242,7 @@ class RecordedWith:
         return path and path_types.light_path(path)
 
     @kante.django_field(
-        description="The MR scanner and the sequence it played. Null for any other instrument",
+        description="The MR scanner. Null for any other instrument",
         graphql_type=MrRecording | None,
     )
     def mr(self, root: models.RecordedWith, info: Info) -> MrRecording | None:
@@ -342,6 +342,9 @@ class RecordedLoop(RecordedBlock):
     ordered: bool = strawberry.field(
         description="Whether it went from the first position to the last. False: nobody said"
     )
+    triggered_by: strawberry.ID | None = strawberry.field(
+        description="The id in `recordedWith` of what each turn waited for. Null: nothing, or nobody said"
+    )
 
 
 @strawberry.type(
@@ -380,6 +383,57 @@ class RecordedGroup(RecordedBlock):
     how: blocks.BlockOrder = strawberry.field(description="How the blocks in it ran")
     combined: blocks.Combination | None = strawberry.field(
         description="How the reads in it that made the same data became one value. Null: nobody said, or none did"
+    )
+
+
+@strawberry.type(
+    description="An axis of what was read, of which the dataset only has what was calculated from it"
+)
+class RawAxis:
+    name: str = strawberry.field(description="What it is called, e.g. `ky`")
+    becomes: list[str] = strawberry.field(
+        description="The axes of the dataset that came of it"
+    )
+    size: int | None = strawberry.field(
+        description="How many were really read. Null: nobody said"
+    )
+    by: blocks.ReconstructedBy | None = strawberry.field(
+        description="How they came of it. Null: nobody said"
+    )
+    center_index: int | None = strawberry.field(
+        description="Which turn read the middle of the frequencies"
+    )
+    reversed: bool | None = strawberry.field(
+        description="Whether it was read against the axis it became"
+    )
+    oversampling: float | None = strawberry.field(
+        description="How many times more was read than the dataset shows"
+    )
+    acceleration: float | None = strawberry.field(
+        description="Every how many-th was read, the others filled in from several coils"
+    )
+    reference_lines: int | None = strawberry.field(
+        description="How many were read in full to know how to fill in the others"
+    )
+    fraction: float | None = strawberry.field(
+        description="Which part was read, the rest filled in by symmetry"
+    )
+
+
+@strawberry.type(
+    description="Around the reads that axes of the dataset were calculated from: the lines of an MR scan, the angles of a CT, the stripes of a SIM. The blocks in it name its raw `axes`, and not the ones that were calculated"
+)
+class RecordedReconstruction(RecordedBlock):
+    how: blocks.BlockOrder = strawberry.field(description="How the blocks in it ran")
+    axes: list[RawAxis] = strawberry.field(
+        description="What was read, and what became of it"
+    )
+    method: str | None = strawberry.field(description="What the calculation is called")
+    kernel: str | None = strawberry.field(
+        description="Which filter it used, as the machine names it"
+    )
+    corrections: list[str] = strawberry.field(
+        description="What it corrected on the way, as the machine names it"
     )
 
 
@@ -442,6 +496,9 @@ def _block(placed: blocks.Placed) -> RecordedBlock:
             every=_optional(block.every),
             starts=_optional(block.starts),
             ordered=block.ordered,
+            triggered_by=strawberry.ID(block.triggered_by)
+            if block.triggered_by
+            else None,
         )
     if isinstance(block, blocks.Hold):
         return RecordedHold(
@@ -461,6 +518,15 @@ def _block(placed: blocks.Placed) -> RecordedBlock:
             settings=_held(block.settings),
             duration=_optional(block.duration),
             measured_at=_optional(block.measured_at),
+        )
+    if isinstance(block, blocks.Reconstruction):
+        return RecordedReconstruction(
+            **shared,
+            how=block.how,
+            axes=[RawAxis(**raw.model_dump()) for raw in block.axes],
+            method=block.method,
+            kernel=block.kernel,
+            corrections=block.corrections,
         )
     if isinstance(block, blocks.Routine):
         return RecordedRoutine(
@@ -482,6 +548,9 @@ class Claim:
     kind: ClaimKind = strawberry.field(description="What it claims")
     name: str | None = strawberry.field(
         description="What the maker calls it, when it is an OTHER"
+    )
+    of: str | None = strawberry.field(
+        description="What it is of, where the machine states several, e.g. 'whole body'"
     )
     part: strawberry.ID | None = strawberry.field(
         description="The id in `recordedWith` of the part it is about, if it is about one"
@@ -521,6 +590,7 @@ class Recording:
             Claim(
                 kind=claim.kind,
                 name=claim.name,
+                of=claim.of,
                 part=strawberry.ID(claim.part) if claim.part else None,
                 value=_value(claim.value),
                 depends_on=list(claim.value.follows()),
@@ -571,6 +641,9 @@ class HeldAt:
         description="For how long. Null: as long as what is in the block"
     )
     role: HoldRole | None = strawberry.field(description="What it was for")
+    until_read: scalars.Duration | None = strawberry.field(
+        description="From when it began to when the read did, the first time. On an MR scanner from middle to middle, and of the reads an image was calculated from, to the one of the middle of the frequencies: of an EXCITATION that is TE, and an INVERSION's less that is TI. Negative: it began after the read. Null: nobody said"
+    )
 
 
 @strawberry.type(description="One read that made a position, and what was so meanwhile")
@@ -603,6 +676,9 @@ class ReadoutAt:
     )
     unsaid: list[str] = strawberry.field(
         description="The axes nobody said how it went through"
+    )
+    calculated: list[str] = strawberry.field(
+        description="The axes whose values were calculated from this read together with others, by a RECONSTRUCTION around it. Along them no value is of this read alone"
     )
 
     @strawberry.field(
@@ -637,6 +713,9 @@ def recording_at(
             return None
         return recording.started_at + datetime.timedelta(seconds=seconds)
 
+    def ticks(seconds: float | None) -> Any:  # noqa: ANN401 -- a Duration, as stored
+        return None if seconds is None else round(seconds * scalars.Duration.scale)
+
     return [
         ReadoutAt(
             recorded=dataset,
@@ -645,9 +724,7 @@ def recording_at(
             block=one.read.index,
             start=moment(one.start),
             end=moment(one.end),
-            after=None
-            if one.start is None
-            else round(one.start * scalars.Duration.scale),  # pyright: ignore[reportArgumentType]
+            after=ticks(one.start),
             duration=one.duration and _setting_at("duration", one.duration),
             held=[
                 HeldAt(
@@ -661,11 +738,13 @@ def recording_at(
                     ],
                     duration=held.duration and _setting_at("duration", held.duration),
                     role=held.role,
+                    until_read=ticks(held.until_read),
                 )
                 for held in one.held
             ],
             needs=list(one.needs),
             unsaid=list(one.unsaid),
+            calculated=list(one.calculated),
         )
         for one in found
     ]
@@ -676,5 +755,6 @@ recorded_block_types: list[type] = [
     RecordedHold,
     RecordedRead,
     RecordedGroup,
+    RecordedReconstruction,
     RecordedRoutine,
 ]

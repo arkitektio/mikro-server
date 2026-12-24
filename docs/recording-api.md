@@ -39,10 +39,11 @@ The rule: *what you would have to run to understand does not belong in the recor
 
 | Block | Says |
 | --- | --- |
-| `LOOP` | What is in it was repeated: over axes of the dataset, or a number of times the data does not show |
+| `LOOP` | What is in it was repeated: over axes, or a number of times the data does not show. `triggeredBy` names what each turn waited for |
 | `HOLD` | These settings were kept while everything in it ran, or for a time: its `duration`, if anybody said. Its `role` says what for |
 | `READ` | A detector made data |
 | `BLOCK` | These belong together, one after the other or at the same time |
+| `RECONSTRUCTION` | Axes of the dataset were calculated from what was read in here |
 | `ROUTINE` | This is how something was gone about: an autofocus, a shim, a seal test |
 
 What nobody mentions is not known. It is never taken to have been off, and an order nobody stated is
@@ -50,6 +51,71 @@ What nobody mentions is not known. It is never taken to have been off, and an or
 
 Several reads that became one value say so with `combined` on the block around them. Only what was done
 before the data was there counts: what was calculated from it later is a dataset of its own.
+
+## Three ways an axis is made
+
+| An axis | How it is said | Example |
+| --- | --- | --- |
+| was gone through | `LOOP` `over` it | the `t` of a time series, the `y` and `x` of a confocal |
+| was made at once | `READ` `gives` it, or a position of it with `into` | the `y` and `x` of a camera, its channel |
+| was calculated | `RECONSTRUCTION`, one of whose `axes` `becomes` it | the `y` and `x` of an MR image |
+
+An axis is made in one of these ways, and not in two. Most data needs no `RECONSTRUCTION`: a value is
+of the read that made it. It is for data of which **no value is of one read alone**, because what was
+read is gone and only what was calculated from it was kept.
+
+What was read has axes of its own, and they have names, sizes and an order that the dataset does not
+have. They are known in the blocks inside the `RECONSTRUCTION` and nowhere else: loops run over them,
+reads make them, and values follow them. Inside, the axes they became are not there. The rest of the
+dataset's axes are as always, inside it and around it.
+
+| | `axes` of the `RECONSTRUCTION` | `becomes` | `by` |
+| --- | --- | --- | --- |
+| MR, line by line | `ky`, `kx` | `y`, `x` | `FOURIER` |
+| MR, radial | `spoke`, `sample` | `y` and `x` each | `FOURIER` |
+| MR, flow | `flow` | `c` | `DIFFERENCE` |
+| CT | `projection`, `column` | `y` and `x` each | `PROJECTION` |
+| SIM | `angle`, `phase`, `row`, `column` | `y`, `x` | `FOURIER` |
+| A rotating sample | `angle`, `column` | `z` and `x` each | `PROJECTION` |
+| Airyscan | `element`, `line`, `pixel` | `y`, `x` | `REASSIGNMENT` |
+| Unmixed spectra | `band` | `c` | `UNMIXING` |
+| Single molecules | `frame`, `row`, `column` | `y`, `x` | `LOCALIZATION` |
+
+A structured illumination image, from 15 pictures of a camera:
+
+```graphql
+{
+  kind: RECONSTRUCTION
+  axes: [
+    { name: "angle", size: 3, becomes: ["y", "x"], by: FOURIER }
+    { name: "phase", size: 5, becomes: ["y", "x"], by: FOURIER }
+    { name: "row", size: 1024, becomes: ["y"], by: FOURIER }
+    { name: "column", size: 1024, becomes: ["x"], by: FOURIER }
+  ]
+  do: [{
+    kind: LOOP, over: [{ axis: "angle" }, { axis: "phase" }]
+    do: [{
+      kind: HOLD
+      settings: [
+        { kind: LASER, part: "blue", power: { kind: CONSTANT, quantity: "5 mW" } }
+        { kind: MODULATOR, part: "grating"
+          angle: { kind: LIST, axes: ["angle"], numbers: [0, 60, 120], unit: "deg" }
+          phase: { kind: LINEAR, axis: "phase", start: "0 deg", step: "72 deg" } }
+      ]
+      do: [{ kind: READ, part: "camera", gives: ["row", "column"] }]
+    }]
+  }]
+}
+```
+
+- **Whoever has what was read** uploads that. Then `ky` or `angle` is an axis of the dataset like any
+  other, no `RECONSTRUCTION` is needed, and the image is a dataset derived from it.
+- **`recordingAt`** says which axes were `calculated`. What follows a raw axis is not one value for a
+  pixel, so it `needs` that axis. Asked for `{ name: "angle", value: 1 }` as well, it answers for that
+  read.
+- **A `size` nobody knows** is left out. Loops can still run over the axis, but values cannot follow it.
+- **`centerIndex`** is the turn that read the middle of the frequencies. The middle decides the
+  contrast, so it is the read that `untilRead` counts to.
 
 ## Routines are descriptions
 
@@ -93,8 +159,8 @@ are the same, and there is only one question to ask of an instrument: which part
 | --- | --- | --- | --- | --- | --- |
 | The parts | `elements` | `hardware.components` | `hardware.components` | `hardware.components` | `hardware.components` |
 | What it probes with | `LASER`, `LAMP` | `SOURCE`, `ION_COLUMN` | `TUBE` | `STIMULATOR`, or the clamp of a `HEADSTAGE` or `AMPLIFIER` | a `COIL` that transmits |
-| What moves or shapes that | `SCANNER`, `FILTER`, `MODULATOR` … | `LENS`, `APERTURE`, `ENERGY_FILTER` … | `GANTRY`, `FILTER` | | `GRADIENT` |
-| Where the sample is | `STAGE`, `SAMPLE` | `STAGE`, the `specimen` | `TABLE` | `BATH` | |
+| What moves or shapes that | `SCANNER`, `FILTER`, `MODULATOR` … | `LENS`, `APERTURE`, `ENERGY_FILTER` … | `GANTRY`, `FILTER` | | `GRADIENT`, `SHIM` |
+| Where the sample is | `STAGE`, `SAMPLE` | `STAGE`, the `specimen` | `TABLE` | `BATH` | `TABLE` |
 | What makes data (`READ`) | `DETECTOR`, `CCD` | `DETECTOR` | `DETECTOR` | `ELECTRODE`, `HEADSTAGE`, `AMPLIFIER` | a `COIL` that receives |
 | A `ROUTINE` of it | autofocus | eucentric height, coma alignment | air calibration | seal test | shim, frequency adjustment |
 
@@ -114,29 +180,64 @@ being on for a moment. As with light, the `role` of a hold says what it was for.
 | `READ` of a `CCD`, its `duration` the exposure | `READ` of a `MR_COIL`, its `at` the echo time |
 | `LOOP` over `t` with `every` | `LOOP` with `every`, the repetition time |
 
+What an MR scanner reads is no pixel but a line of frequencies, so its reads are in a
+`RECONSTRUCTION`. An inversion-prepared volume (MPRAGE):
+
 ```graphql
 {
-  kind: LOOP, name: "line", times: 176, every: { kind: CONSTANT, quantity: "2.3 s" }   # TR
-  how: IN_TURN, combined: RECONSTRUCTED
-  do: [
-    { kind: HOLD, role: INVERSION, at: { kind: CONSTANT, quantity: "-900 ms" }         # -TI
-      settings: [{ kind: MR_COIL, part: "body" }] }
-    { kind: HOLD, role: EXCITATION, at: { kind: CONSTANT, quantity: "0 ms" }
-      settings: [{ kind: MR_COIL, part: "body", flipAngle: { kind: CONSTANT, quantity: "9 deg" } }] }
-    { kind: READ, part: "head", at: { kind: CONSTANT, quantity: "2.98 ms" } }          # TE
+  kind: RECONSTRUCTION, how: IN_TURN, method: "GRAPPA"
+  axes: [
+    { name: "ky", size: 256, becomes: ["y"], by: FOURIER, acceleration: 2 }
+    { name: "kz", size: 176, becomes: ["z"], by: FOURIER, centerIndex: 88 }
+    { name: "kx", size: 512, becomes: ["x"], by: FOURIER, oversampling: 2 }
   ]
+  do: [{
+    kind: LOOP, over: [{ axis: "ky" }], every: { kind: CONSTANT, quantity: "2.3 s" }   # TR
+    how: IN_TURN
+    do: [
+      { kind: HOLD, role: INVERSION, at: { kind: CONSTANT, quantity: "0 ms" }
+        settings: [{ kind: MR_COIL, part: "body" }] }
+      { kind: LOOP, over: [{ axis: "kz" }], how: IN_TURN
+        at: { kind: CONSTANT, quantity: "284 ms" }, every: { kind: CONSTANT, quantity: "7 ms" }
+        do: [
+          { kind: HOLD, role: EXCITATION, at: { kind: CONSTANT, quantity: "0 ms" }
+            settings: [{ kind: MR_COIL, part: "body", flipAngle: { kind: CONSTANT, quantity: "9 deg" } }] }
+          { kind: READ, part: "head", gives: ["kx"], at: { kind: CONSTANT, quantity: "3 ms" } }
+        ] }
+    ]
+  }]
 }
 ```
 
-- **Which sequence it was** is the `sequence` in `recordedWith`: its name, its families, which axis was
-  encoded how, and what it was stated to be `without`. It has an id, for the few settings that are of
-  the sequence as a whole, such as the acceleration factors.
+- **TE and TI are worked out.** `untilRead` of a hold says how long after it the middle of the
+  frequencies was read. Here that is 3 ms for the excitation, which is TE, and 903 ms for the inversion:
+  less the 3 ms, TI is 900 ms.
+- **A header that only has TR, TE and a flip angle** does not say how the lines were gone through. Then the
+  loop has a name and no axis, and the read makes all of them, at TE:
+
+  ```graphql
+  { kind: LOOP, name: "repetition", every: { kind: CONSTANT, quantity: "2 s" }                   # TR
+    do: [
+      { kind: HOLD, role: EXCITATION, at: { kind: CONSTANT, quantity: "0 ms" }, settings: [ … ] }
+      { kind: READ, part: "head", gives: ["ky", "kx"], at: { kind: CONSTANT, quantity: "30 ms" } } # TE
+    ] }
+  ```
+
+- **Which sequence it was** is played out in the blocks. What the scanner calls it is a claim, `SEQUENCE`,
+  in `stated`. It may have several, told apart by `of`.
+- **Where the usual numbers go:** acceleration, partial Fourier (`fraction`) and the encoding direction
+  (`reversed`) are of the raw axis; the echo train length is its `size`, the echo spacing the `every` of
+  its loop; how many slices were excited at once is the `multibandFactor` of the pulse, and the slices
+  then share their `starts`.
 - **`at` is the middle** of a pulse or an echo, since that is what TE and TI are counted to.
 - **Several pulses of one coil** are in turn, or say when each was. Two that are only said to have run
   together are refused: a coil has one flip angle at a time.
 - **How long a pulse was** is rarely in a header. Leave its `duration` out.
 - **A header that names no coil** still had one that transmitted and one that received: give them an id,
   such as `transmit` and `receive`, and nothing else.
-- **A pulse no header states** is left out, even where it follows from the family: a spin echo had a
-  refocusing pulse, and `families` already says so.
+- **A pulse no header states** is left out, even where it follows from the sequence's name.
+- **The coil's elements** are combined before anybody sees them: `combined` on a `BLOCK` around the read,
+  such as `ADAPTIVE`, says how.
 - **The flip angle** is what was asked for, as the header has it, and not what the tissue got.
+- **What the values are** -- a phase in rad, a velocity in cm/s, a CT's HU -- is the `meaning` of an
+  anchor.

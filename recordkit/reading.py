@@ -17,6 +17,7 @@ from recordkit.blocks import (
     Loop,
     Placed,
     Read,
+    ReconstructedBy,
     began,
     lasted,
     said,
@@ -54,6 +55,9 @@ class HeldPart:
     settings: dict[str, Answer]
     role: HoldRole | None = None
     duration: Answer | None = None
+    #: In seconds, from when it began to when the read did; from middle to middle where the
+    #: instrument says middles.
+    until_read: float | None = None
 
     @property
     def in_effect(self) -> bool:
@@ -76,6 +80,8 @@ class Readout:
     needs: tuple[str, ...] = ()
     #: Axes nobody says how it went through.
     unsaid: tuple[str, ...] = ()
+    #: Axes whose values were calculated from this read and others.
+    calculated: tuple[str, ...] = ()
 
 
 def readouts(
@@ -95,10 +101,9 @@ def readouts(
 
 
 def _there(here: Placed, position: Mapping[str, int]) -> bool:
+    covers = here.covers
     return all(
-        index in here.extent[axis]
-        for axis, index in position.items()
-        if axis in here.extent
+        index in covers[axis] for axis, index in position.items() if axis in covers
     )
 
 
@@ -124,13 +129,14 @@ def _readout(
         needs=tuple(
             axis
             for axis, positions in dataset.items()
-            if axis not in position and here.extent[axis] != positions
+            if axis not in position and here.covers[axis] != positions
         ),
         unsaid=tuple(
             axis
             for axis, positions in dataset.items()
             if len(positions) > 1 and axis not in told
         ),
+        calculated=tuple(axis for axis in dataset if axis in here.calculated),
     )
 
 
@@ -182,8 +188,9 @@ def _held(
                     sibling, inner, outer, position, read, looped, centred
                 )
         if isinstance(outer.block, Hold):
+            since = _until(None, read, outer, position, position, centred)
             yield from _parts(
-                outer, outer.block.settings, position, HeldRelation.AROUND
+                outer, outer.block.settings, position, HeldRelation.AROUND, since
             )
         inner, looped = outer, looped or isinstance(outer.block, Loop)
 
@@ -193,6 +200,7 @@ def _parts(
     settings: list[PartSettings],
     position: Mapping[str, int],
     relation: HeldRelation,
+    until_read: float | None = None,
 ) -> Iterator[HeldPart]:
     block = here.block
     for one in settings:
@@ -208,7 +216,69 @@ def _parts(
             },
             role=block.role if isinstance(block, Hold) else None,
             duration=_answer(here, position) if isinstance(block, Hold) else None,
+            until_read=until_read,
         )
+
+
+def _until(
+    hold: Placed | None,
+    read: Placed,
+    outer: Placed,
+    there: Mapping[str, int],
+    position: Mapping[str, int],
+    centred: bool,
+) -> float | None:
+    """How long after a hold began the read did, the first time; both are in `outer`.
+
+    None for `hold` is `outer` itself. Of the reads something was calculated from, the one of
+    the middle of the frequencies: that of a spin echo, whatever else was read, is what the
+    contrast is of.
+    """
+    middle = _middle(read, outer, position)
+    if middle is None:
+        return None
+    reading = _moment(read, middle, outer, centred)
+    if reading is None:
+        return None
+    if hold is None:
+        return reading
+    if centred and hold.block.at is None:
+        # Times are counted from the excitation; that another pulse comes first says no time.
+        if getattr(hold.block, "role", None) is not HoldRole.EXCITATION:
+            return None
+    held = _moment(hold, there, outer, centred)
+    return None if held is None else reading - held
+
+
+def _moment(
+    here: Placed, position: Mapping[str, int], since: Placed, centred: bool
+) -> float | None:
+    start = began(here, position, since=since, centred=centred)
+    if start is None or not centred:
+        return start
+    return start + (lasted(here, position) or 0) / 2
+
+
+def _middle(
+    read: Placed, outer: Placed, position: Mapping[str, int]
+) -> Mapping[str, int] | None:
+    """A position, with the turn that read the middle of the frequencies along the raw axes.
+
+    None when it went through frequencies since then and nobody said which was the middle.
+    """
+    middle = dict(position)
+    for one in read.up():
+        if one is outer:
+            break
+        for kept in one.block.over if isinstance(one.block, Loop) else ():
+            raw = read.raw.get(kept.axis)
+            if raw is None or raw.name in position:
+                continue
+            if raw.center_index is not None:
+                middle[raw.name] = raw.center_index
+            elif raw.by in (None, ReconstructedBy.FOURIER) and raw.size != 1:
+                return None
+    return middle
 
 
 def _beside(
@@ -251,7 +321,10 @@ def _beside(
             relation = _by_time(here, read, outer, position, centred)
         else:
             relation = HeldRelation.TOGETHER
-        yield from _parts(here, block.settings, there, relation)
+        since = None
+        if not _hidden_between(here, outer):
+            since = _until(here, read, outer, there, position, centred)
+        yield from _parts(here, block.settings, there, relation, since)
 
 
 def _hidden_between(here: Placed, outer: Placed) -> bool:

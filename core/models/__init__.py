@@ -74,6 +74,7 @@ from .array_dataset import (
     SparseLens,
     TableLens,
     ValueHistogram,
+    ValueMeaning,
     anchors_in_windows,
 )
 from .coords import (
@@ -164,6 +165,7 @@ __all__ = [
     "ValueHistogram",
     "ChannelLabel",
     "Segmentation",
+    "ValueMeaning",
     "DefaultDisplay",
     "PositionLabel",
     "AcquisitionWindow",

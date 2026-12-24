@@ -114,6 +114,24 @@ class Coil(HardwarePart):
 
 
 @pydantic.type(
+    hardware.TableModel, name="MrTable", description="What moves the subject through"
+)
+class Table(HardwarePart):
+    id: strawberry.ID
+    pass
+
+
+@pydantic.type(
+    hardware.ShimModel,
+    name="MrShim",
+    description="The coils that even out the static field",
+)
+class Shim(HardwarePart):
+    id: strawberry.ID
+    pass
+
+
+@pydantic.type(
     hardware.CustomHardwareModel,
     name="MrCustomComponent",
     description="A part no other kind fits. It may have done any step",
@@ -132,7 +150,7 @@ class CustomComponent(HardwarePart):
 
 
 #: Selected through the interface, so the schema must be told of them.
-hardware_types = [Scanner, Magnet, Gradient, Coil, CustomComponent]
+hardware_types = [Scanner, Magnet, Gradient, Coil, Table, Shim, CustomComponent]
 
 
 @pydantic.type(
@@ -347,71 +365,17 @@ class MrStateGraph:
 # ---- What a dataset was recorded with ----
 
 
-@strawberry.type(
-    name="MrSequence",
-    description="Which sequence was played, and how the image was encoded. Its pulses and echoes are in the recording",
-)
-class Sequence:
-    id: strawberry.ID = strawberry.field(description="Its id in the recording")
-    name: str | None = strawberry.field(description="As the scanner named it")
-    families: list[ScanningSequence] = strawberry.field(
-        description="The sequence families that apply"
-    )
-    acquisition: AcquisitionKind | None = strawberry.field(
-        description="Slice-by-slice or volume encoding"
-    )
-    phase_encoding: EncodingAxis | None = strawberry.field(
-        description="The axis phase encoding ran along"
-    )
-    slice_encoding: EncodingAxis | None = strawberry.field(
-        description="The axis slices were stacked along"
-    )
-    nucleus: Nucleus | None = strawberry.field(description="The nucleus imaged")
-    steady_state: SteadyState | None = strawberry.field(
-        description="Which magnetization was held in a steady state"
-    )
-    without: list[Preparation] = strawberry.field(
-        description="The preparations stated NOT to have been used"
-    )
-    trajectory: Trajectory | None = strawberry.field(
-        description="The path its readouts took through k-space"
-    )
-    partial_fourier: bool | None = strawberry.field(
-        description="Whether only part of k-space was read. Null: not stated"
-    )
-
-
-@strawberry.type(description="The MR scanner, and the sequence it played")
+@strawberry.type(description="The MR scanner")
 class MrRecording:
-    hardware: MrHardware | None = strawberry.field(
-        description="The scanner's parts. Null: not known"
+    hardware: MrHardware = strawberry.field(description="The scanner's parts")
+    contrast_agent: str | None = strawberry.field(
+        description="What the subject was given"
     )
-    sequence: Sequence | None = strawberry.field(
-        description="What it played. Null: not known"
-    )
-
-
-def _encoding(model: models.EncodingAxisModel | None) -> EncodingAxis | None:
-    return model and EncodingAxis(axis=model.axis, reversed=model.reversed)
 
 
 def mr_recording(model: recorded.MrRecordingModel) -> MrRecording:
-    """A recorded scanner and sequence, as GraphQL reads them."""
-    played = model.sequence
+    """A recorded scanner, as GraphQL reads it."""
     return MrRecording(
-        hardware=model.hardware and MrHardware.from_pydantic(model.hardware),  # pyright: ignore[reportAttributeAccessIssue]
-        sequence=played
-        and Sequence(
-            id=strawberry.ID(played.id),
-            name=played.name,
-            families=played.families,
-            acquisition=played.acquisition,
-            phase_encoding=_encoding(played.phase_encoding),
-            slice_encoding=_encoding(played.slice_encoding),
-            nucleus=played.nucleus,
-            steady_state=played.steady_state,
-            without=played.without,
-            trajectory=played.trajectory,
-            partial_fourier=played.partial_fourier,
-        ),
+        hardware=MrHardware.from_pydantic(model.hardware),  # pyright: ignore[reportAttributeAccessIssue]
+        contrast_agent=model.contrast_agent,
     )

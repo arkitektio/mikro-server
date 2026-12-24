@@ -249,6 +249,38 @@ class CoilInput:
     )
 
 
+@_part(HardwareKind.TABLE, "MrTableInput")
+class TableInput:
+    kind: HardwareKind = strawberry.field(description="The discriminator")
+    id: strawberry.ID = strawberry.field(
+        description="Its id in the instrument, authored, e.g. 'table'"
+    )
+    label: str | None = strawberry.field(default=None, description="A display label")
+    manufacturer: str | None = strawberry.field(default=None, description="Its maker")
+    model: str | None = strawberry.field(
+        default=None, description="The maker's model name"
+    )
+    serial_number: str | None = strawberry.field(
+        default=None, description="Its serial number"
+    )
+
+
+@_part(HardwareKind.SHIM, "MrShimInput")
+class ShimInput:
+    kind: HardwareKind = strawberry.field(description="The discriminator")
+    id: strawberry.ID = strawberry.field(
+        description="Its id in the instrument, authored, e.g. 'shim'"
+    )
+    label: str | None = strawberry.field(default=None, description="A display label")
+    manufacturer: str | None = strawberry.field(default=None, description="Its maker")
+    model: str | None = strawberry.field(
+        default=None, description="The maker's model name"
+    )
+    serial_number: str | None = strawberry.field(
+        default=None, description="Its serial number"
+    )
+
+
 @_part(HardwareKind.CUSTOM, "MrCustomComponentInput")
 class CustomComponentInput:
     kind: HardwareKind = strawberry.field(description="The discriminator")
@@ -280,6 +312,8 @@ hardware_union_types = [
     MagnetInput,
     GradientInput,
     CoilInput,
+    TableInput,
+    ShimInput,
     CustomComponentInput,
 ]
 
@@ -670,60 +704,14 @@ class MrStateInput:
 
 @prose_errors
 @pydantic.input(
-    recorded.MrSequenceModel,
-    name="MrSequenceInput",
-    description="Which sequence was played, and how the image was encoded. What was played is in the `recording`: a pulse is a HOLD of the transmit coil, an echo a READ of the receive coil, a repetition a LOOP",
-)
-class SequenceInput:
-    id: strawberry.ID = strawberry.field(
-        description="Its id in the recording, e.g. 'sequence'. MR_SEQUENCE settings name it by this"
-    )
-    name: str | None = strawberry.field(
-        default=None,
-        description="The sequence as the scanner named it (DICOM `SequenceName`)",
-    )
-    families: list[ScanningSequence] = strawberry.field(
-        default_factory=list, description="The sequence families that apply"
-    )
-    acquisition: AcquisitionKind | None = strawberry.field(
-        default=None, description="Slice-by-slice or volume encoding"
-    )
-    phase_encoding: EncodingAxisInput | None = strawberry.field(
-        default=None, description="The dataset axis phase encoding ran along"
-    )
-    slice_encoding: EncodingAxisInput | None = strawberry.field(
-        default=None, description="The dataset axis slices were stacked along"
-    )
-    nucleus: Nucleus | None = strawberry.field(
-        default=None, description="The nucleus imaged"
-    )
-    steady_state: SteadyState | None = strawberry.field(
-        default=None, description="Which magnetization was held in a steady state"
-    )
-    trajectory: Trajectory | None = strawberry.field(
-        default=None, description="The path its readouts took through k-space"
-    )
-    partial_fourier: bool | None = strawberry.field(
-        default=None,
-        description="Whether only part of k-space was read and the rest completed by symmetry. Left out: not stated",
-    )
-    without: list[Preparation] = strawberry.field(
-        default_factory=list,
-        description="The preparations stated NOT to have been used. One that is neither here nor in the `recording` is unknown",
-    )
-
-
-@prose_errors
-@pydantic.input(
     recorded.MrRecordingModel,
     name="MrRecordingInput",
-    description="The MR scanner a dataset was recorded with, and the sequence it played. How they were set is in the `recording`",
+    description="The MR scanner a dataset was recorded with. What it played is in the `recording`: a pulse is a HOLD of the transmit coil, an echo a READ of the receive coil, a repetition a LOOP, and a RECONSTRUCTION is around what the image was calculated from",
 )
 class MrRecordingInput:
-    hardware: MrHardwareInput | None = strawberry.field(
-        default=None,
+    hardware: MrHardwareInput = strawberry.field(
         description="The scanner's parts: what the `recording` holds and reads. A file that names no coils still had one that transmitted and one that received",
     )
-    sequence: SequenceInput | None = strawberry.field(
-        default=None, description="What it played. Left out: not known"
+    contrast_agent: str | None = strawberry.field(
+        default=None, description="What the subject was given, e.g. 'gadobutrol'"
     )
