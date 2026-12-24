@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timedelta
+from itertools import pairwise
 from typing import Any
 from unittest.mock import patch
 
@@ -49,19 +50,12 @@ _READ = (
             acquisitionStart
             acquisitionEnd
             recordedWith {
-                kind
+                id
+                modality
                 parts { key }
-                lightPath { elements { id slots { name holds { id } } } }
-                mr {
-                    hardware { components { id kind ... on MrMagnet { fieldStrength } } }
-                }
-                em { mode
-                    hardware { components { id kind ... on EmLens { role } } } }
-                ct { acquisition
-                    hardware { components { id kind ... on CtTube { anode } } } }
-                rig { hardware {
-                    components { id kind ... on RigElectrode { electrodeType resistance } }
-                    connections { source target } } }
+                elements { id kind holds slots { name holds } customKind
+                    nominal { magnification fieldStrength column material electrodeType resistance basis { of } } }
+                edges { source target kind roles via sourcePort targetPort }
             }
             recording {
                 startedAt
@@ -145,7 +139,15 @@ def block(how: str, *do: dict) -> dict:
 
 
 def edge(source: str, target: str, *roles: str) -> dict:
-    return {"source": source, "target": target, "roles": list(roles)}
+    return {"kind": "LIGHT", "source": source, "target": target, "roles": list(roles)}
+
+
+def runs(what: str, *way: str) -> list[dict]:
+    """Edges of one kind, from each part to the next."""
+    return [
+        {"kind": what, "source": source, "target": target}
+        for source, target in pairwise(way)
+    ]
 
 
 OUT, BACK = "EXCITATION", "EMISSION"
@@ -154,49 +156,54 @@ C1: dict[str, Any] = {"into": [cut("c", 1, 2)]}
 FRAME: dict[str, Any] = {"gives": ["y", "x"]}
 
 #: A widefield: two lasers, a filter wheel, two cameras.
-WIDEFIELD = {
-    "kind": "LIGHT_PATH",
-    "lightPath": {
-        "elements": [
-            {"kind": "LASER", "id": "violet"},
-            {
-                "kind": "LASER",
-                "id": "blue",
-                "identifiers": [{"scope": "UNIT", "value": "laser-7"}],
-            },
-            {
-                "kind": "OBJECTIVE",
-                "id": "objective",
-                "nominal": {"magnification": 60, "numericalAperture": 1.2},
-            },
-            {
-                "kind": "STAGE",
-                "id": "stage",
-                "holds": {"kind": "SAMPLE", "id": "sample"},
-            },
-            {
-                "kind": "CHANGER",
-                "id": "wheel",
-                "slots": [
-                    {"name": "DAPI", "holds": {"kind": "FILTER", "id": "dapi"}},
-                    {"name": "GFP", "holds": {"kind": "FILTER", "id": "gfp"}},
-                    {"name": "open"},
-                ],
-            },
-            {"kind": "CCD", "id": "left", "nominal": {"pixelSize": "6.5 um"}},
-            {"kind": "CCD", "id": "right"},
-        ],
-        "edges": [
-            edge("violet", "objective", OUT),
-            edge("blue", "objective", OUT),
-            edge("objective", "stage", OUT),
-            edge("stage", "objective", BACK),
-            edge("objective", "wheel", BACK),
-            edge("wheel", "left", BACK),
-            edge("wheel", "right", BACK),
-        ],
-    },
+WIDEFIELD: dict[str, Any] = {
+    "elements": [
+        {"kind": "LASER", "id": "violet"},
+        {
+            "kind": "LASER",
+            "id": "blue",
+            "identifiers": [{"scope": "UNIT", "value": "laser-7"}],
+        },
+        {
+            "kind": "OBJECTIVE",
+            "id": "objective",
+            "nominal": {"magnification": 60, "numericalAperture": 1.2},
+        },
+        {"kind": "STAGE", "id": "stage", "holds": ["sample"]},
+        {"kind": "SAMPLE", "id": "sample"},
+        {
+            "kind": "CHANGER",
+            "id": "wheel",
+            "slots": [
+                {"name": "DAPI", "holds": "dapi"},
+                {"name": "GFP", "holds": "gfp"},
+                {"name": "open"},
+            ],
+        },
+        {"kind": "FILTER", "id": "dapi"},
+        {"kind": "FILTER", "id": "gfp"},
+        {"kind": "CAMERA", "id": "left", "nominal": {"pixelSize": "6.5 um"}},
+        {"kind": "CAMERA", "id": "right"},
+    ],
+    "edges": [
+        edge("violet", "objective", OUT),
+        edge("blue", "objective", OUT),
+        edge("objective", "sample", OUT),
+        edge("sample", "objective", BACK),
+        edge("objective", "wheel", BACK),
+        edge("wheel", "left", BACK),
+        edge("wheel", "right", BACK),
+    ],
 }
+
+
+def widefield(changes: dict[str, dict] | None = None, **more: object) -> dict:
+    """The widefield, with some of its parts changed."""
+    made = json.loads(json.dumps(WIDEFIELD)) | more
+    for element in made["elements"]:
+        element |= (changes or {}).get(element["id"], {})
+    return made
+
 
 DEEPER = {"kind": "LINEAR", "axis": "z", "start": "5 mW", "stop": "40 mW"}
 
@@ -314,7 +321,7 @@ async def test_one_recording_answers_for_every_position(
 
     deep = await _read(ctx, stack, c=1, z=2)
     assert [part["key"] for part in deep["recordedWith"]["parts"]] == ["laser-7"]
-    elements = deep["recordedWith"]["lightPath"]["elements"]
+    elements = deep["recordedWith"]["elements"]
     wheel = next(e for e in elements if e["id"] == "wheel")
     assert [slot["name"] for slot in wheel["slots"]] == ["DAPI", "GFP", "open"]
 
@@ -479,8 +486,8 @@ async def test_a_depletion_beam_is_told_by_its_hold(
 ) -> None:
     ctx = authenticated_context
     stack = await _stack(ctx)
-    path = json.loads(json.dumps(WIDEFIELD))
-    path["lightPath"]["edges"][1]["roles"] = []
+    path = widefield()
+    path["edges"][1]["roles"] = []
     pulses = block(
         "TOGETHER",
         hold(of("LASER", "violet", power=q("5 uW")), duration=q("100 ps")),
@@ -519,12 +526,10 @@ async def test_a_detector_works_in_a_mode_it_has(
     stack = await _stack(ctx)
 
     def seen_by(*modes: str, **more: object) -> dict:
-        path = json.loads(json.dumps(WIDEFIELD))
-        path["lightPath"]["elements"][5] |= {"nominal": {"modes": modes}, **more}
-        return path
+        return widefield({"left": {"nominal": {"modes": modes}, **more}})
 
     def movie(**settings: object) -> dict:
-        return read("left", settings=[of("CCD", "left", **settings)])
+        return read("left", settings=[of("CAMERA", "left", **settings)])
 
     async def mode() -> str:
         (readout,) = (await _read(ctx, stack, c=0))["recordingAt"]
@@ -561,28 +566,44 @@ async def test_what_cannot_be_so_is_refused(
     stack = await _stack(ctx)
     assert "recorded with" in await _refusal(ctx, stack, recording=TWO_COLOURS)
 
-    def with_(**changes: object) -> dict:
-        path = json.loads(json.dumps(WIDEFIELD))
-        path["lightPath"]["elements"][0] |= changes.get("element", {})
-        path["lightPath"]["edges"][2] |= changes.get("edge", {})
-        path["lightPath"]["elements"][3]["holds"] |= changes.get("sample", {})
-        path["lightPath"]["stated"] = changes.get("stated", [])
-        return path
-
+    stage, camera = {"kind": "STAGE", "id": "stage"}, {"kind": "CAMERA", "id": "camera"}
+    sample = {"kind": "SAMPLE", "id": "sample"}
+    lone = {"kind": "LASER", "id": "x"}
     for wrong, words in (
-        (with_(element={"config": {"power": "1 mW"}}), "in the `recording`"),
-        (with_(edge={"incidence": "62 deg"}), "is `stated`"),
-        (with_(edge={"thickness": "4 um"}), "is `stated`"),
-        (with_(sample={"label": "HeLa cells"}), "`measures` the dataset"),
+        (widefield({"violet": {"config": {"power": "1 mW"}}}), "config"),
+        (widefield({"sample": {"label": "HeLa cells"}}), "`measures` the dataset"),
+        (widefield({"stage": {"holds": ["cells"]}}), "holds 'cells'"),
+        (widefield({"left": {"id": "right"}}), "['right'] repeat"),
+        (widefield(edges=[edge("wheel", "eyepiece")]), "'eyepiece'"),
+        (widefield(edges=[edge("gfp", "left")]), "name the changer"),
+        (widefield(edges=[edge("left", "sample")]), "comes out of a CAMERA"),
+        (widefield(edges=[edge("sample", "blue")]), "goes into a LASER"),
+        (widefield(edges=runs("ELECTRON", "blue", "sample")), "comes out of a LASER"),
+        (widefield(edges=runs("WIRE", "left", "sample")), "only an ELECTRODE touches"),
+        (widefield(edges=[edge("wheel", "wheel")]), "goes nowhere"),
         (
-            with_(
-                stated=[{"kind": "PIXEL_SIZE", "detector": "left", "x": "0.1 um"}],
-            ),
-            "is `stated` on a HOLD",
+            {
+                "elements": [stage, sample],
+                "edges": [{**edge("sample", "stage"), "sourcePort": "1"}],
+            },
+            "sourcePort",
         ),
+        ({"elements": [{**camera, "holds": ["x"]}, lone]}, "holds"),
+        (
+            {
+                "elements": [
+                    stage | {"holds": ["bath"]},
+                    {"kind": "BATH", "id": "bath", "holds": ["stage"]},
+                ]
+            },
+            "holds itself",
+        ),
+        ({"instrument": "1", "elements": [stage]}, "Say what recorded it once"),
+        ({}, "Say what recorded it once"),
+        ({"instrument": "987654"}, "987654"),
     ):
-        assert words in await _refusal(ctx, stack, recordedWith=wrong)
-    assert not await models.RecordedWith.objects.aexists()
+        assert words in await _refusal(ctx, stack, recordedWith=wrong), words
+    assert not await models.Instrument.objects.aexists()
 
     await _state(ctx, stack, recordedWith=WIDEFIELD, recording=TWO_COLOURS)
     power = q("1 mW")
@@ -602,10 +623,7 @@ async def test_what_cannot_be_so_is_refused(
         ctx, stack, startedAt=STARTED, endedAt="2026-02-01T10:00:00+01:00"
     )
     # What is there no longer fits other parts.
-    other = {
-        "kind": "LIGHT_PATH",
-        "lightPath": {"elements": [{"kind": "LASER", "id": "x"}]},
-    }
+    other = {"elements": [lone]}
     assert "not one of them" in await _refusal(ctx, stack, recordedWith=other)
 
 
@@ -842,13 +860,15 @@ async def test_an_anchor_takes_no_slots(
 ) -> None:
     """The per-anchor form says what one image had in the beam, not what there was."""
     ctx = authenticated_context
+    wheel = {"kind": "CHANGER", "id": "wheel", "slots": [{"name": "open"}]}
+    path = {"elements": [wheel]}
     result = await schema.execute(
         """mutation Anchor($dataset: ID!, $path: LightPathInput!) {
             createCoordinateAnchor(input: { dataset: $dataset, anchor: {
                 axisAnchors: [], microscope: { lightPath: $path }
             }}) { id }
         }""",
-        variable_values={"dataset": await _stack(ctx), "path": WIDEFIELD["lightPath"]},
+        variable_values={"dataset": await _stack(ctx), "path": path},
         context_value=ctx,
     )
     assert result.errors and "`recordedWith`" in result.errors[0].message
@@ -944,15 +964,15 @@ async def test_what_is_calculated_from_a_guess_is_one(
     """An assumed magnification makes an assumed pixel, and one that was stated goes first."""
     ctx = authenticated_context
     stack = await _stack(ctx)
-    path = json.loads(json.dumps(WIDEFIELD))
-    objective = next(e for e in path["lightPath"]["elements"] if e["id"] == "objective")
+    path = widefield()
+    objective = next(e for e in path["elements"] if e["id"] == "objective")
     assert objective["nominal"]["magnification"] == 60
     objective["nominal"]["basis"] = [
         {"of": "magnification", "knownBy": "ASSUMED", "reason": "the usual one"}
     ]
     guess = {"knownBy": "ASSUMED", "reason": "never binned here"}
     root = hold(
-        of("CCD", "left", binning=constant(number=1) | guess),
+        of("CAMERA", "left", binning=constant(number=1) | guess),
         slot("GFP") | {"slot": constant(text="GFP") | guess},
         do=[read("left", **FRAME)],
     )
@@ -994,21 +1014,27 @@ def test_what_a_kind_needs_is_published_as_needed() -> None:
 
 #: A 3 T scanner.
 MR: dict[str, Any] = {
-    "kind": "MR",
-    "mr": {
-        "hardware": {
-            "components": [
-                {"kind": "SCANNER", "id": "scanner"},
-                {"kind": "MAGNET", "id": "magnet", "fieldStrength": "3 T"},
-                {"kind": "GRADIENT", "id": "gradients"},
-                {"kind": "COIL", "id": "body", "transmits": True, "receives": False},
-                {"kind": "COIL", "id": "head", "transmits": False},
-                {"kind": "TABLE", "id": "table"},
-                {"kind": "SHIM", "id": "shim"},
-                {"kind": "CUSTOM", "id": "ecg", "customKind": "electrocardiograph"},
-            ]
+    "elements": [
+        {"kind": "CONSOLE", "id": "scanner"},
+        {"kind": "MAGNET", "id": "magnet", "nominal": {"fieldStrength": "3 T"}},
+        {"kind": "GRADIENT", "id": "gradients"},
+        {
+            "kind": "COIL",
+            "id": "body",
+            "nominal": {"transmits": True, "receives": False},
         },
-    },
+        {"kind": "COIL", "id": "head", "nominal": {"transmits": False}},
+        {"kind": "STAGE", "id": "table", "holds": ["sample"]},
+        {"kind": "SAMPLE", "id": "sample"},
+        {"kind": "SHIM", "id": "shim"},
+        {"kind": "CUSTOM", "id": "ecg", "customKind": "electrocardiograph"},
+    ],
+    "edges": [
+        *runs("FIELD", "magnet", "sample"),
+        *runs("FIELD", "gradients", "sample"),
+        *runs("RADIO", "body", "sample", "head"),
+        *runs("WIRE", "ecg", "scanner"),
+    ],
 }
 
 
@@ -1042,9 +1068,9 @@ async def test_an_mr_scan_is_calculated_from_its_lines(
         "method": "GRAPPA",
         "corrections": ["DIS2D"],
         "do": [
-            hold(of("MR_COIL", "body"), role="INVERSION", at=q("-900 ms")),
+            hold(of("COIL", "body"), role="INVERSION", at=q("-900 ms")),
             hold(
-                of("MR_COIL", "body", voltage=q("210 V")),
+                of("COIL", "body", voltage=q("210 V")),
                 stated=[
                     claim("FLIP_ANGLE", q("90 deg"), "body"),
                     claim("MULTIBAND_FACTOR", constant(number=2), "body"),
@@ -1056,7 +1082,7 @@ async def test_an_mr_scan_is_calculated_from_its_lines(
             ),
             hold(
                 of(
-                    "MR_GRADIENT",
+                    "GRADIENT",
                     "gradients",
                     strength=q("40 mT/m"),
                     directionX=listed("volume", 0, 1, 0.6),
@@ -1070,9 +1096,9 @@ async def test_an_mr_scan_is_calculated_from_its_lines(
         ],
     }
     root = hold(
-        of("MR_SCANNER", "scanner", nucleus=constant(text="H1")),
-        of("MR_TABLE", "table", z=q("-12 mm"), patientPosition=constant(text="HFS")),
-        {"kind": "MR_SHIM", "part": "shim"}
+        of("CONSOLE", "scanner", nucleus=constant(text="H1")),
+        of("STAGE", "table", z=q("-12 mm"), patientPosition=constant(text="HFS")),
+        {"kind": "SHIM", "part": "shim"}
         | {"named": [{"name": "Z2", "value": constant(number=7)}]},
         do=[loop("volume", every=q("2300 ms"), triggeredBy="ecg", do=[image])],
     )
@@ -1087,11 +1113,13 @@ async def test_an_mr_scan_is_calculated_from_its_lines(
 
     told = await _read(ctx, scan, volume=1)
     with_ = told["recordedWith"]
-    assert with_["kind"] == "MR" and with_["lightPath"] is None
-    assert with_["em"] is None and with_["ct"] is None
-    parts = {part["id"]: part for part in with_["mr"]["hardware"]["components"]}
-    assert parts["magnet"]["fieldStrength"] == "3 T"
-    assert parts["table"]["kind"] == "TABLE" and parts["shim"]["kind"] == "SHIM"
+    assert with_["modality"] == "MR"
+    parts = {part["id"]: part for part in with_["elements"]}
+    assert parts["magnet"]["nominal"]["fieldStrength"] == "3 T"
+    assert parts["table"]["holds"] == ["sample"] and parts["shim"]["kind"] == "SHIM"
+    assert [edge["kind"] for edge in with_["edges"]] == [
+        *("FIELD", "FIELD", "RADIO", "RADIO", "WIRE")
+    ]
     claims = told["recording"]["stated"]
     assert [claim["of"] for claim in claims] == [
         "whole body",
@@ -1163,40 +1191,36 @@ async def test_an_mr_scan_is_calculated_from_its_lines(
 
     for block_, words in (
         (
-            hold(of("MR_GRADIENT", "gradients"), stated=[claim("B_VALUE", q("5 ms"))]),
+            hold(of("GRADIENT", "gradients"), stated=[claim("B_VALUE", q("5 ms"))]),
             "like '1000 s/mm**2'",
         ),
         (
             hold(
-                of("MR_GRADIENT", "gradients"),
+                of("GRADIENT", "gradients"),
                 stated=[claim("TRAJECTORY", constant(text="ZIGZAG"))],
             ),
             "'ZIGZAG'",
         ),
-        (hold(of("MR_COIL", "head"), role="EXCITATION"), "does not transmit"),
-        (hold(of("MR_COIL", "head", voltage=q("9 V"))), "does not transmit"),
+        (hold(of("COIL", "head"), role="EXCITATION"), "does not transmit"),
+        (hold(of("COIL", "head", voltage=q("9 V"))), "does not transmit"),
         (
-            hold(of("MR_COIL", "head"), stated=[claim("FLIP_ANGLE", q("9 deg"))]),
+            hold(of("COIL", "head"), stated=[claim("FLIP_ANGLE", q("9 deg"))]),
             "does not transmit",
         ),
         (
-            hold(
-                of("MR_COIL", "body"), stated=[claim("B_VALUE", q("0 s/mm**2"), "head")]
-            ),
+            hold(of("COIL", "body"), stated=[claim("B_VALUE", q("0 s/mm**2"), "head")]),
             "this is about ['body']",
         ),
-        (hold(of("MR_COIL", "body"), role="DIFFUSION"), "the gradients"),
-        (hold(of("MR_COIL", "body"), role="FLOW_ENCODING"), "the gradients"),
-        (hold(of("MR_GRADIENT", "gradients"), role="REFOCUSING"), "a coil"),
-        (hold(of("MR_COIL", "body"), role="DEPLETION"), "what light was for"),
+        (hold(of("COIL", "body"), role="DIFFUSION"), "the gradients"),
+        (hold(of("COIL", "body"), role="FLOW_ENCODING"), "the gradients"),
+        (hold(of("GRADIENT", "gradients"), role="REFOCUSING"), "a coil"),
+        (hold(of("COIL", "body"), role="DEPLETION"), "what light was for"),
         (read("body"), "'head'"),
         (loop("y", do=[image]), "already runs over it"),
     ):
         assert words in await _refusal(ctx, scan, recording=block_)
     twice = [stated[0], stated[0]]
     assert "`of` what each is" in await _refusal(ctx, scan, stated=twice)
-    for wrong, said in (({"kind": "MR", "em": None}, "mr"),):
-        assert said in await _refusal(ctx, scan, recordedWith=wrong)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -1208,23 +1232,32 @@ async def test_a_tilt_series_tilts_along_its_axis(
     ctx = authenticated_context
     series = await _scan(ctx, "tilt", 3)
     microscope = {
-        "kind": "EM",
-        "em": {
-            "mode": "STEM",
-            "hardware": {
-                "components": [
-                    {"kind": "SOURCE", "id": "gun", "emitter": "COLD_FIELD"},
-                    {"kind": "LENS", "id": "objective", "role": "OBJECTIVE"},
-                    {"kind": "APERTURE", "id": "small", "diameter": "40 um"},
-                    {"kind": "STAGE", "id": "stage", "cryo": True},
-                    {"kind": "DETECTOR", "id": "haadf", "modes": ["COUNTING"]},
-                ]
+        "elements": [
+            {
+                "kind": "ELECTRON_SOURCE",
+                "id": "gun",
+                "nominal": {"emitter": "COLD_FIELD"},
             },
-        },
+            {
+                "kind": "ELECTRON_LENS",
+                "id": "objective",
+                "nominal": {"column": "OBJECTIVE"},
+            },
+            {"kind": "APERTURE", "id": "small", "nominal": {"diameter": "40 um"}},
+            {
+                "kind": "STAGE",
+                "id": "stage",
+                "nominal": {"cryo": True},
+                "holds": ["sample"],
+            },
+            {"kind": "SAMPLE", "id": "sample"},
+            {"kind": "DETECTOR", "id": "haadf", "nominal": {"modes": ["COUNTING"]}},
+        ],
+        "edges": runs("ELECTRON", "gun", "small", "objective", "sample", "haadf"),
     }
 
     def ring(**settings: object) -> dict:
-        return of("EM_DETECTOR", "haadf", **settings)
+        return of("DETECTOR", "haadf", **settings)
 
     tilts = {"kind": "LINEAR", "axis": "tilt", "start": "-60 deg", "stop": "60 deg"}
     adds = {"kind": "LINEAR", "axis": "tilt", "start": "3 e/angstrom**2"}
@@ -1236,14 +1269,14 @@ async def test_a_tilt_series_tilts_along_its_axis(
         claim("OUTER_COLLECTION_ANGLE", q("200 mrad"), "haadf"),
     ]
     root = hold(
-        of("EM_SOURCE", "gun", voltage=q("300 kV")),
-        of("EM_APERTURE", "small", inBeam=constant(flag=False)),
+        of("ELECTRON_SOURCE", "gun", voltage=q("300 kV")),
+        of("APERTURE", "small", inBeam=constant(flag=False)),
         do=[
             loop(
                 "tilt",
                 do=[
                     hold(
-                        of("EM_STAGE", "stage", tilt=tilts),
+                        of("STAGE", "stage", tilt=tilts),
                         do=[
                             loop(
                                 "y",
@@ -1260,12 +1293,14 @@ async def test_a_tilt_series_tilts_along_its_axis(
         "kind": "DOSE",
         "value": {**adds, "step": "3 e/angstrom**2"},
     }
-    await _state(ctx, series, recordedWith=microscope, recording=root, stated=[dose])
+    mode = claim("ACQUISITION_MODE", constant(text="STEM"))
+    stated = [dose, mode]
+    await _state(ctx, series, recordedWith=microscope, recording=root, stated=stated)
 
     told = await _read(ctx, series, tilt=2)
-    em = told["recordedWith"]["em"]
-    assert em["mode"] == "STEM"
-    assert em["hardware"]["components"][1]["role"] == "OBJECTIVE"
+    em = told["recordedWith"]
+    assert em["modality"] == "EM"
+    assert em["elements"][1]["nominal"]["column"] == "OBJECTIVE"
     (readout,) = told["recordingAt"]
     assert _held(readout, "stage")["tilt"]["quantity"] == "60 degree"
     assert _held(readout, "gun")["voltage"]["quantity"] == "300 kilovolt"
@@ -1275,6 +1310,8 @@ async def test_a_tilt_series_tilts_along_its_axis(
     came = {one["kind"]: one["value"] for one in readout["stated"]}
     assert came["INNER_COLLECTION_ANGLE"]["quantity"] == "60 milliradian"
     assert came["DOSE"]["quantity"].startswith("9 ")
+    assert came["ACQUISITION_MODE"]["text"] == "STEM"
+    assert readout["lightPath"] is None and readout["imaging"] == []
 
     angles = [
         claim("INNER_COLLECTION_ANGLE", q("300 mrad"), "haadf"),
@@ -1297,30 +1334,31 @@ async def test_a_ct_turns_a_thousand_times_for_one_volume(
     ctx = authenticated_context
     scan = await _scan(ctx, "energy", 2)
     scanner = {
-        "kind": "CT",
-        "ct": {
-            "acquisition": "SPIRAL",
-            "hardware": {
-                "components": [
-                    {"kind": "SCANNER", "id": "scanner", "manufacturer": "Siemens"},
-                    {"kind": "TUBE", "id": "tube", "anode": "W"},
-                    {"kind": "GANTRY", "id": "gantry", "bore": "70 cm"},
-                    {"kind": "TABLE", "id": "table"},
-                    {"kind": "DETECTOR", "id": "rows"},
-                    {"kind": "CUSTOM", "id": "pump", "customKind": "injector"},
-                ]
+        "elements": [
+            {"kind": "CONSOLE", "id": "scanner", "manufacturer": "Siemens"},
+            {"kind": "XRAY_TUBE", "id": "tube", "nominal": {"material": "W"}},
+            {
+                "kind": "GANTRY",
+                "id": "gantry",
+                "nominal": {"bore": "70 cm"},
+                "holds": ["tube", "rows"],
             },
-        },
+            {"kind": "STAGE", "id": "table", "holds": ["patient"]},
+            {"kind": "SAMPLE", "id": "patient"},
+            {"kind": "DETECTOR", "id": "rows"},
+            {"kind": "CUSTOM", "id": "pump", "customKind": "injector"},
+        ],
+        "edges": runs("XRAY", "tube", "patient", "rows"),
     }
     turned = {"kind": "LINEAR", "axis": "projection", "start": "0 deg", "step": "1 deg"}
-    tube = of("CT_TUBE", "tube", voltage=listed("energy", 80, 140, unit="kV"))
+    tube = of("XRAY_TUBE", "tube", voltage=listed("energy", 80, 140, unit="kV"))
     wide = [
         claim("ROW_WIDTH", q("0.6 mm"), "rows"),
         claim("COLLIMATION", q("38.4 mm"), "rows"),
     ]
     rate = {"name": "rate", "value": q("3 ml/s")}
     root = hold(
-        of("CT_TABLE", "table"),
+        of("STAGE", "table"),
         {"kind": "CUSTOM", "part": "pump", "named": [rate]},
         stated=[claim("PITCH", constant(number=0.8), "table")],
         do=[
@@ -1340,7 +1378,7 @@ async def test_a_ct_turns_a_thousand_times_for_one_volume(
                                 "projection",
                                 do=[
                                     hold(
-                                        of("CT_GANTRY", "gantry", angle=turned),
+                                        of("GANTRY", "gantry", angle=turned),
                                         tube,
                                         do=[
                                             read(
@@ -1367,13 +1405,15 @@ async def test_a_ct_turns_a_thousand_times_for_one_volume(
             "of": "32 cm phantom",
             "value": q("500 mGy*cm"),
         },
+        claim("ACQUISITION_MODE", constant(text="SPIRAL")),
     ]
     await _state(ctx, scan, recordedWith=scanner, recording=root, stated=stated)
 
     told = await _read(ctx, scan, energy=1)
-    ct = told["recordedWith"]["ct"]
-    assert ct["acquisition"] == "SPIRAL"
-    assert ct["hardware"]["components"][1]["anode"] == "W"
+    ct = told["recordedWith"]
+    assert ct["modality"] == "CT"
+    assert ct["elements"][1]["nominal"]["material"] == "W"
+    assert ct["elements"][2]["holds"] == ["tube", "rows"]
     (readout,) = told["recordingAt"]
     assert _held(readout, "tube")["voltage"]["quantity"] == "140 kilovolt"
     assert _held(readout, "gantry")["angle"]["needs"] == ["projection"]
@@ -1384,33 +1424,32 @@ async def test_a_ct_turns_a_thousand_times_for_one_volume(
     (made,) = _blocks(told, "RecordedReconstruction")
     assert (made["method"], made["kernel"]) == ("iterative", "B30f")
     assert _held(readout, "pump")["rate"]["quantity"] == "3 milliliter / second"
-    assert len(told["recording"]["stated"]) == 3
+    assert len(told["recording"]["stated"]) == 4
     (one,) = (await _read(ctx, scan, energy=1, projection=90))["recordingAt"]
     assert _held(one, "gantry")["angle"]["quantity"] == "90 degree"
 
 
 RIG: dict[str, Any] = {
-    "kind": "RIG",
-    "rig": {
-        "hardware": {
-            "components": [
-                {
-                    "kind": "ELECTRODE",
-                    "id": "pipette",
-                    "electrodeType": "PATCH_PIPETTE",
-                    "resistance": "5 Mohm",
-                },
-                {"kind": "HEADSTAGE", "id": "headstage", "model": "CV-7B"},
-                {"kind": "AMPLIFIER", "id": "amplifier", "model": "MultiClamp 700B"},
-                {"kind": "DIGITIZER", "id": "digitizer", "bits": 16},
-                {"kind": "BATH", "id": "bath"},
-            ],
-            "connections": [
-                {"source": "pipette", "target": "headstage"},
-                {"source": "headstage", "target": "amplifier"},
-            ],
-        }
-    },
+    "elements": [
+        {
+            "kind": "ELECTRODE",
+            "id": "pipette",
+            "nominal": {"electrodeType": "PATCH_PIPETTE", "resistance": "5 Mohm"},
+        },
+        {"kind": "HEADSTAGE", "id": "headstage", "model": "CV-7B"},
+        {"kind": "AMPLIFIER", "id": "amplifier", "model": "MultiClamp 700B"},
+        {"kind": "DIGITIZER", "id": "digitizer", "nominal": {"bits": 16}},
+        {"kind": "BATH", "id": "bath", "holds": ["cell"]},
+        {"kind": "SAMPLE", "id": "cell"},
+    ],
+    "edges": [
+        *runs("WIRE", "cell", "pipette", "headstage", "amplifier"),
+        {
+            **runs("WIRE", "amplifier", "digitizer")[0],
+            "sourcePort": "primary output",
+            "targetPort": "AI0",
+        },
+    ],
 }
 
 
@@ -1433,18 +1472,18 @@ async def test_a_patched_cell_is_stepped_through_voltages(
     """One trace per sweep: a step that grows, a drug from the third on, a drifting access."""
     ctx = authenticated_context
     cell = await _sweeps(ctx, 4)
-    rest = of("RIG_HEADSTAGE", "headstage", voltage=q("-70 mV"))
+    rest = of("HEADSTAGE", "headstage", voltage=q("-70 mV"))
     steps = {"kind": "LINEAR", "axis": "sweep", "start": "-60 mV", "step": "20 mV"}
-    step = of("RIG_HEADSTAGE", "headstage", voltage=steps)
+    step = of("HEADSTAGE", "headstage", voltage=steps)
     solution = {
         "kind": "LIST",
         "axes": ["sweep"],
         "texts": ["ACSF", "ACSF", "TTX", "TTX"],
     }
     root = hold(
-        of("RIG_HEADSTAGE", "headstage", clamp=constant(text="VOLTAGE_CLAMP")),
-        of("RIG_AMPLIFIER", "amplifier", lowPass=q("10 kHz")),
-        of("RIG_BATH", "bath", temperature=q("32 degC"), solution=solution),
+        of("HEADSTAGE", "headstage", clamp=constant(text="VOLTAGE_CLAMP")),
+        of("AMPLIFIER", "amplifier", lowPass=q("10 kHz")),
+        of("BATH", "bath", temperature=q("32 degC"), solution=solution),
         do=[
             loop(
                 "sweep",
@@ -1474,10 +1513,14 @@ async def test_a_patched_cell_is_stepped_through_voltages(
     )
 
     told = await _read(ctx, cell, sweep=2)
-    hardware = told["recordedWith"]["rig"]["hardware"]
-    assert hardware["components"][0]["electrodeType"] == "PATCH_PIPETTE"
-    assert hardware["components"][0]["resistance"] == "5 MΩ"
-    assert hardware["connections"][0] == {"source": "pipette", "target": "headstage"}
+    rig = told["recordedWith"]
+    assert rig["modality"] == "RIG"
+    assert rig["elements"][0]["nominal"]["electrodeType"] == "PATCH_PIPETTE"
+    assert rig["elements"][0]["nominal"]["resistance"] == "5 MΩ"
+    assert rig["edges"][-1]["targetPort"] == "AI0"
+    assert [edge["source"] for edge in rig["edges"]] == [
+        *("cell", "pipette", "headstage", "amplifier")
+    ]
     (readout,) = told["recordingAt"]
     assert readout["part"] == "headstage" and readout["after"] == "10 s"
     assert _held(readout, "bath")["solution"]["text"] == "TTX"
@@ -1506,9 +1549,7 @@ async def test_a_rig_that_cannot_have_recorded_it_is_refused(
     cell = await _sweeps(ctx, 2)
 
     def head(**settings: object) -> dict:
-        return read(
-            "headstage", settings=[of("RIG_HEADSTAGE", "headstage", **settings)]
-        )
+        return read("headstage", settings=[of("HEADSTAGE", "headstage", **settings)])
 
     clamped = constant(text="CURRENT_CLAMP")
     for root, words in (
@@ -1519,10 +1560,8 @@ async def test_a_rig_that_cannot_have_recorded_it_is_refused(
         (read("bath"), "'bath'"),
     ):
         assert words in await _refusal(ctx, cell, recordedWith=RIG, recording=root)
-    bits = {"hardware": {"components": [{"kind": "BATH", "id": "bath", "bits": 16}]}}
-    assert "bits" in await _refusal(
-        ctx, cell, recordedWith={"kind": "RIG", "rig": bits}
-    )
+    bits = {"elements": [{"kind": "ELECTRODE", "id": "tip", "nominal": {"bits": 16}}]}
+    assert "bits" in await _refusal(ctx, cell, recordedWith=bits)
 
 
 # ---- Tables ----

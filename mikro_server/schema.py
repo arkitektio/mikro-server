@@ -50,8 +50,6 @@ from core.types.coords import transformation_types
 from core.types.layers import layer_types
 from core.types.lenses import lens_types
 from core.types.recording import recorded_block_types
-from ctkit.inputs import hardware_union_types as ct_hardware_union_types
-from ctkit.types import hardware_types as ct_hardware_types
 from embeddings.strawberry import scalar_map as embedding_scalars
 from emkit.inputs import hardware_union_types as em_hardware_union_types
 from emkit.types import hardware_types as em_hardware_types
@@ -96,8 +94,6 @@ from mrkit.inputs import (
 from mrkit.types import hardware_types, step_types
 from optikit.path_unions import light_path_union_types
 from recordkit.inputs import recording_union_types
-from rigkit.inputs import hardware_union_types as rig_hardware_union_types
-from rigkit.types import hardware_types as rig_hardware_types
 from visualization import mutations as visualization_mutations
 from visualization import queries as visualization_queries
 
@@ -2045,6 +2041,10 @@ class Mutation:
         resolver=mutations.delete_network_collection,
         description="Delete an existing network collection",
     )
+    create_instrument = mutation(
+        resolver=mutations.create_instrument,
+        description="Store an instrument by its content -- its parts, and what goes between them, whatever sort of machine it is -- so that datasets can be `recordedWith` it: the existing one when the same was stored before",
+    )
     ensure_instrument = mutation(
         resolver=mutations.ensure_instrument,
         description="Store an instrument -- a microscope's optics, alternatives included -- by its content: the existing one when the same optics were stored before. Name it from an optikit state by its `ref`",
@@ -2507,10 +2507,6 @@ schema = Schema(
         *hardware_union_types,
         *em_hardware_types,
         *em_hardware_union_types,
-        *ct_hardware_types,
-        *ct_hardware_union_types,
-        *rig_hardware_types,
-        *rig_hardware_union_types,
         *layer_render_node_types,
         *layer_types,
         *lens_types,

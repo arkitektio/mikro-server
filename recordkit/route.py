@@ -182,8 +182,9 @@ def path_at(
     """The light path of one position: what the light met, each piece as it was set.
 
     Where nothing says which way the light went, everything that could have been in it stays.
-    `roles` are what a source's light was for, where its edges do not say. None: nothing was
-    used there.
+    `roles` are what a source's light was for, where its edges do not say. A `detector` that is
+    not in the path sees no light, an electrode: light goes as far as the sample then. None:
+    nothing was used there.
     """
     elements = [_set(element, settled) for element in recorded.elements]
     edges = list(recorded.edges)
@@ -211,6 +212,8 @@ def path_at(
 
     holder = {held.id: top.id for top in elements for held in _with_held(top)}
     seeing = {detector} if detector is not None else detectors(possible)
+    if detector is not None and not any(one.id == detector for one in recorded.walk()):
+        seeing = {e.id for e in elements if isinstance(_acting(e), (Stage, Sample))}
     ends = frozenset(holder[name] for name in seeing if name in holder)
     lit = _lit(possible, [e.id for e in elements if _acting(e).kind in _SOURCES], ends)
     if lit:

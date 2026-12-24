@@ -51,7 +51,7 @@ from optikit.inputs import OptikitStateInput, OptikitStateInputModel
 from recordkit.blocks import BlockSent
 from recordkit.claims import ClaimSent
 from recordkit.inputs import ClaimInput, RecordedWithInput, RecordingBlockInput
-from recordkit.instruments import RecordedWithSent
+from recordkit.instrument import RecordedWith
 from rigkit.inputs import RigStateInput
 from rigkit.models import RigStateInputModel, RigStateModel
 
@@ -557,14 +557,14 @@ class ScaleInput:
 RECORDING_DESCRIPTION = "How it was recorded: what was held, repeated and read, as a tree of blocks. Its settings are those of the parts of `recordedWith`, each a value over the axes. Leave out what nobody knows; it is not taken to have been off"
 STARTED_AT_DESCRIPTION = "When the recording began, with a time zone. Every time in `recording` counts from here"
 ENDED_AT_DESCRIPTION = "When it was over. Left out: when the last read of the `recording` ended, if it says"
-STATED_DESCRIPTION = "What the machine states about its own doing that is no part's setting: a dose, the angle its light met the sample at, a reconstruction kernel"
-RECORDED_WITH_DESCRIPTION = "What it was recorded with: every part, and how they were connected, once for the whole dataset"
+STATED_DESCRIPTION = "What the machine states about its own doing that is no part's setting: a dose, the angle its light met the sample at, TEM or STEM"
+RECORDED_WITH_DESCRIPTION = "The instrument it was recorded with, once for the whole dataset: a stored one, or its parts and what goes between them"
 
 
 class RecordedInputModel(BaseModel):
     """What is said of how a dataset was recorded."""
 
-    recorded_with: RecordedWithSent | None = None
+    recorded_with: RecordedWith | None = None
     recording: BlockSent | None = None
     started_at: datetime.datetime | None = None
     ended_at: datetime.datetime | None = None

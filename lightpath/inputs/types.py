@@ -1318,7 +1318,9 @@ element_union_types: list[type] = [
 
 # ---- Edge input ----
 @pydantic.input(
-    models.LightEdgeInputModel, description="Input for connecting two optical ports."
+    models.LightEdgeInputModel,
+    name="LightpathGraphEdgeInput",
+    description="Input for connecting two optical ports.",
 )
 class LightEdgeInput:
     id: str | None = strawberry.field(

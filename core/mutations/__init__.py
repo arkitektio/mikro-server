@@ -63,6 +63,7 @@ from .folder import (
 from .instrument import (
     bind_setup_frame,
     clear_setup_hours,
+    create_instrument,
     create_setup,
     create_setup_block,
     delete_setup,

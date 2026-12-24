@@ -2,7 +2,7 @@
 
 import datetime
 from collections.abc import Iterable, Mapping
-from typing import TYPE_CHECKING, Annotated, Any
+from typing import Annotated, Any
 
 import kante
 import strawberry
@@ -13,10 +13,7 @@ from core import models
 from core.logic import light_path as light_path_logic
 from core.logic import recording as recording_logic
 from core.types.array_dataset import Slice
-from ctkit.types import CtRecording, ct_recording
-from emkit.types import EmRecording, em_recording
 from kanne_server import scalars
-from mrkit.types import MrRecording, mr_recording
 from optikit import path_types
 from optikit.path import LightPathModel
 from optikit.path_types import Imaging, LightPath
@@ -24,18 +21,8 @@ from recordkit import blocks, reading, values
 from recordkit import claims as claims_
 from recordkit.blocks import HoldRole
 from recordkit.claims import ClaimKind
-from recordkit.instruments import (
-    CtInstrument,
-    EmInstrument,
-    InstrumentKind,
-    MrInstrument,
-    RigInstrument,
-)
-from recordkit.settings import PartSettings, SettingsKind
-from rigkit.types import RigRecording, rig_recording
-
-if TYPE_CHECKING:
-    from core.types.array_dataset import Part
+from recordkit.parts import InstrumentElementKind
+from recordkit.settings import PartSettings
 
 
 @strawberry.type
@@ -230,86 +217,14 @@ class SettingAt:
     )
 
 
-@kante.django_type(
-    models.RecordedWith,
-    description="What a dataset was recorded with: every part, and how they were connected",
-)
-class RecordedWith:
-    id: strawberry.ID = kante.django_field(description="Its id")
-
-    @kante.django_field(description="What sort of instrument it was")
-    def kind(self, info: Info) -> InstrumentKind:
-        return InstrumentKind(self.kind)
-
-    @kante.django_field(description="The hardware its elements are, by their names")
-    def parts(
-        self, info: Info
-    ) -> list[Annotated["Part", strawberry.lazy("core.types.array_dataset")]]:
-        return list(self.parts.order_by("kind", "key"))
-
-    @kante.django_field(
-        description="Every element the light could meet and every way it could go. No element says how it was set: the `recording` does. Null when no light path recorded it",
-        graphql_type=LightPath | None,
-    )
-    def light_path(self, root: models.RecordedWith, info: Info) -> LightPath | None:
-        path = recording_logic.recorded_path(root)
-        return path and path_types.light_path(path)
-
-    @kante.django_field(
-        description="The MR scanner. Null for any other instrument",
-        graphql_type=MrRecording | None,
-    )
-    def mr(self, root: models.RecordedWith, info: Info) -> MrRecording | None:
-        instrument = recording_logic.instrument_of(root)
-        return (
-            mr_recording(instrument.mr)
-            if isinstance(instrument, MrInstrument)
-            else None
-        )
-
-    @kante.django_field(
-        description="The electron microscope. Null for any other instrument",
-        graphql_type=EmRecording | None,
-    )
-    def em(self, root: models.RecordedWith, info: Info) -> EmRecording | None:
-        instrument = recording_logic.instrument_of(root)
-        return (
-            em_recording(instrument.em)
-            if isinstance(instrument, EmInstrument)
-            else None
-        )
-
-    @kante.django_field(
-        description="The CT scanner. Null for any other instrument",
-        graphql_type=CtRecording | None,
-    )
-    def ct(self, root: models.RecordedWith, info: Info) -> CtRecording | None:
-        instrument = recording_logic.instrument_of(root)
-        return (
-            ct_recording(instrument.ct)
-            if isinstance(instrument, CtInstrument)
-            else None
-        )
-
-    @kante.django_field(
-        description="The electrophysiology rig. Null for any other instrument",
-        graphql_type=RigRecording | None,
-    )
-    def rig(self, root: models.RecordedWith, info: Info) -> RigRecording | None:
-        instrument = recording_logic.instrument_of(root)
-        return (
-            rig_recording(instrument.rig)
-            if isinstance(instrument, RigInstrument)
-            else None
-        )
-
-
 @strawberry.type(description="One part's settings, as a block held them")
 class HeldSettings:
     part: strawberry.ID = strawberry.field(
         description="The part's id in `recordedWith`"
     )
-    kind: SettingsKind = strawberry.field(description="What kind of part it is")
+    kind: InstrumentElementKind = strawberry.field(
+        description="What kind of part it is"
+    )
     settings: list[StatedSetting] = strawberry.field(
         description="How it was set. Empty: only that it was used, a laser that was on"
     )
@@ -362,7 +277,7 @@ class RecordedBlock:
         description="Only at these positions; empty: at all"
     )
     at: AxisValue | None = strawberry.field(
-        description="When it began, counted from the start of what is around it. Of an MR sequence's pulses and readouts, the middle. Null: nobody said"
+        description="When it began, counted from the start of what is around it. Of the pulses and readouts of a coil or a gradient, the middle. Null: nobody said"
     )
 
 
@@ -658,7 +573,9 @@ class HeldAt:
     part: strawberry.ID = strawberry.field(
         description="The part's id in `recordedWith`"
     )
-    kind: SettingsKind = strawberry.field(description="What kind of part it is")
+    kind: InstrumentElementKind = strawberry.field(
+        description="What kind of part it is"
+    )
     relation: reading.HeldRelation = strawberry.field(
         description="How it stands to the read"
     )
@@ -673,7 +590,7 @@ class HeldAt:
     )
     role: HoldRole | None = strawberry.field(description="What it was for")
     until_read: scalars.Duration | None = strawberry.field(
-        description="From when it began to when the read did, the first time. On an MR scanner from middle to middle, and of the reads an image was calculated from, to the one of the middle of the frequencies: of an EXCITATION that is TE, and an INVERSION's less that is TI. Negative: it began after the read. Null: nobody said"
+        description="From when it began to when the read did, the first time. For pulses and echoes from middle to middle, and of the reads an image was calculated from, to the one of the middle of the frequencies: of an EXCITATION that is TE, and an INVERSION's less that is TI. Negative: it began after the read. Null: nobody said"
     )
 
 
@@ -761,7 +678,7 @@ def recording_at(
         return []
     placed, found = recording_logic.readouts_at(recording, at)
     recorded = recording_logic.recorded_with_of(dataset)
-    path = recorded and recording_logic.recorded_path(recorded)
+    path = recorded and light_path_logic.read_path(recorded)
 
     def moment(seconds: float | None) -> datetime.datetime | None:
         if seconds is None or recording.started_at is None:

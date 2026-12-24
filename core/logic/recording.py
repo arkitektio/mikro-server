@@ -1,7 +1,6 @@
 """What a dataset was recorded with, and its recording: stored once, read anywhere.
 
-`RecordedWith` has the parts: every way the light could go, or a scanner and what it could play.
-The recording says what was held, repeated and read, each value over the dataset's axes. What
+Its instrument has the parts, and everything that could go between them. The recording says what was held, repeated and read, each value over the dataset's axes. What
 held at one position, and which way the light went there, is worked out on reading
 (:mod:`recordkit.reading`, :mod:`recordkit.route`).
 """
@@ -20,7 +19,6 @@ from optikit.path import (
     LightPathModel,
     LightRole,
     PathElementKind,
-    Sample,
     StatedPinhole,
     StatedPixelSize,
     StatedTrust,
@@ -37,14 +35,17 @@ from recordkit.blocks import (
     stored_block,
 )
 from recordkit.claims import Claim, ClaimKind, check_claims
-from recordkit.instruments import (
-    Instrument,
-    LightPathInstrument,
+from recordkit.instrument import (
+    InstrumentModel,
+    RecordedWith,
+    is_stored,
+    path_kind,
     stored_instrument,
 )
+from recordkit.parts import Kind
 from recordkit.reading import HeldPart, HeldRelation, Readout, readouts
 from recordkit.route import path_at
-from recordkit.settings import MODE, SOURCES, SettingsKind, Settled, settle
+from recordkit.settings import MODE, SOURCES, Settled, settle
 from recordkit.values import (
     Answer,
     Extent,
@@ -56,24 +57,21 @@ from recordkit.values import (
 
 if TYPE_CHECKING:
     from authentikate.models import Organization
+    from django.contrib.auth.models import AbstractBaseUser
 
 #: What an instrument makes: an array, or a table with a row per event.
 Recorded = models.ArrayDataset | models.TableDataset
 
 
-def instrument_of(recorded: models.RecordedWith) -> Instrument:
-    """What a dataset was recorded with, as its kind's own model."""
-    return stored_instrument(recorded.kind, recorded.content)
-
-
-def recorded_with_of(dataset: Recorded) -> models.RecordedWith | None:
-    """What a dataset was recorded with; None when nobody said."""
-    return getattr(dataset, "recorded_with", None)
-
-
 def recording_of(dataset: Recorded) -> models.Recording | None:
     """A dataset's recording; None when nobody said anything of it."""
     return getattr(dataset, "recording", None)
+
+
+def recorded_with_of(dataset: Recorded) -> models.Instrument | None:
+    """What a dataset was recorded with; None when nobody said."""
+    recording = recording_of(dataset)
+    return None if recording is None else recording.instrument
 
 
 def _of(dataset: Recorded) -> dict[str, Any]:
@@ -103,7 +101,7 @@ def record(
     organization: "Organization",
     dataset: Recorded,
     *,
-    recorded_with: Instrument | None = None,
+    recorded_with: RecordedWith | None = None,
     recording: AnyBlock | None = None,
     started_at: datetime.datetime | None = None,
     ended_at: datetime.datetime | None = None,
@@ -121,19 +119,21 @@ def record(
         return
     assert_acquired(dataset)
     with transaction.atomic():
-        if recorded_with is not None:
-            _record_with(organization, dataset, recorded_with)
         row = models.Recording.objects.select_for_update().filter(
             **_of(dataset)
         ).first() or models.Recording(stated=[])
         for name, value in _of(dataset).items():
             setattr(row, name, value)  # which is also what the dataset now reads
+        instrument = None
+        if recorded_with is not None:
+            row.instrument, instrument = _instrument(
+                organization, recorded_with, getattr(dataset, "creator", None)
+            )
         for name, value in said.items():
             setattr(row, name, value)
         if row.started_at and row.ended_at and row.ended_at < row.started_at:
             raise ValueError("`endedAt` is not before `startedAt`.")
-        can = recorded_with.choices() if recorded_with is not None else {}
-        lookups = _check(organization, dataset, row, can)
+        lookups = _check(organization, dataset, row, instrument)
         row.save()
         models.RecordingLookup.objects.filter(recording=row).delete()
         models.RecordingLookup.objects.bulk_create(
@@ -142,68 +142,43 @@ def record(
     derived.request(dataset)
 
 
-def _record_with(
-    organization: "Organization", dataset: Recorded, instrument: Instrument
-) -> None:
-    """Store the parts a dataset was recorded with, and their connections."""
-    axes = dataset.extent
-    for axis in instrument.axes():
-        if axis not in axes:
-            raise ValueError(
-                f"`recordedWith` names axis {axis!r}, but '{dataset.name}' has {list(axes)}."
-            )
-    held, parts = instrument.held, []
-    if isinstance(instrument, LightPathInstrument):
-        _only_what_was_there(instrument.light_path)
-        held, parts = light_path_logic.register_parts(
-            organization, instrument.light_path
-        )
-    row, _ = models.RecordedWith.objects.update_or_create(
-        **_of(dataset),
-        defaults={"kind": instrument.held_as.value, "content": _dump(held)},
-    )
-    row.parts.set(parts)
-    for name, value in _of(dataset).items():
-        setattr(row, name, value)
-
-
-def _only_what_was_there(path: LightPathModel) -> None:
-    """Refuse a setting, what came of one, or what the sample is, among the parts."""
-    if path.stated:
+def _instrument(
+    organization: "Organization",
+    recorded_with: RecordedWith,
+    creator: "AbstractBaseUser | None",
+) -> tuple[models.Instrument, InstrumentModel]:
+    """The stored instrument that was said to have recorded it, and as it was sent."""
+    made_of = recorded_with.made_of
+    if made_of is not None:
+        row = light_path_logic.store_instrument(organization, made_of, creator)
+        return row, made_of
+    named = recorded_with.instrument or ""
+    row = models.Instrument.objects.filter(
+        organization=organization, pk=named if named.isdigit() else None
+    ).first()
+    if row is None:
+        raise ValueError(f"There is no instrument {named}.")
+    if not is_stored(row.graph):
         raise ValueError(
-            "The light path has something `stated`, but `recordedWith` only says what was there: a PIXEL_SIZE or a PINHOLE_AIRY is `stated` on a HOLD or a READ of the `recording`, or on all of it."
+            f"Instrument {named} is of the older sort that a state names: say what recorded this in `elements` and `edges`."
         )
-    for element in path.walk():
-        if isinstance(element, Sample) and (element.label or element.identifiers):
-            raise ValueError(
-                f"The sample {element.id!r} is where the light went, not what it was: that is said by what `measures` the dataset."
-            )
-        if getattr(element, "config", None) is not None:
-            raise ValueError(
-                f"Element {element.id!r} has a `config`, but `recordedWith` only says what was there: say how it was set in the `recording`."
-            )
-    for edge in path.edges:
-        for name in ("incidence", "thickness", "field"):
-            if getattr(edge, name) is not None:
-                raise ValueError(
-                    f"The edge {edge.source} -> {edge.target} has a `{name}`, but `recordedWith` only says what was there: what the machine says the light did at the sample is `stated`."
-                )
+    return row, stored_instrument(row.graph)
 
 
 def _check(
     organization: "Organization",
     dataset: Recorded,
     row: models.Recording,
-    can: Mapping[str, Mapping[str, frozenset[str]]],
+    instrument: InstrumentModel | None,
 ) -> list[models.ArrayDataset]:
     """Hold everything said of a dataset together; the datasets its values are read from.
 
-    `can` is what was sent of what settings may name. What a part says by itself refuses
-    nothing: others share it, and somebody may still correct it.
+    `instrument` is what was sent. One that is stored left what its parts are sold as to them, and
+    that refuses nothing: others share a part, and somebody may still correct it.
     """
-    recorded = recorded_with_of(dataset)
-    instrument = None if recorded is None else instrument_of(recorded)
-    kinds = dict(instrument.named()) if instrument else {}
+    if instrument is None and row.instrument is not None:
+        instrument = stored_instrument(row.instrument.graph)
+    kinds = instrument.named() if instrument else {}
     extent, measured = dataset.extent, _measured(dataset)
     claims = [Claim.model_validate(claim) for claim in row.stated]
     for claim in claims:
@@ -224,7 +199,7 @@ def _check(
             placed,
             extent,
             kinds,
-            {**instrument.choices(), **can},
+            instrument.choices(),
             instrument.listening(),
             instrument.refuse,
             claims,
@@ -280,7 +255,10 @@ def blocks_of(recording: models.Recording) -> list[Placed]:
     """A recording's blocks, as listed; none when only its times or claims are known."""
     if recording.root is None:
         return []
-    return place(stored_block(recording.root), recording.container.extent)
+    placed = place(stored_block(recording.root), recording.container.extent)
+    if recording.instrument is None:
+        return placed
+    return stored_instrument(recording.instrument.graph).centre(placed)
 
 
 def claims_of(recording: models.Recording) -> list[Claim]:
@@ -325,26 +303,20 @@ def readouts_at(
     """The recording's blocks, and every read that made one position."""
     dataset, placed = recording.container, blocks_of(recording)
     position = _position(dataset, placed, at)
-    recorded = recorded_with_of(dataset)
-    centred = recorded is not None and instrument_of(recorded).centred
     return placed, readouts(
         placed,
         position,
         dataset.extent,
-        centred=centred,
         stated=claims_of(recording),
     )
 
 
-def recorded_path(recorded: models.RecordedWith) -> LightPathModel | None:
-    """Everything the light could meet, and what it is sold as. None: no light path recorded it."""
-    instrument = instrument_of(recorded)
-    if not isinstance(instrument, LightPathInstrument):
-        return None
-    path, parts = instrument.light_path, light_path_logic.parts_of(recorded)
-    for element in path.walk():
-        light_path_logic.fill(element, parts)
-    return path
+#: The kind of part an element of a light path is.
+_KIND = {
+    PathElementKind(path_kind(kind)): kind
+    for kind in Kind
+    if path_kind(kind) in set(PathElementKind)
+}
 
 
 def lit_path(
@@ -367,6 +339,11 @@ def lit_path(
         if one.relation is HeldRelation.PARALLEL and one.gives_light
     }
     lit = {one.part for one in shining + earlier}
+    blind = readout.part is not None and all(
+        element.id != readout.part for element in path.walk()
+    )
+    if blind and not lit:
+        return None  # read by a coil or an electrode, and no light was on
     #: Said to have given light somewhere, and so dark where it is not said to.
     sources = {
         settings.part
@@ -389,7 +366,7 @@ def lit_path(
     for element in path.walk():
         if element.kind is PathElementKind.SAMPLE:
             continue  # where the light went, and no part of the instrument
-        kind = SettingsKind(element.kind.value)
+        kind = _KIND[element.kind]
         settled[element.id] = own = settle(kind, answers.get(element.id, {}))
         if kind in SOURCES and element.id in sources:
             own.on = element.id in lit or (None if element.id in perhaps else False)

@@ -6,13 +6,8 @@ import strawberry
 from pydantic import BaseModel
 from strawberry.experimental import pydantic
 
-from core.input_unions import (
-    parse_union_member,
-    prose_errors,
-    union_memberships,
-)
+from core.input_unions import parse_union_member, prose_errors, union_memberships
 from devicekit.inputs import (
-    BasisInput,
     ComponentGroupInput,
     ComponentStateInput,
     ConnectionInput,
@@ -21,7 +16,7 @@ from devicekit.inputs import (
     SettingInput,
 )
 from kanne_server import scalars as kanne_scalars
-from mrkit import hardware, models, recorded, train
+from mrkit import hardware, models, train
 from mrkit.hardware import CoilType, HardwareKind
 from mrkit.models import AcquisitionKind, ScanningSequence
 from mrkit.nucleus import Nucleus
@@ -86,10 +81,6 @@ class HardwareInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Its serial number"
     )
-    basis: list[BasisInput] | None = strawberry.field(
-        default=None,
-        description="How some of what it is, is known. What it does not name, the part or its maker says",
-    )
     field_strength: kanne_scalars.MagneticFluxDensity | None = strawberry.field(
         default=None,
         description="(MAGNET) Its field, e.g. '3 T'. A state's `fieldStrength` must be this one's",
@@ -135,8 +126,8 @@ class HardwareInput:
         """The member `kind` selects, strictly."""
         supplied = {name: getattr(self, name) for name in _HARDWARE_WIRE_FIELDS}
         data = {name: value for name, value in supplied.items() if value is not None}
-        for name in data.keys() & {"settings", "basis"}:
-            data[name] = [item.to_pydantic() for item in data[name]]
+        if "settings" in data:
+            data["settings"] = [item.to_pydantic() for item in data["settings"]]
         return parse_union_member(
             dict(hardware.HARDWARE_MEMBERS), data, noun="MR component"
         )
@@ -176,10 +167,6 @@ class ScannerInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Its serial number"
     )
-    basis: list[BasisInput] | None = strawberry.field(
-        default=None,
-        description="How some of what it is, is known. What it does not name, the part or its maker says",
-    )
 
 
 @_part(HardwareKind.MAGNET, "MrMagnetInput")
@@ -195,10 +182,6 @@ class MagnetInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Its serial number"
-    )
-    basis: list[BasisInput] | None = strawberry.field(
-        default=None,
-        description="How some of what it is, is known. What it does not name, the part or its maker says",
     )
     field_strength: kanne_scalars.MagneticFluxDensity | None = strawberry.field(
         default=None,
@@ -223,10 +206,6 @@ class GradientInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Its serial number"
     )
-    basis: list[BasisInput] | None = strawberry.field(
-        default=None,
-        description="How some of what it is, is known. What it does not name, the part or its maker says",
-    )
     max_amplitude: kanne_scalars.GenericQuantity | None = strawberry.field(
         default=None, description="The strongest gradient per axis, e.g. '45 mT/m'"
     )
@@ -249,10 +228,6 @@ class CoilInput:
     serial_number: str | None = strawberry.field(
         default=None, description="Its serial number"
     )
-    basis: list[BasisInput] | None = strawberry.field(
-        default=None,
-        description="How some of what it is, is known. What it does not name, the part or its maker says",
-    )
     coil_type: CoilType | None = strawberry.field(
         default=None, description="How it is built"
     )
@@ -270,46 +245,6 @@ class CoilInput:
     )
 
 
-@_part(HardwareKind.TABLE, "MrTableInput")
-class TableInput:
-    kind: HardwareKind = strawberry.field(description="The discriminator")
-    id: strawberry.ID = strawberry.field(
-        description="Its id in the instrument, authored, e.g. 'table'"
-    )
-    label: str | None = strawberry.field(default=None, description="A display label")
-    manufacturer: str | None = strawberry.field(default=None, description="Its maker")
-    model: str | None = strawberry.field(
-        default=None, description="The maker's model name"
-    )
-    serial_number: str | None = strawberry.field(
-        default=None, description="Its serial number"
-    )
-    basis: list[BasisInput] | None = strawberry.field(
-        default=None,
-        description="How some of what it is, is known. What it does not name, the part or its maker says",
-    )
-
-
-@_part(HardwareKind.SHIM, "MrShimInput")
-class ShimInput:
-    kind: HardwareKind = strawberry.field(description="The discriminator")
-    id: strawberry.ID = strawberry.field(
-        description="Its id in the instrument, authored, e.g. 'shim'"
-    )
-    label: str | None = strawberry.field(default=None, description="A display label")
-    manufacturer: str | None = strawberry.field(default=None, description="Its maker")
-    model: str | None = strawberry.field(
-        default=None, description="The maker's model name"
-    )
-    serial_number: str | None = strawberry.field(
-        default=None, description="Its serial number"
-    )
-    basis: list[BasisInput] | None = strawberry.field(
-        default=None,
-        description="How some of what it is, is known. What it does not name, the part or its maker says",
-    )
-
-
 @_part(HardwareKind.CUSTOM, "MrCustomComponentInput")
 class CustomComponentInput:
     kind: HardwareKind = strawberry.field(description="The discriminator")
@@ -323,10 +258,6 @@ class CustomComponentInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Its serial number"
-    )
-    basis: list[BasisInput] | None = strawberry.field(
-        default=None,
-        description="How some of what it is, is known. What it does not name, the part or its maker says",
     )
     custom_kind: str = strawberry.field(
         description="What it is, e.g. 'shim insert' or 'field camera'"
@@ -345,8 +276,6 @@ hardware_union_types = [
     MagnetInput,
     GradientInput,
     CoilInput,
-    TableInput,
-    ShimInput,
     CustomComponentInput,
 ]
 
@@ -729,19 +658,4 @@ class MrStateInput:
     devices: list[DeviceStateInput] = strawberry.field(
         default_factory=list,
         description="The recorded per-device states: the scanner, its coils, the gradient system",
-    )
-
-
-# ---- What a dataset was recorded with ----
-
-
-@prose_errors
-@pydantic.input(
-    recorded.MrRecordingModel,
-    name="MrRecordingInput",
-    description="The MR scanner a dataset was recorded with. What it played is in the `recording`: a pulse is a HOLD of the transmit coil, an echo a READ of the receive coil, a repetition a LOOP, and a RECONSTRUCTION is around what the image was calculated from",
-)
-class MrRecordingInput:
-    hardware: MrHardwareInput = strawberry.field(
-        description="The scanner's parts: what the `recording` holds and reads. A file that names no coils still had one that transmitted and one that received",
     )

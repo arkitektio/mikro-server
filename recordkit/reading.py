@@ -24,7 +24,8 @@ from recordkit.blocks import (
     said,
 )
 from recordkit.claims import Claim, ClaimKind
-from recordkit.settings import PartSettings, SettingsKind
+from recordkit.parts import InstrumentElementKind
+from recordkit.settings import PartSettings
 from recordkit.values import Answer, Extent
 
 
@@ -50,7 +51,7 @@ class HeldPart:
 
     block: int
     part: str
-    kind: SettingsKind
+    kind: InstrumentElementKind
     relation: HeldRelation
     gives_light: bool
     #: Less those a block inside it held differently for the whole read.
@@ -112,7 +113,6 @@ def readouts(
     position: Mapping[str, int],
     dataset: Extent,
     *,
-    centred: bool = False,
     stated: Iterable[Claim] = (),
 ) -> list[Readout]:
     """Every read that made a position, and what was held for it.
@@ -122,7 +122,7 @@ def readouts(
     overall = [*_stated(None, stated, position, dataset, HeldRelation.AROUND)]
     around = {one.index: frozenset(outer.index for outer in one.up()) for one in placed}
     return [
-        _readout(one, position, dataset, around, centred, overall)
+        _readout(one, position, dataset, around, overall)
         for one in placed
         if isinstance(one.block, Read) and not one.described and _there(one, position)
     ]
@@ -140,21 +140,20 @@ def _readout(
     position: Mapping[str, int],
     dataset: Extent,
     around: Mapping[int, frozenset[int]],
-    centred: bool,
     overall: list[StatedPart],
 ) -> Readout:
     block = here.block
     assert isinstance(block, Read)
-    end = began(here, position, last=True, centred=centred)
+    end = began(here, position, last=True)
     lasting = lasted(here, position)
     told = said(here)
-    held, stated = _closest(chain(_held(here, position, centred), overall), around)
+    held, stated = _closest(chain(_held(here, position), overall), around)
     return Readout(
         read=here,
         part=block.part,
         held=held,
         stated=stated,
-        start=began(here, position, centred=centred),
+        start=began(here, position),
         end=None if end is None or lasting is None else end + lasting,
         duration=_answer(here, position),
         needs=tuple(
@@ -215,9 +214,7 @@ def _closest(
     return kept, stated
 
 
-def _held(
-    read: Placed, position: Mapping[str, int], centred: bool
-) -> Iterator[HeldPart | StatedPart]:
+def _held(read: Placed, position: Mapping[str, int]) -> Iterator[HeldPart | StatedPart]:
     """What was held for a read, the closest to it first."""
     block = read.block
     assert isinstance(block, Read)
@@ -226,11 +223,9 @@ def _held(
     for outer in read.up():
         for sibling in outer.inside:
             if sibling is not inner:
-                yield from _beside(
-                    sibling, inner, outer, position, read, looped, centred
-                )
+                yield from _beside(sibling, inner, outer, position, read, looped)
         if isinstance(outer.block, Hold):
-            since = _until(None, read, outer, position, position, centred)
+            since = _until(None, read, outer, position, position)
             yield from _parts(outer, outer.block, position, HeldRelation.AROUND, since)
         inner, looped = outer, looped or isinstance(outer.block, Loop)
 
@@ -286,7 +281,6 @@ def _until(
     outer: Placed,
     there: Mapping[str, int],
     position: Mapping[str, int],
-    centred: bool,
 ) -> float | None:
     """How long after a hold began the read did, the first time; both are in `outer`.
 
@@ -297,24 +291,22 @@ def _until(
     middle = _middle(read, outer, position)
     if middle is None:
         return None
-    reading = _moment(read, middle, outer, centred)
+    reading = _moment(read, middle, outer)
     if reading is None:
         return None
     if hold is None:
         return reading
-    if centred and hold.block.at is None:
+    if hold.centred and hold.block.at is None:
         # Times are counted from the excitation; that another pulse comes first says no time.
         if getattr(hold.block, "role", None) is not HoldRole.EXCITATION:
             return None
-    held = _moment(hold, there, outer, centred)
+    held = _moment(hold, there, outer)
     return None if held is None else reading - held
 
 
-def _moment(
-    here: Placed, position: Mapping[str, int], since: Placed, centred: bool
-) -> float | None:
-    start = began(here, position, since=since, centred=centred)
-    if start is None or not centred:
+def _moment(here: Placed, position: Mapping[str, int], since: Placed) -> float | None:
+    start = began(here, position, since=since)
+    if start is None or not here.centred:
         return start
     return start + (lasted(here, position) or 0) / 2
 
@@ -348,7 +340,6 @@ def _beside(
     position: Mapping[str, int],
     read: Placed,
     looped: bool,
-    centred: bool,
 ) -> Iterator[HeldPart | StatedPart]:
     """What was held in a block next to the one the read is in."""
     how = getattr(outer.block, "how", BlockOrder.UNKNOWN)
@@ -378,12 +369,12 @@ def _beside(
         elif how is BlockOrder.UNKNOWN:
             relation = HeldRelation.UNKNOWN
         elif looped or _hidden_between(here, outer):
-            relation = _by_time(here, read, outer, position, centred)
+            relation = _by_time(here, read, outer, position)
         else:
             relation = HeldRelation.TOGETHER
         since = None
         if not _hidden_between(here, outer):
-            since = _until(here, read, outer, there, position, centred)
+            since = _until(here, read, outer, there, position)
         yield from _parts(here, block, there, relation, since)
 
 
@@ -402,15 +393,14 @@ def _by_time(
     read: Placed,
     outer: Placed,
     position: Mapping[str, int],
-    centred: bool,
 ) -> HeldRelation:
     """How two stand that run side by side, one of them repeating: by their times."""
     if _hidden_between(hold, outer):
         return HeldRelation.PARALLEL
     spans = []
     for one in (hold, read):
-        start = began(one, position, since=outer, centred=centred)
-        end = began(one, position, last=True, since=outer, centred=centred)
+        start = began(one, position, since=outer)
+        end = began(one, position, last=True, since=outer)
         lasting = lasted(one, position)
         if start is None or end is None or lasting is None:
             return HeldRelation.PARALLEL

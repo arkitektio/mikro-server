@@ -2,14 +2,70 @@
 
 Two inputs say how an array dataset came to be.
 
-- `recordedWith` is what was there: a light path with every part and every way the light could go,
-  an MR scanner, an electron microscope, a CT scanner or an electrophysiology rig. It says nothing
-  about how anything was set.
+- `recordedWith` is what was there: one instrument, as its parts and what goes between them. It says
+  nothing about how anything was set.
 - `recording` is what happened, as a tree of blocks. With `startedAt`, `endedAt`, and in `stated`
   what the machine says it all came to, such as a dose.
 
 Both are about the instrument, and only about it. What was measured is said once, by the specimen that
 `measures` the dataset.
+
+## One instrument, whatever goes through it
+
+A microscope, an MR scanner, an electron microscope, a CT scanner and a patch-clamp rig are all told the
+same way: a list of `elements`, and `edges` that say what goes from one to the next.
+
+```graphql
+mutation {
+  createInstrument(input: {
+    name: "Widefield 1"
+    elements: [
+      { kind: LASER, id: "blue", nominal: { wavelength: "488 nm" } }
+      { kind: BEAM_SPLITTER, id: "dichroic" }
+      { kind: OBJECTIVE, id: "objective", nominal: { magnification: 60, numericalAperture: 1.4 } }
+      { kind: STAGE, id: "stage", holds: ["sample"] }
+      { kind: SAMPLE, id: "sample" }
+      { kind: CAMERA, id: "camera" }
+    ]
+    edges: [
+      { kind: LIGHT, source: "blue", target: "dichroic", roles: [EXCITATION] }
+      { kind: LIGHT, source: "dichroic", target: "objective", roles: [EXCITATION], via: REFLECTED }
+      { kind: LIGHT, source: "objective", target: "sample", roles: [EXCITATION] }
+      { kind: LIGHT, source: "sample", target: "objective", roles: [EMISSION] }
+      { kind: LIGHT, source: "objective", target: "dichroic", roles: [EMISSION] }
+      { kind: LIGHT, source: "dichroic", target: "camera", roles: [EMISSION], via: TRANSMITTED }
+      { kind: WIRE, source: "camera", target: "blue" }      # the camera switches the laser
+    ]
+  }) { id }
+}
+```
+
+Datasets then name it, `recordedWith: { instrument: "12" }`, or say its `elements` and `edges` themselves.
+Both come to the same: an instrument is stored once, so parts that were told before are the instrument that
+is there already. It never changes. A dataset that was given the wrong one is given another.
+
+| `kind` of an edge | What goes along it | Leaves | Enters |
+| --- | --- | --- | --- |
+| `LIGHT` | light, with its `roles` | `LASER`, `LAMP`, the sample | all optics, `CAMERA`, `DETECTOR`, the sample |
+| `ELECTRON` | an electron beam | `ELECTRON_SOURCE`, the sample | `ELECTRON_LENS`, `APERTURE`, `CORRECTOR` …, `CAMERA`, `DETECTOR` |
+| `ION` | an ion beam | `ION_COLUMN` | the sample |
+| `XRAY` | X-rays | `XRAY_TUBE`, the sample | `FILTER`, `APERTURE`, `DETECTOR`, the sample |
+| `RADIO` | radio waves | a `COIL`, the sample | the sample, a `COIL` |
+| `FIELD` | a magnetic field | `MAGNET`, `GRADIENT`, `SHIM` | the sample |
+| `WIRE` | an electric signal: what an electrode picked up, or a trigger | anything | anything |
+
+- **An edge its ends cannot have is refused**: light into a coil, a wire from a camera to the sample. `CUSTOM`
+  takes and sends anything.
+- **The sample is an element** of its own, and edges go to it. What it is on or in `holds` it: a `STAGE`, a
+  `BATH`, a `GANTRY`, one in the other. The gantry of a CT also holds the tube and the detector.
+- **The parts of a changer** are listed like all others, and its `slots` name them. Edges name the changer.
+- **Between a coil and the sample one edge is enough**, either way around.
+- **A kind says what a part is, not which machine it is in.** The table of a scanner is a `STAGE`, and what
+  runs a scanner or an electron microscope as a whole is its `CONSOLE`.
+
+So a microscope in the bore of an MR scanner is one instrument, whose light and radio waves meet in one
+sample. What each of them made is a dataset of its own. Both name the instrument, and with the same
+`startedAt` their recordings are on one clock.
 
 ## It is a record, not a program
 
@@ -59,9 +115,9 @@ spin echo's 90° and 180° each stand on their own pulse:
 
 ```graphql
 do: [
-  { kind: HOLD, role: EXCITATION, settings: [{ kind: MR_COIL, part: "body" }]
+  { kind: HOLD, role: EXCITATION, settings: [{ kind: COIL, part: "body" }]
     stated: [{ kind: FLIP_ANGLE, part: "body", value: { kind: CONSTANT, quantity: "90 deg" } }] }
-  { kind: HOLD, role: REFOCUSING, settings: [{ kind: MR_COIL, part: "body" }]
+  { kind: HOLD, role: REFOCUSING, settings: [{ kind: COIL, part: "body" }]
     stated: [{ kind: FLIP_ANGLE, part: "body", value: { kind: CONSTANT, quantity: "180 deg" } }] }
 ]
 ```
@@ -73,7 +129,7 @@ do: [
 - **A `PIXEL_SIZE` or a `PINHOLE_AIRY`** is what `imaging` is calculated with. One that is `knownBy: MEASURED`
   wins over what the light path comes to; any other only fills a gap. They are of a detector and of a
   pinhole, and refused of anything else.
-- **The `SAMPLE` in a light path** is where the light went. It has an id, and no name and no settings. What was
+- **The `SAMPLE`** is where things went to. It has an id, and no name and no settings. What was
   kept around it, such as 37 °C, is the stage's.
 
 ## How it is known, and why
@@ -303,17 +359,16 @@ the arrival time of a photon after its pulse, is a value and needs no block.
 Whoever knows how a microscope is recorded knows the others. The blocks, the values and the rules above
 are the same, and there is only one question to ask of an instrument: which part does what.
 
-| | Light path | Electron microscope | CT | Electrophysiology rig | MR scanner |
+| | Light microscope | Electron microscope | CT | Electrophysiology rig | MR scanner |
 | --- | --- | --- | --- | --- | --- |
-| The parts | `elements` | `hardware.components` | `hardware.components` | `hardware.components` | `hardware.components` |
-| What it probes with | `LASER`, `LAMP` | `SOURCE`, `ION_COLUMN` | `TUBE` | `STIMULATOR`, or the clamp of a `HEADSTAGE` or `AMPLIFIER` | a `COIL` that transmits |
-| What moves or shapes that | `SCANNER`, `FILTER`, `MODULATOR` … | `LENS`, `APERTURE`, `ENERGY_FILTER` … | `GANTRY`, `FILTER` | | `GRADIENT`, `SHIM` |
-| Where the sample is | `STAGE` | `STAGE` | `TABLE` | `BATH` | `TABLE` |
-| What makes data (`READ`) | `DETECTOR`, `CCD` | `DETECTOR` | `DETECTOR` | `ELECTRODE`, `HEADSTAGE`, `AMPLIFIER` | a `COIL` that receives |
+| What it probes with | `LASER`, `LAMP` | `ELECTRON_SOURCE`, `ION_COLUMN` | `XRAY_TUBE` | `STIMULATOR`, or the clamp of a `HEADSTAGE` or `AMPLIFIER` | a `COIL` that transmits |
+| What moves or shapes that | `SCANNER`, `FILTER`, `MODULATOR` … | `ELECTRON_LENS`, `APERTURE`, `ENERGY_FILTER` … | `GANTRY`, `FILTER` | | `GRADIENT`, `SHIM` |
+| Where the sample is | `STAGE` | `STAGE` | `STAGE` | `BATH` | `STAGE` |
+| What makes data (`READ`) | `DETECTOR`, `CAMERA` | `DETECTOR`, `CAMERA` | `DETECTOR` | `ELECTRODE`, `HEADSTAGE`, `AMPLIFIER` | a `COIL` that receives |
+| Its `ACQUISITION_MODE` | | TEM, STEM, SEM | axial, spiral | | |
 | A `ROUTINE` of it | autofocus | eucentric height, coma alignment | air calibration | seal test | shim, frequency adjustment |
 
-The kind of a part's settings is the kind of the part, with the instrument before it: a `TUBE` takes
-`CT_TUBE`. The light path has no prefix, and neither has `CUSTOM` anywhere.
+The kind of a part's settings is the kind of the part.
 
 ### An MR scan, for who knows a microscope
 
@@ -322,10 +377,10 @@ being on for a moment. As with light, the `role` of a hold says what it was for.
 
 | Microscope | MR scanner |
 | --- | --- |
-| `HOLD` of a `LASER` with its `power`, `role: EXCITATION` | `HOLD` of a `MR_COIL`, its `FLIP_ANGLE` in `stated`, `role: EXCITATION` |
+| `HOLD` of a `LASER` with its `power`, `role: EXCITATION` | `HOLD` of a `COIL`, its `FLIP_ANGLE` in `stated`, `role: EXCITATION` |
 | the same with `role: DEPLETION` | the same with `role: REFOCUSING`, `INVERSION`, `FAT_SUPPRESSION` … |
-| `HOLD` of a `MODULATOR` | `HOLD` of a `MR_GRADIENT` with its `strength`, its `B_VALUE` in `stated`, `role: DIFFUSION` |
-| `READ` of a `CCD`, its `duration` the exposure | `READ` of a `MR_COIL`, its `at` the echo time |
+| `HOLD` of a `MODULATOR` | `HOLD` of a `GRADIENT` with its `strength`, its `B_VALUE` in `stated`, `role: DIFFUSION` |
+| `READ` of a `CAMERA`, its `duration` the exposure | `READ` of a `COIL`, its `at` the echo time |
 | `LOOP` over `t` with `every` | `LOOP` with `every`, the repetition time |
 
 What an MR scanner reads is no pixel but a line of frequencies, so its reads are in a
@@ -344,12 +399,12 @@ What an MR scanner reads is no pixel but a line of frequencies, so its reads are
     how: IN_TURN
     do: [
       { kind: HOLD, role: INVERSION, at: { kind: CONSTANT, quantity: "0 ms" }
-        settings: [{ kind: MR_COIL, part: "body" }] }
+        settings: [{ kind: COIL, part: "body" }] }
       { kind: LOOP, over: [{ axis: "kz" }], how: IN_TURN
         at: { kind: CONSTANT, quantity: "284 ms" }, every: { kind: CONSTANT, quantity: "7 ms" }
         do: [
           { kind: HOLD, role: EXCITATION, at: { kind: CONSTANT, quantity: "0 ms" }
-            settings: [{ kind: MR_COIL, part: "body" }]
+            settings: [{ kind: COIL, part: "body" }]
             stated: [{ kind: FLIP_ANGLE, part: "body", value: { kind: CONSTANT, quantity: "9 deg" } }] }
           { kind: READ, part: "head", gives: ["kx"], at: { kind: CONSTANT, quantity: "3 ms" } }
         ] }
@@ -378,7 +433,8 @@ What an MR scanner reads is no pixel but a line of frequencies, so its reads are
   (`reversed`) are of the raw axis; the echo train length is its `size`, the echo spacing the `every` of
   its loop; how many slices were excited at once is the `MULTIBAND_FACTOR` its pulse states, and the slices
   then share their `starts`.
-- **`at` is the middle** of a pulse or an echo, since that is what TE and TI are counted to.
+- **`at` is the middle** of a pulse or an echo, since that is what TE and TI are counted to. That comes with
+  the coil and the gradients: a camera beside them began its exposure at its `at`.
 - **Several pulses of one coil** are in turn, or say when each was. Two that are only said to have run
   together are refused: a coil has one flip angle at a time.
 - **How long a pulse was** is rarely in a header. Leave its `duration` out.

@@ -939,9 +939,10 @@ class SetupBlock(models.Model):
 class Instrument(models.Model):
     """An instrument, stored once by content.
 
-    OPTICAL is a light path (:mod:`lightpath`); MR, CT, EM and RIG are component graphs
-    (:mod:`devicekit`). Content is immutable: changed hardware is a new instrument. ``name``
-    is a label, not content. A state of its modality names it by ``ref``.
+    One that a recording names is told in parts, whatever sort of machine it is
+    (:mod:`recordkit.instrument`). One that a state names by ``ref`` is a light path when OPTICAL
+    (:mod:`lightpath`), and a component graph when MR, CT, EM or RIG (:mod:`devicekit`). Content is
+    immutable: changed hardware is a new instrument. ``name`` is a label, not content.
     """
 
     id: int
@@ -960,10 +961,10 @@ class Instrument(models.Model):
         max_length=20,
         choices=enums.InstrumentModalityChoices.choices,
         default=enums.InstrumentModalityChoices.OPTICAL,
-        help_text="OPTICAL (a light path), MR, CT, EM or RIG (a component graph)",
+        help_text="OPTICAL (a light path), MR, CT, EM or RIG (a component graph), OTHER when it is several at once, or none",
     )
     graph = models.JSONField(
-        help_text="Its light path, or for MR, CT, EM and RIG its components, connections and groups"
+        help_text="Its parts and what goes between them; of one a state names, its light path, or its components, connections and groups"
     )
     name = models.CharField(
         max_length=1000,
@@ -1117,65 +1118,6 @@ class Part(models.Model):
         ]
 
 
-class RecordedWith(models.Model):
-    """What a dataset was recorded with: every part, and how they were connected.
-
-    Said once per dataset. How each part was set is in the :class:`Recording`, so nothing here
-    says which filter was in the beam or how strong a laser was.
-    """
-
-    id: int
-
-    dataset = models.OneToOneField(
-        ArrayDataset,
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name="recorded_with",
-        help_text="The array dataset it recorded. Null: a table",
-    )
-    dataset_id: int | None
-    table = models.OneToOneField(
-        "TableDataset",
-        on_delete=models.CASCADE,
-        null=True,
-        blank=True,
-        related_name="recorded_with",
-        help_text="The table it recorded, a row per event. Null: an array dataset",
-    )
-    table_id: int | None
-    kind = models.CharField(
-        max_length=20,
-        help_text="What sort of instrument it is, and so what `content` holds: LIGHT_PATH",
-    )
-    content = models.JSONField(
-        help_text="Its parts and how they were connected, without any setting"
-    )
-    parts = models.ManyToManyField(
-        Part,
-        related_name="recorded",
-        blank=True,
-        help_text="The hardware its elements are, by their identifiers",
-    )
-
-    class Meta:
-        """Meta options."""
-
-        constraints = [
-            models.CheckConstraint(
-                condition=Q(dataset__isnull=True) ^ Q(table__isnull=True),
-                name="recorded_with_has_one_container",
-            )
-        ]
-
-    @property
-    def container(self) -> "ArrayDataset | TableDataset":
-        """The array or the table it is of."""
-        container = self.dataset or self.table
-        assert container is not None
-        return container
-
-
 class Recording(models.Model):
     """How a dataset was recorded: what was held, repeated and read, and when.
 
@@ -1203,6 +1145,15 @@ class Recording(models.Model):
         help_text="The table it is of. Null: an array dataset",
     )
     table_id: int | None
+    instrument = models.ForeignKey(
+        Instrument,
+        on_delete=models.RESTRICT,
+        null=True,
+        blank=True,
+        related_name="recordings",
+        help_text="What it was recorded with. Several recordings can share one. Null when nobody said",
+    )
+    instrument_id: int | None
     root = models.JSONField(
         null=True,
         blank=True,

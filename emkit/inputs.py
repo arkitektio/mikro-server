@@ -6,7 +6,6 @@ from strawberry.experimental import pydantic
 
 from core.input_unions import parse_union_member, prose_errors, union_member_input
 from devicekit.inputs import (
-    BasisInput,
     ComponentGroupInput,
     ComponentStateInput,
     ConnectionInput,
@@ -14,8 +13,7 @@ from devicekit.inputs import (
     DeviceStateInput,
     SettingInput,
 )
-from devicekit.models import DetectorMode
-from emkit import hardware, models, recorded
+from emkit import hardware, models
 from emkit.hardware import (
     Aberration,
     DetectorType,
@@ -53,10 +51,6 @@ class HardwareInput:
     )
     serial_number: str | None = strawberry.field(
         default=None, description="Its serial number"
-    )
-    basis: list[BasisInput] | None = strawberry.field(
-        default=None,
-        description="How some of what it is, is known. What it does not name, the part or its maker says",
     )
     emitter: EmitterType | None = strawberry.field(
         default=None, description="(SOURCE) How it frees its electrons"
@@ -99,10 +93,6 @@ class HardwareInput:
         default=None,
         description="(DETECTOR) The physical pixel on the chip, e.g. '5 um'. Not the image's pixel size: that is an edge",
     )
-    modes: list[DetectorMode] | None = strawberry.field(
-        default=None,
-        description="(DETECTOR) The modes it can work in. One: it can only ever work in that. Empty: not stated",
-    )
     max_tilt: kanne_scalars.Angle | None = strawberry.field(
         default=None, description="(STAGE) How far it tilts, e.g. '70 deg'"
     )
@@ -128,8 +118,8 @@ class HardwareInput:
         """The member `kind` selects, strictly."""
         supplied = {name: getattr(self, name) for name in _WIRE_FIELDS}
         data = {name: value for name, value in supplied.items() if value is not None}
-        for name in data.keys() & {"settings", "basis"}:
-            data[name] = [item.to_pydantic() for item in data[name]]
+        if "settings" in data:
+            data["settings"] = [item.to_pydantic() for item in data["settings"]]
         return parse_union_member(
             dict(hardware.HARDWARE_MEMBERS), data, noun="EM component"
         )
@@ -366,22 +356,4 @@ class EmStateInput:
     )
     devices: list[DeviceStateInput] = strawberry.field(
         default_factory=list, description="The recorded per-device states"
-    )
-
-
-# ---- What a dataset was recorded with ----
-
-
-@prose_errors
-@pydantic.input(
-    recorded.EmRecordingModel,
-    name="EmRecordingInput",
-    description="The electron microscope a dataset was recorded with. How it was set -- voltage, defocus, tilt, which aperture was in -- is in the `recording`, and what the specimen was is said by what `measures` the dataset",
-)
-class EmRecordingInput:
-    hardware: EmHardwareInput = strawberry.field(
-        description="Its parts, in the order the beam meets them"
-    )
-    mode: Mode | None = strawberry.field(
-        default=None, description="How the beam met the specimen"
     )

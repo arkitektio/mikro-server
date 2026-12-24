@@ -158,6 +158,8 @@ def parse_union_member(
 
 def camel_field(name: str) -> str:
     """A pydantic field name as the SDL spells it, for a message the client can act on."""
+    if name.isupper():
+        return name  # a member of a union, by its kind
     head, *tail = name.split("_")
     return head + "".join(part.title() for part in tail)
 

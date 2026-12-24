@@ -4,7 +4,6 @@ import strawberry
 from strawberry.experimental import pydantic
 
 from devicekit.types import (
-    Basis,
     ComponentGroup,
     ComponentState,
     Connection,
@@ -12,7 +11,7 @@ from devicekit.types import (
     Setting,
 )
 from kanne_server import scalars as kanne_scalars
-from mrkit import hardware, models, recorded, train
+from mrkit import hardware, models, train
 from mrkit.hardware import CoilType, HardwareKind
 from mrkit.models import AcquisitionKind, ScanningSequence
 from mrkit.nucleus import Nucleus
@@ -53,9 +52,6 @@ class HardwarePart:
     manufacturer: str | None = strawberry.field(description="Its maker")
     model: str | None = strawberry.field(description="The maker's model name")
     serial_number: str | None = strawberry.field(description="Its serial number")
-    basis: list[Basis] | None = strawberry.field(
-        description="How some of what it is, is known. What it does not name, the part or its maker says"
-    )
 
 
 @pydantic.type(
@@ -118,24 +114,6 @@ class Coil(HardwarePart):
 
 
 @pydantic.type(
-    hardware.TableModel, name="MrTable", description="What moves the subject through"
-)
-class Table(HardwarePart):
-    id: strawberry.ID
-    pass
-
-
-@pydantic.type(
-    hardware.ShimModel,
-    name="MrShim",
-    description="The coils that even out the static field",
-)
-class Shim(HardwarePart):
-    id: strawberry.ID
-    pass
-
-
-@pydantic.type(
     hardware.CustomHardwareModel,
     name="MrCustomComponent",
     description="A part no other kind fits. It may have done any step",
@@ -154,7 +132,7 @@ class CustomComponent(HardwarePart):
 
 
 #: Selected through the interface, so the schema must be told of them.
-hardware_types = [Scanner, Magnet, Gradient, Coil, Table, Shim, CustomComponent]
+hardware_types = [Scanner, Magnet, Gradient, Coil, CustomComponent]
 
 
 @pydantic.type(
@@ -363,19 +341,4 @@ class MrStateGraph:
     )
     devices: list[DeviceState] = strawberry.field(
         default_factory=list, description="The recorded per-device states"
-    )
-
-
-# ---- What a dataset was recorded with ----
-
-
-@strawberry.type(description="The MR scanner")
-class MrRecording:
-    hardware: MrHardware = strawberry.field(description="The scanner's parts")
-
-
-def mr_recording(model: recorded.MrRecordingModel) -> MrRecording:
-    """A recorded scanner, as GraphQL reads it."""
-    return MrRecording(
-        hardware=MrHardware.from_pydantic(model.hardware),  # pyright: ignore[reportAttributeAccessIssue]
     )

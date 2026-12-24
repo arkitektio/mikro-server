@@ -515,9 +515,8 @@ def _facts(
         stated: set[int] = set()
         of = {"dataset": "dataset_id", "tabledataset": "table_id"}.get(kind)
         if of is not None:
-            for said in (models.RecordedWith, models.Recording):
-                rows_of = said.objects.filter(**{f"{of}__in": pks})
-                stated.update(rows_of.values_list(of, flat=True))
+            rows_of = models.Recording.objects.filter(**{f"{of}__in": pks})
+            stated.update(rows_of.values_list(of, flat=True))
         for row in rows:
             fields = {
                 name: value

@@ -238,17 +238,17 @@ async def test_a_part_keeps_how_it_is_known(
         }
         query = """
             mutation State($input: StateRecordingInput!) {
-                stateRecording(input: $input) { recordedWith { lightPath { elements {
+                stateRecording(input: $input) { recordedWith { elements {
                     nominal { pulseWidth basis { of knownBy reason } }
-                } } } }
+                } } }
             }
         """
         said = {
             "dataset": str(dataset.pk),
-            "recordedWith": {"kind": "LIGHT_PATH", "lightPath": path},
+            "recordedWith": path,
         }
         told = await _run(ctx, query, {"input": said})
-        (element,) = told["stateRecording"]["recordedWith"]["lightPath"]["elements"]
+        (element,) = told["stateRecording"]["recordedWith"]["elements"]
         return element["nominal"]
 
     first = await laser("first", pulseWidth="650 ps", basis=[guess])

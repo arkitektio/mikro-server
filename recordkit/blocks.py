@@ -38,7 +38,7 @@ from pydantic import (
 
 from optikit.path import said as as_sent
 from recordkit.claims import Claim, check_claims
-from recordkit.settings import PartSettings, Settings, SettingsKind, check
+from recordkit.settings import PartSettings, Settings, check
 from recordkit.values import (
     AxisValue,
     Bounds,
@@ -402,6 +402,8 @@ class Placed:
     steps: list["Placed"] = field(default_factory=list)
     #: Whether it is only told of: a step of a routine, or in one.
     described: bool = False
+    #: Whether its `at` says its middle, as a pulse's and an echo's do. Its instrument knows.
+    centred: bool = False
 
     def walk(self) -> Iterator["Placed"]:
         """Itself and what ran in it, as listed. The steps of a routine did not: they are how it worked."""
@@ -750,7 +752,7 @@ def _check_one(
     elif isinstance(block, Routine):
         held = [*block.found]
     for settings in held:
-        part, kind = settings.part, SettingsKind(settings.about).value
+        part, kind = settings.part, settings.about.value
         if kinds.get(part) != kind:
             has = f"is a {kinds[part]}" if part in kinds else "is not one of them"
             raise ValueError(
@@ -902,20 +904,19 @@ def began(
     *,
     last: bool = False,
     since: Placed | None = None,
-    centred: bool = False,
 ) -> float | None:
     """When a block began, in seconds from the recording's start; None when nobody said.
 
     Of a loop the data does not show, or one over a raw axis the position leaves out, in its
     first turn, or the `last`. `since` counts from a
-    block around it instead. `centred`: the `at` of what has a duration says its middle.
+    block around it instead.
     """
     block, parent = here.block, here.parent
     if since is None and isinstance(block, Read) and block.measured_at is not None:
         return _seconds(block.measured_at, position, here.extent)
     if block.at is not None:
         offset = _seconds(block.at, position, here.around)
-        if offset is not None and centred and isinstance(block, Hold | Read):
+        if offset is not None and here.centred:
             offset -= (lasted(here, position) or 0) / 2
     else:
         # One that ran once is only told of: that it is listed first does not say when it began.
@@ -923,7 +924,7 @@ def began(
         offset = 0.0 if known else None
     if offset is None or parent is None or parent is since:
         return offset
-    around = began(parent, position, last=last, since=since, centred=centred)
+    around = began(parent, position, last=last, since=since)
     turn = _turn(parent, position, last) if around is not None else None
     return None if around is None or turn is None else around + turn + offset
 
@@ -1021,10 +1022,10 @@ def _counted(here: Placed, axes: list[str], position: Mapping[str, int]) -> int 
     return turn
 
 
-def over(placed: list[Placed], *, centred: bool = False) -> float | None:
+def over(placed: list[Placed]) -> float | None:
     """When the last read ended, in seconds from the recording's start; None unless all say."""
     ends = [
-        _latest(here, centred=centred)
+        _latest(here)
         for here in placed
         if isinstance(here.block, Read) and not here.described
     ]
@@ -1032,7 +1033,7 @@ def over(placed: list[Placed], *, centred: bool = False) -> float | None:
     return max(known) if known and len(known) == len(ends) else None
 
 
-def _latest(read: Placed, *, centred: bool) -> float | None:
+def _latest(read: Placed) -> float | None:
     """The end of a read's last readout."""
     # Nobody knows the last turn of a loop over an axis without an end.
     if any(endless(read.extent[axis]) for axis in read.looped if axis in read.extent):
@@ -1053,7 +1054,7 @@ def _latest(read: Placed, *, centred: bool) -> float | None:
     latest = None
     for there in product(*(read.extent[axis] for axis in listed)):
         at = {**position, **dict(zip(listed, there, strict=True))}
-        start = began(read, at, last=True, centred=centred)
+        start = began(read, at, last=True)
         lasting = lasted(read, at)
         if start is None or lasting is None:
             return None

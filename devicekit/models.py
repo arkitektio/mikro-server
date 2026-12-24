@@ -29,6 +29,18 @@ class DetectorMode(str, Enum):
     CHANGES = "CHANGES"
 
 
+@strawberry.enum(
+    description="How a detector turns what hits it into a signal. DIRECT_ELECTRON: Electrons hit the chip itself. SCINTILLATOR_CAMERA: A screen makes light of them, which a camera sees. SCINTILLATOR: The same, read as one. SEMICONDUCTOR: What hits it frees charges in it. FILM: It blackens. FLAT_PANEL: A large plate of pixels, for X-rays"
+)
+class DetectorType(str, Enum):
+    DIRECT_ELECTRON = "DIRECT_ELECTRON"
+    SCINTILLATOR_CAMERA = "SCINTILLATOR_CAMERA"
+    SCINTILLATOR = "SCINTILLATOR"
+    SEMICONDUCTOR = "SEMICONDUCTOR"
+    FILM = "FILM"
+    FLAT_PANEL = "FLAT_PANEL"
+
+
 def only_mode(modes: Iterable[DetectorMode] | None) -> DetectorMode | None:
     """The mode of a detector that has no other; None when it has, or nobody said."""
     known = set(modes or ())

@@ -12,10 +12,13 @@ from pydantic import BaseModel
 from core.input_unions import input_reading, union_member_input
 from optikit import inputs, path
 
+#: The inputs of what a piece is sold as and was set to, by their strict models.
+PUBLISHED: dict[type[BaseModel], Any] = {}
+
 
 def _elements() -> list[type]:
     """One member per element kind, each with the nominal values and settings of its own."""
-    parts: dict[type[BaseModel], Any] = {}
+    parts: dict[type[BaseModel], Any] = PUBLISHED
     made: dict[str, type] = {}
     members = get_args(get_args(path.Element)[0])
     # A stage holds a sample, so the sample's comes first.

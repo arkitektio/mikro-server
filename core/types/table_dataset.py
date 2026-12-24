@@ -15,6 +15,7 @@ from core.inputs.coords import CoordinateInput, at_map
 from core.logic import compositions
 from core.logic import file_link as file_link_logic
 from core.logic import graph as graph_logic
+from core.logic import recording as recording_logic
 from core.types._shared import (
     DESCRIPTORS_DESCRIPTION,
     OrgScoped,
@@ -31,13 +32,13 @@ if TYPE_CHECKING:
     # Only for the lazy annotation on the file-link fields below; importing it at runtime
     # would be a cycle, since `core.types.file_link` references this module in return.
     # And again: `core.types.array_dataset` is imported after this module.
-    from core.types.array_dataset import CoordinateAnchor, TableLens
+    from core.types.array_dataset import CoordinateAnchor, Instrument, TableLens
     from core.types.coords import NetworkCollection, Resident
     from core.types.file_link import FileLink
 
     # Same reason: `core.types.folder` imports this module for the layer types.
     from core.types.folder import Folder
-    from core.types.recording import ReadoutAt, RecordedWith, Recording
+    from core.types.recording import ReadoutAt, Recording
     from core.types.visualization import Visualization
 
 
@@ -237,15 +238,15 @@ class TableDataset(OrgScoped):
         return self.spec
 
     @kante.django_field(
-        description="What it was recorded with: every part, and how they were connected. Null when nobody said, and on a table computed from other data: ask what it was computed from",
+        description="The instrument it was recorded with: every part, and what goes between them. Others can be recorded with it too. Null when nobody said, and on a table computed from other data: ask what it was computed from",
         graphql_type=Optional[  # noqa: UP045 -- a string cannot `|`
-            Annotated["RecordedWith", strawberry.lazy("core.types.recording")]
+            Annotated["Instrument", strawberry.lazy("core.types.array_dataset")]
         ],
     )
     def recorded_with(
         self, root: models.TableDataset, info: Info
-    ) -> models.RecordedWith | None:
-        return getattr(root, "recorded_with", None)
+    ) -> models.Instrument | None:
+        return recording_logic.recorded_with_of(root)
 
     @kante.django_field(
         description="How it was recorded: what was held, repeated and read, and when. Null when nobody said",

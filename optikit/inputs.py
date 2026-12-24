@@ -5,7 +5,14 @@ from pydantic import model_validator
 from strawberry.experimental import pydantic
 
 from devicekit.inputs import BasisInput, DeviceStateInput, SettingInput
-from devicekit.models import DetectorMode
+from devicekit.models import DetectorMode, DetectorType
+from devicekit.nominal import (
+    Aberration,
+    CoilType,
+    ColumnPosition,
+    ElectrodeType,
+    EmitterType,
+)
 from kanne_server import scalars as kanne_scalars
 from lightpath.inputs.models import LightpathGraphInputModel
 from lightpath.inputs.types import (
@@ -14,6 +21,7 @@ from lightpath.inputs.types import (
     Pose3DInput,
     SpectrumInput,
 )
+from mrkit.nucleus import Nucleus
 from optikit import models
 from optikit.path import (
     CurveKind,
@@ -232,7 +240,7 @@ class PartIdentifierInput:
 
 
 @strawberry.input(
-    description="What a piece is sold as. Only the fields its kind has: LASER and LAMP wavelength/bandwidth/pulseWidth/repetitionRate/tunable/lampType; LENS focalLength/numericalAperture/magnification; OBJECTIVE magnification/designTubeLength/numericalAperture/immersion/workingDistance; FILTER bands; BEAM_SPLITTER reflects; WAVEPLATE retardance; PHASE_PLATE retardance/vortexCharge; DISPERSER lineSpacing/freeSpectralRange; DETECTOR elements/modes; CCD pixelSize/width/height/modes; every kind basis"
+    description="What a piece is sold as. Only the fields its kind has: LASER and LAMP wavelength/bandwidth/pulseWidth/repetitionRate/tunable/lampType; LENS focalLength/numericalAperture/magnification; OBJECTIVE magnification/designTubeLength/numericalAperture/immersion/workingDistance; FILTER bands/material/thickness; BEAM_SPLITTER reflects; WAVEPLATE retardance; PHASE_PLATE retardance/vortexCharge; DISPERSER lineSpacing/freeSpectralRange; DETECTOR elements/modes/detectorType/pixelSize/rows; CCD and CAMERA pixelSize/width/height/modes/detectorType; the other kinds of an instrument's parts as their own inputs say; every kind basis"
 )
 class NominalInput:
     wavelength: kanne_scalars.Length | None = strawberry.field(
@@ -257,7 +265,7 @@ class NominalInput:
         default=None, description="e.g. 'halogen', 'led'"
     )
     focal_length: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="A lens' focal length"
+        default=None, description="A lens' focal length, of glass or an electron lens"
     )
     numerical_aperture: float | None = strawberry.field(
         default=None, description="Numerical aperture"
@@ -283,7 +291,7 @@ class NominalInput:
         default=None, description="The fraction a splitter reflects, 0-1"
     )
     pixel_size: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="A camera's physical pixel, unbinned"
+        default=None, description="A camera's or detector's physical pixel, unbinned"
     )
     width: int | None = strawberry.field(default=None, description="Pixels across")
     height: int | None = strawberry.field(default=None, description="Pixels down")
@@ -308,6 +316,126 @@ class NominalInput:
     modes: list[DetectorMode] | None = strawberry.field(
         default=None,
         description="The modes a detector or camera can work in. One: it can only ever work in that",
+    )
+    detector_type: DetectorType | None = strawberry.field(
+        default=None,
+        description="How a detector or camera turns what hits it into a signal",
+    )
+    rows: int | None = strawberry.field(
+        default=None,
+        description="How many rows of pixels a CT scanner's detector has",
+    )
+    material: str | None = strawberry.field(
+        default=None,
+        description="What an electron source's tip, an X-ray tube's anode or a filter's sheet is of, e.g. 'W'",
+    )
+    thickness: kanne_scalars.Length | None = strawberry.field(
+        default=None,
+        description="How thick a filter's sheet is",
+    )
+    diameter: kanne_scalars.Length | None = strawberry.field(
+        default=None,
+        description="The diameter of an aperture's hole",
+    )
+    column: ColumnPosition | None = strawberry.field(
+        default=None,
+        description="Where in an electron column it acts, or for an aperture: which lens it belongs to",
+    )
+    emitter: EmitterType | None = strawberry.field(
+        default=None,
+        description="How an electron source frees its electrons",
+    )
+    energy_spread: kanne_scalars.GenericQuantity | None = strawberry.field(
+        default=None,
+        description="The width of the beam's energies, e.g. '0.7 eV'",
+    )
+    spherical_aberration: kanne_scalars.Length | None = strawberry.field(
+        default=None,
+        description="An electron lens's Cs, e.g. '2.7 mm'",
+    )
+    chromatic_aberration: kanne_scalars.Length | None = strawberry.field(
+        default=None,
+        description="An electron lens's Cc",
+    )
+    corrects: list[Aberration] | None = strawberry.field(
+        default=None,
+        description="What a corrector takes away",
+    )
+    in_column: bool | None = strawberry.field(
+        default=None,
+        description="Whether an energy filter is in the column, and not behind it",
+    )
+    species: str | None = strawberry.field(
+        default=None,
+        description="The ions a column sends, e.g. 'Ga'",
+    )
+    field_strength: kanne_scalars.MagneticFluxDensity | None = strawberry.field(
+        default=None,
+        description="A magnet's field, e.g. '3 T'",
+    )
+    bore: kanne_scalars.Length | None = strawberry.field(
+        default=None,
+        description="How wide a magnet's or a gantry's opening is",
+    )
+    max_amplitude: kanne_scalars.GenericQuantity | None = strawberry.field(
+        default=None,
+        description="The strongest gradient per axis, e.g. '45 mT/m'",
+    )
+    max_slew_rate: kanne_scalars.GenericQuantity | None = strawberry.field(
+        default=None,
+        description="How fast a gradient rises, e.g. '200 T/m/s'",
+    )
+    coil_type: CoilType | None = strawberry.field(
+        default=None,
+        description="How a coil is built",
+    )
+    transmits: bool | None = strawberry.field(
+        default=None,
+        description="Whether a coil sends pulses. Null: not stated",
+    )
+    receives: bool | None = strawberry.field(
+        default=None,
+        description="Whether a coil hears echoes. Null: not stated",
+    )
+    channels: int | None = strawberry.field(
+        default=None,
+        description="How many channels a coil receives with",
+    )
+    nuclei: list[Nucleus] | None = strawberry.field(
+        default=None,
+        description="The nuclei a coil is tuned to",
+    )
+    electrode_type: ElectrodeType | None = strawberry.field(
+        default=None,
+        description="What sort of electrode it is",
+    )
+    resistance: kanne_scalars.ElectricalResistance | None = strawberry.field(
+        default=None,
+        description="An electrode's resistance in the bath, before it was sealed, e.g. '5 Mohm'",
+    )
+    contacts: int | None = strawberry.field(
+        default=None,
+        description="How many contacts an electrode has",
+    )
+    filling: str | None = strawberry.field(
+        default=None,
+        description="What a pipette is filled with, as the lab names it",
+    )
+    bits: int | None = strawberry.field(
+        default=None,
+        description="How finely a digitizer reads, e.g. 16",
+    )
+    max_tilt: kanne_scalars.Angle | None = strawberry.field(
+        default=None,
+        description="How far a stage tilts, e.g. '70 deg'",
+    )
+    cryo: bool | None = strawberry.field(
+        default=None,
+        description="Whether a stage is cooled for frozen specimens. Null: not stated",
+    )
+    specs: list[SettingInput] | None = strawberry.field(
+        default=None,
+        description="What a CUSTOM part is sold as, under the maker's own names",
     )
     basis: list[BasisInput] | None = strawberry.field(
         default=None,

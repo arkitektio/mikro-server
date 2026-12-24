@@ -10,7 +10,7 @@ import hashlib
 import json
 from collections.abc import Iterable, Iterator
 from enum import Enum
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, get_args
 
 import strawberry
 from pydantic import (
@@ -25,7 +25,7 @@ from pydantic import (
 )
 
 from devicekit.known import Grounded
-from devicekit.models import DetectorMode, SettingModel, canonical
+from devicekit.models import DetectorMode, DetectorType, SettingModel, canonical
 from kanne_server import quantities
 from lightpath.objects.models import Pose3DModel, SpectrumModel, Surfaces
 
@@ -92,6 +92,8 @@ class ObjectiveNominal(_Nominal):
 
 class FilterNominal(_Nominal):
     bands: list[SpectrumModel] | None = None
+    material: str | None = None  # 'Al', 'Cu': a sheet X-rays go through
+    thickness: quantities.Length | None = None
 
 
 class SplitterNominal(_Nominal):
@@ -103,11 +105,15 @@ class CameraNominal(_Nominal):
     width: int | None = None
     height: int | None = None
     modes: Modes | None = None
+    detector_type: DetectorType | None = None
 
 
 class DetectorNominal(_Nominal):
     elements: Annotated[int, Field(ge=1)] | None = None  # 32: an Airyscan
     modes: Modes | None = None
+    detector_type: DetectorType | None = None
+    pixel_size: quantities.Length | None = None  # physical, of one with pixels
+    rows: Annotated[int, Field(ge=1)] | None = None  # 64: of a CT scanner's
 
 
 class WaveplateNominal(_Nominal):
@@ -456,6 +462,12 @@ Element = Annotated[
     | Changer,
     Field(discriminator="kind"),
 ]
+
+#: Each kind's strict member, by its kind.
+ELEMENT_BY_KIND: dict[str, type[_Element]] = {
+    member.model_fields["kind"].default.value: member
+    for member in get_args(get_args(Element)[0])
+}
 
 #: What a part of each kind can be sold as; a kind not listed has no nominal values.
 NOMINAL_BY_KIND: dict[str, type[_Nominal]] = {

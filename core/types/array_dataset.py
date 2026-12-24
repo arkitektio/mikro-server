@@ -28,6 +28,7 @@ from core.logic import instrument as instrument_logic
 from core.logic import light_path as light_path_logic
 from core.logic import lineage as lineage_logic
 from core.logic import phasor as phasor_logic
+from core.logic import recording as recording_logic
 from core.logic import regions as regions_logic
 from core.logic import scene as scene_logic
 from core.logic.sizes import array_dataset_size_bytes
@@ -94,7 +95,6 @@ from optikit import path_types
 from optikit.flat import flat_state
 from optikit.models import OptikitStateModel, engaged_path
 from optikit.path import (
-    NOMINAL_BY_KIND,
     Changer,
     LightPathModel,
     OpticsModel,
@@ -102,6 +102,14 @@ from optikit.path import (
 )
 from optikit.path_types import Imaging, LightPath, Nominal, PartOptics, SeenSlot
 from optikit.types import OptikitStateGraph
+from recordkit.instrument import is_stored
+from recordkit.parts import NOMINAL_BY_PART_KIND
+from recordkit.types import (
+    InstrumentEdge,
+    InstrumentElement,
+    instrument_edges,
+    instrument_elements,
+)
 from rigkit.models import RigStateModel
 from rigkit.types import RigStateGraph
 
@@ -115,7 +123,7 @@ if TYPE_CHECKING:
 
     # Same reason: `core.types.folder` imports this module for the layer/scene types.
     from core.types.folder import File, Folder
-    from core.types.recording import ReadoutAt, RecordedWith, Recording
+    from core.types.recording import ReadoutAt, Recording
     from core.types.sparse_dataset import SparseDataset
     from core.types.table_dataset import ColumnSummary, TableDataset
 
@@ -366,15 +374,13 @@ class ArrayDataset(OrgScoped):
     )
 
     @kante.django_field(
-        description="What it was recorded with: every part, and how they were connected. Null when nobody said, and on data computed from other data: ask what it was computed from",
-        graphql_type=Optional[  # noqa: UP045 -- a string cannot `|`
-            Annotated["RecordedWith", strawberry.lazy("core.types.recording")]
-        ],
+        description="The instrument it was recorded with: every part, and what goes between them. Others can be recorded with it too. Null when nobody said, and on data computed from other data: ask what it was computed from",
+        graphql_type=Optional["Instrument"],
     )
     def recorded_with(
         self, root: models.ArrayDataset, info: Info
-    ) -> models.RecordedWith | None:
-        return getattr(root, "recorded_with", None)
+    ) -> models.Instrument | None:
+        return recording_logic.recorded_with_of(root)
 
     @kante.django_field(
         description="How it was recorded: what was held, repeated and read, and when. Null when nobody said",
@@ -975,7 +981,7 @@ class ValueHistogram:
     filters=filters.InstrumentFilter,
     ordering=order.InstrumentOrder,
     pagination=True,
-    description="An instrument, stored once by content. OPTICAL: a microscope's light path, every element (alternatives included), the edges light can take and the groups of which one is engaged (`graph`). MR, CT, EM, RIG: a scanner's, electron microscope's or rig's components, their wiring and groups (`deviceGraph`). The content is immutable, the name is a label; a state of its modality names it by `ref` and says how it was set",
+    description="An instrument, stored once by content. One that datasets are `recordedWith` is its `elements` and the `edges` between them, whatever sort of machine it is. One that a state names by `ref` is older. OPTICAL: a microscope's light path, every element (alternatives included), the edges light can take and the groups of which one is engaged (`graph`). MR, CT, EM, RIG: a scanner's, electron microscope's or rig's components, their wiring and groups (`deviceGraph`). The content is immutable, the name is a label; a state of its modality names it by `ref` and says how it was set",
 )
 class Instrument(OrgScoped):
     """An instrument, stored once by content."""
@@ -985,7 +991,7 @@ class Instrument(OrgScoped):
         description="`sha256:` of its canonical JSON: the same hardware always gets the same ref"
     )
     modality: enums.InstrumentModality = kante.django_field(
-        description="OPTICAL (a light path, `graph`), or MR, CT, EM, RIG (components, `deviceGraph`)"
+        description="What sort of machine it is, by its parts: OTHER when it is several at once, or none"
     )
     name: str | None = kante.django_field(
         description="What the facility calls it (`updateInstrument`). Not part of its content"
@@ -1015,18 +1021,48 @@ class Instrument(OrgScoped):
         return instrument_logic.in_use(root)[1]
 
     @kante.django_field(
-        description="Its light path: elements, edges and groups. Empty unless OPTICAL",
+        description="Its parts: what a `recording` sets and reads. Empty for one that states name",
+        graphql_type=list[InstrumentElement],
+    )
+    def elements(self, root: models.Instrument, info: Info) -> list[InstrumentElement]:
+        if not is_stored(root.graph):
+            return []
+        return instrument_elements(light_path_logic.read_instrument(root))
+
+    @kante.django_field(
+        description="What goes between its parts: light, electrons, X-rays, radio waves, fields and wires. Empty for one that states name",
+        graphql_type=list[InstrumentEdge],
+    )
+    def edges(self, root: models.Instrument, info: Info) -> list[InstrumentEdge]:
+        if not is_stored(root.graph):
+            return []
+        return instrument_edges(light_path_logic.read_instrument(root))
+
+    @kante.django_field(
+        description="Which machine it is as a whole, as far as a file said",
+        graphql_type=list[path_types.PartIdentifier],
+    )
+    def identifiers(
+        self, root: models.Instrument, info: Info
+    ) -> list[path_types.PartIdentifier]:
+        if not is_stored(root.graph):
+            return []
+        return light_path_logic.read_instrument(root).identifiers  # pyright: ignore[reportReturnType]
+
+    @kante.django_field(
+        description="(OPTICAL, named by states) Its light path: elements, edges and groups. Empty for any other",
         graphql_type=LightpathGraph,
     )
     def graph(self, root: models.Instrument, info: Info) -> LightpathGraphModel:
-        if root.modality != enums.InstrumentModality.OPTICAL.value:
+        optical = root.modality == enums.InstrumentModality.OPTICAL.value
+        if not optical or is_stored(root.graph):
             return LightpathGraphModel()
         if light_path_logic.is_path(root):
             return light_path_logic.graph_of(root)
         return LightpathGraphModel(**root.graph)
 
     @kante.django_field(
-        description="What the light goes through, where it was stored as a light path; how it was set is each state's. Null otherwise",
+        description="What the light goes through; how it was set is each state's or recording's. Null when no light does, or it was stored as a `graph`",
         graphql_type=LightPath | None,
     )
     def light_path(self, root: models.Instrument, info: Info) -> LightPath | None:
@@ -1034,13 +1070,14 @@ class Instrument(OrgScoped):
         return None if path is None else path_types.light_path(path)
 
     @kante.django_field(
-        description="Its components, connections and groups. Null when OPTICAL",
+        description="(MR, CT, EM, RIG, named by states) Its components, connections and groups. Null for any other",
         graphql_type=DeviceGraph | None,
     )
     def device_graph(
         self, root: models.Instrument, info: Info
     ) -> DeviceGraphModel | None:
-        if root.modality == enums.InstrumentModality.OPTICAL.value:
+        optical = root.modality == enums.InstrumentModality.OPTICAL.value
+        if optical or is_stored(root.graph):
             return None
         return DeviceGraphModel(**root.graph)
 
@@ -1051,7 +1088,8 @@ class Instrument(OrgScoped):
     def mr_hardware(
         self, root: models.Instrument, info: Info
     ) -> MrHardwareModel | None:
-        if root.modality != enums.InstrumentModality.MR.value:
+        ours = root.modality == enums.InstrumentModality.MR.value
+        if not ours or is_stored(root.graph):
             return None
         graph = device_graph(root.graph)
         return graph if isinstance(graph, MrHardwareModel) else None
@@ -1063,13 +1101,14 @@ class Instrument(OrgScoped):
     def em_hardware(
         self, root: models.Instrument, info: Info
     ) -> EmHardwareModel | None:
-        if root.modality != enums.InstrumentModality.EM.value:
+        ours = root.modality == enums.InstrumentModality.EM.value
+        if not ours or is_stored(root.graph):
             return None
         graph = em_device_graph(root.graph)
         return graph if isinstance(graph, EmHardwareModel) else None
 
     @kante.django_field(
-        description="The array datasets acquired on it: a state of its modality at one of their anchors names it. Newest first",
+        description="The array datasets recorded with it, or with a state at one of their anchors that names it. Newest first",
         graphql_type=list[ArrayDataset],
     )
     def datasets(
@@ -1113,7 +1152,7 @@ class Instrument(OrgScoped):
     def assets(
         self, root: models.Instrument, info: Info
     ) -> list[datalayer_models.KulisseStore]:
-        if light_path_logic.is_path(root):
+        if light_path_logic.is_path(root) or is_stored(root.graph):
             parts = light_path_logic.parts_of(root).values()
             refs = {light_path_logic.standing(part).asset for part in parts} - {None}
         else:
@@ -1190,7 +1229,7 @@ class Part(OrgScoped):
         graphql_type=Nominal | None,
     )
     def nominal(self, root: models.Part, info: Info) -> Nominal | None:
-        member = NOMINAL_BY_KIND.get(root.kind)
+        member = NOMINAL_BY_PART_KIND.get(root.kind)
         if member is None or not root.nominal:
             return None
         return path_types.nominal(member.model_validate(root.nominal))

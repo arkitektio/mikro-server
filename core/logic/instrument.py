@@ -20,6 +20,7 @@ from lightpath.objects.models import LightpathGraphModel, instrument_ref
 from mrkit import hardware as mr_hardware
 from optikit.inputs import OptikitStateInputModel
 from optikit.models import OptikitStateModel
+from recordkit.instrument import is_stored
 
 Modality = enums.InstrumentModality
 
@@ -119,10 +120,9 @@ def part_dataset_ids(part: models.Part) -> QuerySet:
         ),
     ).values("anchor__dataset_id")
     part = standing_for(part)
-    recorded = models.RecordedWith.objects.filter(
-        Q(parts=part) | Q(parts__alias=part),
-        dataset__organization_id=part.organization_id,
-    ).values("dataset_id")
+    recorded = light_path_logic.recorded_with(
+        (Q(parts=part) | Q(parts__alias=part)) & Q(organization_id=part.organization_id)
+    )
     return models.ArrayDataset.objects.filter(
         Q(id__in=named_by) | Q(id__in=recorded)
     ).values("id")
@@ -171,6 +171,10 @@ def _stored(organization: Organization, modality: Modality, ref: str) -> dict:
     if instrument.modality != modality.value:
         raise ValueError(
             f"Instrument {ref} is {instrument.modality}, but a {modality.value} state names it."
+        )
+    if is_stored(instrument.graph):
+        raise ValueError(
+            f"Instrument {ref} is one that datasets are `recordedWith`: how it was set is said in their `recording`, not in a state."
         )
     return instrument.graph
 
@@ -237,7 +241,9 @@ def resolve_device_state(
 
 
 def acquired_dataset_ids(instrument: models.Instrument) -> QuerySet:
-    """The ids of the array datasets with a state naming this instrument, as a subquery."""
+    """The ids of the array datasets recorded with this instrument, or with a state naming it, as a subquery."""
+    if is_stored(instrument.graph):
+        return light_path_logic.recorded_with(Q(pk=instrument.pk))
     spoke = STATE_BY_MODALITY[Modality(instrument.modality)]
     return spoke.objects.filter(
         anchor__organization_id=instrument.organization_id,
@@ -272,11 +278,16 @@ def setups_of_datasets(dataset_ids: list[int], organization_id: int) -> set[int]
         setups |= light_path_logic.part_setups(
             Q(instruments__ref__in=named), taken, organization_id
         )
-    for dataset, taken in models.RecordedWith.objects.filter(
-        dataset__organization_id=organization_id, dataset_id__in=dataset_ids
-    ).values_list("dataset_id", "dataset__acquisition_start"):
+    for instrument, setup, taken in models.Recording.objects.filter(
+        dataset__organization_id=organization_id,
+        dataset_id__in=dataset_ids,
+        instrument__isnull=False,
+    ).values_list(
+        "instrument_id", "instrument__setup_id", "dataset__acquisition_start"
+    ):
+        setups |= {setup} - {None}
         setups |= light_path_logic.part_setups(
-            Q(recorded__dataset_id=dataset), taken, organization_id
+            Q(instruments=instrument), taken, organization_id
         )
     return setups
 

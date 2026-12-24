@@ -14,7 +14,6 @@ from typing import Annotated, Any, Literal
 import strawberry
 from pydantic import ConfigDict, Discriminator, Field, model_validator
 
-from devicekit.known import Grounded
 from devicekit.models import (
     ComponentModel,
     DeviceGraphModel,
@@ -32,8 +31,6 @@ class HardwareKind(str, Enum):
     MAGNET = "MAGNET"
     GRADIENT = "GRADIENT"
     COIL = "COIL"
-    TABLE = "TABLE"
-    SHIM = "SHIM"
     CUSTOM = "CUSTOM"
 
 
@@ -53,7 +50,7 @@ GradientAmplitude = Annotated[quantities.GenericQuantity | None, measuring("45 m
 SlewRate = Annotated[quantities.GenericQuantity | None, measuring("200 T/m/s")]
 
 
-class HardwareBaseModel(ComponentModel, Grounded):
+class HardwareBaseModel(ComponentModel):
     """A part's identity: its id, maker, model and serial number."""
 
     model_config = ConfigDict(extra="forbid")
@@ -102,20 +99,8 @@ class CoilModel(HardwareBaseModel):
         return self
 
 
-class TableModel(HardwareBaseModel):
-    """What moves the subject through."""
-
-    kind: Literal[HardwareKind.TABLE] = HardwareKind.TABLE  # pyright: ignore[reportIncompatibleVariableOverride]
-
-
-class ShimModel(HardwareBaseModel):
-    """The coils that even out the static field."""
-
-    kind: Literal[HardwareKind.SHIM] = HardwareKind.SHIM  # pyright: ignore[reportIncompatibleVariableOverride]
-
-
 class CustomHardwareModel(HardwareBaseModel):
-    """A part no other kind fits: a head motion tracker, an amplifier."""
+    """A part no other kind fits: a shim insert, a head motion tracker, an amplifier."""
 
     kind: Literal[HardwareKind.CUSTOM] = HardwareKind.CUSTOM  # pyright: ignore[reportIncompatibleVariableOverride]
     custom_kind: str = Field(min_length=1)
@@ -129,19 +114,11 @@ HARDWARE_MEMBERS: dict[str, type[HardwareBaseModel]] = {
     HardwareKind.MAGNET.value: MagnetModel,
     HardwareKind.GRADIENT.value: GradientModel,
     HardwareKind.COIL.value: CoilModel,
-    HardwareKind.TABLE.value: TableModel,
-    HardwareKind.SHIM.value: ShimModel,
     HardwareKind.CUSTOM.value: CustomHardwareModel,
 }
 
 Hardware = Annotated[
-    ScannerModel
-    | MagnetModel
-    | GradientModel
-    | CoilModel
-    | TableModel
-    | ShimModel
-    | CustomHardwareModel,
+    ScannerModel | MagnetModel | GradientModel | CoilModel | CustomHardwareModel,
     Discriminator("kind"),
 ]
 

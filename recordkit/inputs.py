@@ -7,16 +7,16 @@ strict models.
 
 import strawberry
 
-from core.input_unions import union_member_input
+from core.input_unions import input_reading, union_member_input
 from core.inputs import SliceInput
-from ctkit.inputs import CtRecordingInput
 from devicekit.models import DetectorMode
-from emkit.inputs import EmRecordingInput
 from emkit.models import Signal
 from kanne_server import scalars
-from mrkit.inputs import MrRecordingInput
+from lightpath.inputs.types import Pose3DInput
 from mrkit.nucleus import Nucleus
-from optikit.inputs import LightPathInput
+from optikit.inputs import NominalInput, PartIdentifierInput
+from optikit.path import LightRole, PathElementSubkind, PathVia
+from optikit.path_unions import PUBLISHED
 from recordkit.blocks import (
     BLOCK_MEMBERS,
     BlockKind,
@@ -26,11 +26,16 @@ from recordkit.blocks import (
     ReconstructedBy,
 )
 from recordkit.claims import ClaimKind
-from recordkit.instruments import INSTRUMENT_MEMBERS, InstrumentKind
+from recordkit.instrument import EDGES
+from recordkit.parts import (
+    ELEMENTS,
+    NOMINALS,
+    InstrumentEdgeKind,
+    InstrumentElementKind,
+)
 from recordkit.settings import (
     SETTINGS,
     SETTINGS_MEMBERS,
-    SettingsKind,
 )
 from recordkit.values import (
     AxisValueKind,
@@ -42,7 +47,6 @@ from recordkit.values import (
     PiecesValue,
     SumValue,
 )
-from rigkit.inputs import RigRecordingInput
 from rigkit.models import ClampMode
 
 
@@ -163,9 +167,9 @@ _SAID = {
     "temperature": "The temperature it kept",
     "humidity": "The relative humidity it kept, 0-1",
     "co2": "The fraction of CO2 it kept",
-    "x": "Where it was along x, as the stage reads",
-    "y": "Where it was along y, as the stage reads",
-    "z": "Where it was along z, as the stage reads",
+    "x": "Where it was along x, as it reads itself",
+    "y": "Where it was along y, as it reads itself",
+    "z": "Where it was along z, as it reads itself",
     "slot": "The slot it was at, by its name",
     # An MR scanner
     "imaging_frequency": "The resonance frequency it was tuned to",
@@ -211,7 +215,7 @@ def _flat() -> type:
         for name in settings:
             having.setdefault(name, []).append(kind.value)
     annotations: dict[str, object] = {
-        "kind": SettingsKind,
+        "kind": InstrumentElementKind,
         "part": strawberry.ID,
         "named": list[NamedSettingInput] | None,
     }
@@ -312,7 +316,7 @@ class RecordingBlockInput:
     )
     at: AxisValueInput | None = strawberry.field(
         default=None,
-        description="When it began, counted from the start of what is around it: a loop's turn, a hold, or at the outside the recording's `startedAt`. Can be negative. On an MR scanner, the middle of a pulse or a readout, counted from the middle of the first excitation: TE, and -TI",
+        description="When it began, counted from the start of what is around it: a loop's turn, a hold, or at the outside the recording's `startedAt`. Can be negative. Of a coil or a gradient, the middle of its pulse or readout, counted from the middle of the first excitation: TE, and -TI",
     )
     how: BlockOrder | None = strawberry.field(
         default=None,
@@ -368,7 +372,7 @@ class RecordingBlockInput:
     )
     role: HoldRole | None = strawberry.field(
         default=None,
-        description="(HOLD) What it was for: a laser's DEPLETION, where the light path does not say, or an MR pulse's INVERSION",
+        description="(HOLD) What it was for: a laser's DEPLETION, where the edges do not say, or an MR pulse's INVERSION",
     )
     parts: list[strawberry.ID] | None = strawberry.field(
         default=None,
@@ -420,31 +424,150 @@ class RecordingBlockInput:
     )
 
 
+# ---- The instrument ----
+
+
+@strawberry.input(description="One slot of a turret, wheel or slider")
+class InstrumentSlotInput:
+    name: str = strawberry.field(description="What the machine calls it")
+    holds: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The id of the part in it. Leave it out for an empty slot",
+    )
+
+
 @strawberry.input(
-    description='What a dataset was recorded with: what was there and how it was connected. How it was set is in the `recording`. The member inputs annotated `@unionElementOf(union: "RecordedWithInput")` say which field each kind reads'
+    description='One part of an instrument, whatever sort of machine it is: which one it is and what it is, never how it was set. The member inputs annotated `@unionElementOf(union: "InstrumentElementInput")` say which fields each kind reads'
+)
+class InstrumentElementInput:
+    id: strawberry.ID = strawberry.field(
+        description="Its id in the instrument, e.g. 'objective' or 'head-coil'. Edges and the `recording` name it by this"
+    )
+    kind: InstrumentElementKind = strawberry.field(description="What it is")
+    label: str | None = strawberry.field(default=None, description="Its display name")
+    behaviour: str | None = strawberry.field(
+        default=None,
+        description="The vendor's own kind, prefixed: 'nikon/filter-turret'",
+    )
+    identifiers: list[PartIdentifierInput] = strawberry.field(
+        default_factory=list,
+        description="Which part it is, as far as the file says. The same part in another instrument is found by them",
+    )
+    manufacturer: str | None = strawberry.field(default=None, description="Its maker")
+    model: str | None = strawberry.field(
+        default=None, description="The maker's model name"
+    )
+    serial_number: str | None = strawberry.field(
+        default=None, description="Its serial number"
+    )
+    pose: Pose3DInput | None = strawberry.field(
+        default=None, description="Where it sat, in the instrument's frame"
+    )
+    nominal: NominalInput | None = strawberry.field(
+        default=None,
+        description="What it is sold as. Goes to its part when an identifier names one (PRODUCT before UNIT), and stays on the instrument otherwise",
+    )
+    holds: list[strawberry.ID] | None = strawberry.field(
+        default=None,
+        description="(STAGE, BATH, GANTRY, CUSTOM) The ids of what is on or in it: the sample on a stage or in a bath, the tube and the detector on a gantry. It needs no edge to them",
+    )
+    slots: list[InstrumentSlotInput] | None = strawberry.field(
+        default=None,
+        description="(CHANGER) Every slot that was used. Edges name the changer, which stands for what it had in the beam; which slot, when, is in the `recording`",
+    )
+    subkind: PathElementSubkind | None = strawberry.field(
+        default=None, description="(MODULATOR) What sort of it; null when not stated"
+    )
+    custom_kind: str | None = strawberry.field(
+        default=None,
+        description="(CUSTOM) What it is, e.g. 'gas injector' or 'treadmill'",
+    )
+    description: str | None = strawberry.field(
+        default=None, description="(CUSTOM) What it does, in your own words"
+    )
+
+
+@strawberry.input(
+    description='What goes from one part to another. An edge that cannot be is refused: light into a coil. The member inputs annotated `@unionElementOf(union: "InstrumentEdgeInput")` say which fields each kind reads'
+)
+class InstrumentEdgeInput:
+    source: strawberry.ID = strawberry.field(description="Where it comes from")
+    target: strawberry.ID = strawberry.field(description="Where it goes")
+    kind: InstrumentEdgeKind = strawberry.field(description="What goes along it")
+    roles: list[LightRole] | None = strawberry.field(
+        default=None,
+        description="(LIGHT) What this light is for; several where beams share the way",
+    )
+    photons: int | None = strawberry.field(
+        default=None,
+        description="(LIGHT) How many photons the sample absorbs at once: 2 for two-photon",
+    )
+    via: PathVia | None = strawberry.field(
+        default=None, description="(LIGHT) How it left the source"
+    )
+    distance: scalars.Length | None = strawberry.field(
+        default=None, description="(LIGHT) How far"
+    )
+    focused: bool | None = strawberry.field(
+        default=None,
+        description="(LIGHT) As far as focusing put it: an objective and its sample. Instead of a distance",
+    )
+    medium: str | None = strawberry.field(
+        default=None, description="(LIGHT) What it went through: 'air', 'oil'"
+    )
+    source_port: str | None = strawberry.field(
+        default=None, description="(WIRE) The output it leaves, e.g. 'trigger out'"
+    )
+    target_port: str | None = strawberry.field(
+        default=None,
+        description="(WIRE) The input it enters, e.g. 'AI0' or 'channel 1'",
+    )
+
+
+ELEMENTS_SAID = "Every part, alternatives included: a turret lists its `slots`. The sample is one of them"
+EDGES_SAID = "What goes between them: light, electrons, X-rays, radio waves, fields and wires. Between a coil and the sample one edge is enough, either way around"
+IDENTIFIERS_SAID = (
+    "Which machine it is as a whole, as far as the file says: its serial, its design"
+)
+
+
+@strawberry.input(
+    description="The instrument a dataset was recorded with: one that is stored, by its id, or its parts and what goes between them. Parts that make an instrument there already is name that one, so datasets share it. How it was set is in the `recording`"
 )
 class RecordedWithInput:
-    kind: InstrumentKind = strawberry.field(description="What sort of instrument")
-    light_path: LightPathInput | None = strawberry.field(
+    instrument: strawberry.ID | None = strawberry.field(
         default=None,
-        description="(LIGHT_PATH) Every element the light could meet and every way it could go, for the whole dataset. A turret or wheel lists its `slots`. No element has a `config`",
+        description="The id of a stored instrument (`createInstrument`). This or `elements`",
     )
-    mr: MrRecordingInput | None = strawberry.field(
-        default=None,
-        description="(MR) The scanner. Its pulses and echoes are in the `recording`, as holds and reads of its coils",
+    elements: list[InstrumentElementInput] | None = strawberry.field(
+        default=None, description=ELEMENTS_SAID
     )
-    em: EmRecordingInput | None = strawberry.field(
-        default=None,
-        description="(EM) The electron microscope's parts",
+    edges: list[InstrumentEdgeInput] | None = strawberry.field(
+        default=None, description=EDGES_SAID
     )
-    ct: CtRecordingInput | None = strawberry.field(
-        default=None,
-        description="(CT) The CT scanner's parts, and how it moved",
+    identifiers: list[PartIdentifierInput] | None = strawberry.field(
+        default=None, description=IDENTIFIERS_SAID
     )
-    rig: RigRecordingInput | None = strawberry.field(
-        default=None,
-        description="(RIG) The electrophysiology rig's parts",
-    )
+
+
+def _nominal_inputs() -> dict[type, type]:
+    """What each kind is sold as, by its strict model."""
+    kinds: dict[type, list[str]] = {}
+    for kind, model in NOMINALS.items():
+        kinds.setdefault(model, []).append(kind.value)
+    return {
+        model: PUBLISHED.get(model)
+        or input_reading(
+            NominalInput,
+            model,
+            f"{model.__name__}Input",
+            f"What {' or '.join(of)} is sold as. Published for codegen; the wire type is the flat NominalInput",
+        )
+        for model, of in kinds.items()
+    }
+
+
+_NOMINALS = _nominal_inputs()
 
 
 #: Referenced by no field, so the schema must be told of them.
@@ -487,14 +610,26 @@ recording_union_types: list[type] = [
         )
         for kind, member in BLOCK_MEMBERS.items()
     ),
+    *(made for model, made in _NOMINALS.items() if model not in PUBLISHED),
     *(
         union_member_input(
-            "RecordedWithInput",
-            RecordedWithInput,
+            "InstrumentElementInput",
+            InstrumentElementInput,
+            member,
+            f"{member.__name__}Input",
+            kind.value,
+            {"nominal": _NOMINALS[NOMINALS[kind]] | None} if kind in NOMINALS else None,
+        )
+        for kind, member in ELEMENTS.items()
+    ),
+    *(
+        union_member_input(
+            "InstrumentEdgeInput",
+            InstrumentEdgeInput,
             member,
             f"{member.__name__}Input",
             kind.value,
         )
-        for kind, member in INSTRUMENT_MEMBERS.items()
+        for kind, member in EDGES.items()
     ),
 ]

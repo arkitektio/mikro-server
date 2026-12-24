@@ -3,9 +3,9 @@
 import pytest
 from pydantic import ValidationError
 
-from ctkit.hardware import CtHardwareModel
 from devicekit.known import KnownBy, both, written_over
 from optikit.path import LightPathModel, SourceNominal, path_ref
+from recordkit.instrument import InstrumentModel
 
 GUESS = {"of": "pulseWidth", "known_by": "ASSUMED", "reason": "an application note"}
 
@@ -46,12 +46,15 @@ def test_a_guess_replaces_nothing_surer() -> None:
     assert written_over(stated, guessed, ["pulse_width"]) == guessed
 
 
-def test_every_kit_says_how_a_part_is_known() -> None:
-    """The same list, beside what the part is."""
-    basis = [{"of": "anode", "known_by": "ASSUMED", "reason": "all such tubes"}]
-    tube = {"id": "tube", "kind": "TUBE", "anode": "tungsten", "basis": basis}
-    ct = CtHardwareModel.model_validate({"components": [tube]})
-    assert ct.components[0].assumed("anode") == {"anode": "all such tubes"}  # pyright: ignore[reportAttributeAccessIssue]
+def test_every_kind_of_part_says_how_it_is_known() -> None:
+    """The same list for all of them, beside what the part is."""
+    basis = [{"of": "material", "known_by": "ASSUMED", "reason": "all such tubes"}]
+    nominal = {"material": "tungsten", "basis": basis}
+    tube = {"id": "tube", "kind": "XRAY_TUBE", "nominal": nominal}
+    ct = InstrumentModel.model_validate({"elements": [tube]})
+    assert ct.by_id["tube"].sold_as.assumed("material") == {
+        "material": "all such tubes"
+    }
 
 
 def test_a_ref_moves_only_when_something_was_said() -> None:

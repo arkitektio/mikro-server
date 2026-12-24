@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from arkitekt_spec.blok.bsx import parse_bsx
 from authentikate.vars import get_client
 from django.db import transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Q, QuerySet
 
 from core import enums, models
 from core.creation import app_identifier_of
@@ -16,7 +16,6 @@ from devicekit.known import written_over
 from optikit.flat import flat_graph
 from optikit.imaging import ImagingModel, imaging
 from optikit.path import (
-    NOMINAL_BY_KIND,
     Changer,
     IdentifierModel,
     LightPathModel,
@@ -27,6 +26,9 @@ from optikit.path import (
     said,
     split,
 )
+from recordkit import instrument as recorded
+from recordkit.instrument import InstrumentModel
+from recordkit.parts import NOMINAL_BY_PART_KIND, Kind, part_kind
 
 if TYPE_CHECKING:
     from authentikate.models import Organization
@@ -134,8 +136,8 @@ def standing(part: models.Part) -> models.Part:
 Parts = dict[tuple[str, str, str], models.Part]
 
 
-def parts_of(instrument: "models.Instrument | models.RecordedWith") -> Parts:
-    """The parts an instrument, or what a dataset was recorded with, names, by app, scope and key."""
+def parts_of(instrument: models.Instrument) -> Parts:
+    """The parts an instrument names, by app, scope and key."""
     return {
         (part.app, part.scope, part.key): part
         for part in instrument.parts.select_related("alias")  # pyright: ignore[reportAttributeAccessIssue]
@@ -152,9 +154,20 @@ def named(parts: Parts, identifiers: Iterable[IdentifierModel]) -> list[models.P
     return [part for part in found if part is not None]
 
 
-def fill(element: Any, parts: Parts) -> None:  # noqa: ANN401 -- any path element
+def _part_kind(element: Any) -> str:  # noqa: ANN401 -- of an instrument or a light path
+    """The kind the part of an element has."""
+    return (
+        part_kind(element.kind)
+        if isinstance(element.kind, Kind)
+        else element.kind.value
+    )
+
+
+def fill(element: Any, parts: Parts) -> None:  # noqa: ANN401 -- of an instrument or a light path
     """Complete an element's nominal values from its parts; a part wins over the file, but for what it only assumes."""
-    member = NOMINAL_BY_KIND.get(element.kind.value)
+    member = NOMINAL_BY_PART_KIND.get(_part_kind(element))
+    if member is None or "nominal" not in type(element).model_fields:
+        return
     if member is None:
         return
     known: dict[str, Any] = {}
@@ -175,7 +188,7 @@ def check_facts(kind: str, facts: dict[str, Any]) -> dict[str, Any]:
     """What is said of a part, checked against its kind, in the spelling it is stored in."""
     checked = dict(facts)
     if facts.get("nominal") is not None:
-        member = NOMINAL_BY_KIND.get(kind)
+        member = NOMINAL_BY_PART_KIND.get(kind)
         if member is None:
             raise ValueError(f"A {kind} has no nominal values.")
         checked["nominal"] = member.model_validate(said(facts["nominal"])).model_dump(
@@ -192,11 +205,14 @@ def check_facts(kind: str, facts: dict[str, Any]) -> dict[str, Any]:
 
 # ---- Storing and reading ----
 
+#: What a maker calls a part, kept with it too.
+_MADE_BY = ("manufacturer", "model")
 
-def register_parts(
-    organization: "Organization", path: LightPathModel
-) -> tuple[LightPathModel, list[models.Part]]:
-    """The parts a path names, made or updated, and the path without what they now hold."""
+
+def register_parts[Whole: (LightPathModel, InstrumentModel)](
+    organization: "Organization", path: Whole
+) -> tuple[Whole, list[models.Part]]:
+    """The parts a path or an instrument names, made or updated, and it without what they now hold."""
     app, release = caller()
     path = path.model_copy(deep=True)
     parts: list[models.Part] = []
@@ -220,21 +236,27 @@ def register_parts(
             None,
         )
         for identifier in element.identifiers:
-            facts = None
-            if identifier is holder and nominal is not None:
-                facts = {"nominal": nominal.model_dump(mode="json", exclude_none=True)}
+            facts: dict[str, Any] = {}
+            if identifier is holder:
+                facts = {name: getattr(element, name, None) for name in _MADE_BY}
+                if nominal is not None:
+                    facts["nominal"] = nominal.model_dump(
+                        mode="json", exclude_none=True
+                    )
+            if identifier.scope == PartScope.UNIT:
+                facts["serial_number"] = getattr(element, "serial_number", None)
             parts.append(
                 ensure_part(
                     organization,
                     identifier,
-                    element.kind.value,
+                    _part_kind(element),
                     element.label,
                     facts,
                     release,
                 )
             )
         if holder is not None and nominal is not None:
-            element.nominal = None
+            element.nominal = None  # pyright: ignore[reportAttributeAccessIssue]
     return path, parts
 
 
@@ -311,10 +333,84 @@ def is_path(instrument: models.Instrument) -> bool:
     return KEY in (instrument.graph or {})
 
 
+def store_instrument(
+    organization: "Organization",
+    instrument: InstrumentModel,
+    creator: "AbstractBaseUser | None" = None,
+    name: str | None = None,
+) -> models.Instrument:
+    """The stored instrument with these parts: the existing one, which keeps its name, or a new one."""
+    with transaction.atomic():
+        content, parts = register_parts(organization, instrument)
+        row, created = models.Instrument.objects.get_or_create(
+            organization=organization,
+            ref=recorded.instrument_ref(content),
+            defaults={
+                "graph": {
+                    recorded.KEY: content.model_dump(mode="json", exclude_none=True)
+                },
+                "modality": _modality(content).value,
+                "creator": creator,
+                "name": name,
+            },
+        )
+        if not created and name and not row.name:
+            row.name = name
+            row.save(update_fields=["name"])
+        row.parts.add(*parts)  # pyright: ignore[reportAttributeAccessIssue]
+    return row
+
+
+def _modality(instrument: InstrumentModel) -> enums.InstrumentModality:
+    """Which sort of machine its parts make; OTHER when they make several, or none."""
+    found = {
+        modality
+        for modality, kinds in _MAKING.items()
+        if kinds & {element.is_a for element in instrument.elements}
+    }
+    if not found and recorded.light_path(instrument) is not None:
+        return enums.InstrumentModality.OPTICAL
+    return found.pop() if len(found) == 1 else enums.InstrumentModality.OTHER
+
+
+#: Which parts only one sort of machine has.
+_MAKING: dict[enums.InstrumentModality, frozenset[Kind]] = {
+    enums.InstrumentModality.OPTICAL: recorded.FOR_LIGHT,
+    enums.InstrumentModality.EM: frozenset(
+        {
+            Kind.ELECTRON_SOURCE,
+            Kind.ELECTRON_LENS,
+            Kind.CORRECTOR,
+            Kind.MONOCHROMATOR,
+            Kind.ENERGY_FILTER,
+            Kind.ION_COLUMN,
+        }
+    ),
+    enums.InstrumentModality.CT: frozenset({Kind.XRAY_TUBE, Kind.GANTRY}),
+    enums.InstrumentModality.MR: frozenset(
+        {Kind.MAGNET, Kind.GRADIENT, Kind.COIL, Kind.SHIM}
+    ),
+    enums.InstrumentModality.RIG: frozenset(
+        {Kind.ELECTRODE, Kind.HEADSTAGE, Kind.AMPLIFIER, Kind.STIMULATOR}
+    ),
+}
+
+
+def read_instrument(row: models.Instrument) -> InstrumentModel:
+    """A stored instrument, with what its parts are sold as."""
+    instrument = recorded.stored_instrument(row.graph)
+    parts = parts_of(row)
+    for element in instrument.elements:
+        fill(element, parts)
+    return instrument
+
+
 def read_path(
     instrument: models.Instrument, state: "OptikitStateModel | None" = None
 ) -> LightPathModel | None:
     """A stored path, with a state's settings and what its parts are sold as."""
+    if recorded.is_stored(instrument.graph):
+        return recorded.light_path(read_instrument(instrument))
     if not is_path(instrument):
         return None
     path = LightPathModel.model_validate(instrument.graph[KEY])
@@ -384,6 +480,13 @@ def _joined(part: models.Part) -> Q:
     return Q(parts=stands) | Q(parts__alias=stands)
 
 
+def recorded_with(which: Q) -> QuerySet:
+    """The ids of the array datasets recorded with one of these instruments, as a subquery."""
+    return models.Recording.objects.filter(
+        instrument__in=models.Instrument.objects.filter(which), dataset__isnull=False
+    ).values("dataset_id")
+
+
 def taken_with(held: models.SetupPart) -> Q:
     """The array datasets acquired with a setup's part, while it was there."""
     organization_id = held.setup.organization_id  # pyright: ignore[reportAttributeAccessIssue]
@@ -395,10 +498,9 @@ def taken_with(held: models.SetupPart) -> Q:
         anchor__dataset__isnull=False,
         state__instrument__in=list(refs),
     ).values("anchor__dataset_id")
-    recorded = models.RecordedWith.objects.filter(
-        _joined(held.part), dataset__organization_id=organization_id
-    ).values("dataset_id")
-    return Q(id__in=named_by) | Q(id__in=recorded)
+    return Q(id__in=named_by) | Q(
+        id__in=recorded_with(_joined(held.part) & Q(organization_id=organization_id))
+    )
 
 
 def in_time(held: models.SetupPart) -> Q:

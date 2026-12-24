@@ -82,7 +82,7 @@ class BasisModel(BaseModel):
 
 
 #: Not values of a part, but what says which it is.
-_NAMES = frozenset({"id", "kind", "basis", "settings"})
+_NAMES = frozenset({"id", "kind", "basis", "settings", "specs"})
 
 
 class Grounded(BaseModel):
@@ -100,7 +100,8 @@ class Grounded(BaseModel):
             for name in type(self).model_fields
             if name not in _NAMES and getattr(self, name) not in (None, [])
         }
-        said |= {one.name for one in getattr(self, "settings", None) or ()}
+        for own in ("settings", "specs"):
+            said |= {one.name for one in getattr(self, own, None) or ()}
         for name in named:
             if name not in said:
                 raise ValueError(

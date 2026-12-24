@@ -59,7 +59,6 @@ from .array_dataset import (
     PhasorCalibration,
     PhasorHistogram,
     PositionLabel,
-    RecordedWith,
     Recording,
     RecordingLookup,
     RigState,

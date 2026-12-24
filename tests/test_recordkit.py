@@ -12,6 +12,7 @@ from recordkit.blocks import (
     Hold,
     HoldRole,
     Placed,
+    Read,
     Routine,
     began,
     check_blocks,
@@ -20,9 +21,10 @@ from recordkit.blocks import (
     place,
     stored_block,
 )
+from recordkit.parts import InstrumentElementKind
 from recordkit.reading import HeldRelation, Readout, readouts
 from recordkit.route import path_at
-from recordkit.settings import SettingsKind, Settled, settle
+from recordkit.settings import Settled, settle
 from recordkit.values import ENDLESS, Answer, LinearValue, PiecesValue, Scalar, meet
 
 EXTENT = {
@@ -40,8 +42,8 @@ KINDS = {
     "wheel": "CHANGER",
     "slm": "MODULATOR",
     "stage": "STAGE",
-    "camera": "CCD",
-    "other": "CCD",
+    "camera": "CAMERA",
+    "other": "CAMERA",
 }
 SEEING = frozenset({"camera", "other"})
 
@@ -85,6 +87,13 @@ def group(how: str, *do: dict, **more: Any) -> dict:
 def checked(root: dict, kinds: dict[str, str] = KINDS) -> list[Placed]:
     placed = place(stored_block(root), EXTENT)
     list(check_blocks(placed, EXTENT, kinds, {}, SEEING))
+    return placed
+
+
+def centred(placed: list[Placed]) -> list[Placed]:
+    """As in a scanner: `at` is the middle of a pulse or an echo."""
+    for here in placed:
+        here.centred = isinstance(here.block, Hold | Read)
     return placed
 
 
@@ -136,7 +145,7 @@ C1: dict[str, Any] = {"into": [cut("c", 1, 2)]}
         (read(duration=q("-1 s")), "time that passed"),
         (read("blue"), "does not make data"),
         (laser("blue", duration=q("1 s"), at=listed("t", 1, 2)), "60 along t"),
-        (laser("camera", duration=q("1 s")), "is a CCD"),
+        (laser("camera", duration=q("1 s")), "is a CAMERA"),
         (laser("purple", duration=q("1 s")), "not one of them"),
         (read(settings=[_laser("blue", q("1 mW"))]), "its own part"),
         (group("UNKNOWN", *[read()] * MAX_BLOCKS), "up to 500 blocks"),
@@ -296,16 +305,16 @@ def test_a_loop_the_data_does_not_show_says_what_became_of_its_turns() -> None:
 
 def test_an_echo_is_told_by_its_middle() -> None:
     placed = place(stored_block(read(None, at=q("30 ms"), duration=q("10 ms"))), EXTENT)
-    (one,) = readouts(placed, {}, EXTENT, centred=True)
+    (one,) = readouts(centred(placed), {}, EXTENT)
     assert (one.start, one.end) == (pytest.approx(0.025), pytest.approx(0.035))
-    assert over(placed, centred=True) == pytest.approx(0.035)
+    assert over(placed) == pytest.approx(0.035)
 
 
 def pulse(role: str, angle: dict | None = None, **more: Any) -> dict:
     """A pulse of the body coil."""
     turn = {"kind": "FLIP_ANGLE", "part": "body", "value": angle}
     turned = [] if angle is None else [turn]
-    held = {"kind": "MR_COIL", "part": "body"}
+    held = {"kind": "COIL", "part": "body"}
     return {
         "kind": "HOLD",
         "role": role,
@@ -316,12 +325,12 @@ def pulse(role: str, angle: dict | None = None, **more: Any) -> dict:
 
 
 def weighting(role: str, **more: Any) -> dict:
-    held = {"kind": "MR_GRADIENT", "part": "gradients", **more}
+    held = {"kind": "GRADIENT", "part": "gradients", **more}
     return {"kind": "HOLD", "role": role, "settings": [held]}
 
 
 def weighting_around(settings: dict, *do: dict) -> dict:
-    held = {"kind": "MR_GRADIENT", "part": "gradients", **settings}
+    held = {"kind": "GRADIENT", "part": "gradients", **settings}
     return {"kind": "HOLD", "settings": [held], "do": list(do)}
 
 
@@ -357,9 +366,9 @@ def turns(*axes: str, do: list, **more: Any) -> dict:
 KX = raw("kx", 512, "x", oversampling=2)
 IMAGE = {"y": range(256), "x": range(256)}
 SCANNER = {
-    "body": "MR_COIL",
-    "head": "MR_COIL",
-    "gradients": "MR_GRADIENT",
+    "body": "COIL",
+    "head": "COIL",
+    "gradients": "GRADIENT",
     "ecg": "CUSTOM",
 }
 
@@ -370,7 +379,9 @@ def seen(
     placed = place(stored_block(root), extent)
     listening = frozenset({"head", "camera", "other"})
     list(check_blocks(placed, extent, parts, {}, listening))
-    return readouts(placed, position, extent, centred=parts is SCANNER)
+    if parts is SCANNER:
+        centred(placed)
+    return readouts(placed, position, extent)
 
 
 def until(readout: Readout) -> dict[str, float | None]:
@@ -982,7 +993,7 @@ def test_slabs_are_calculated_each_for_itself() -> None:
 def test_two_coils_an_image_was_calculated_from_need_no_word_more() -> None:
     reads = group("TOGETHER", echo("0 ms"), read("camera", gives=["kx"]))
     root = made_of(raw("ky", 8, "y"), KX, do=[loop("ky", do=[reads])])
-    coils = {**SCANNER, "camera": "MR_COIL"}
+    coils = {**SCANNER, "camera": "COIL"}
     assert len(seen(root, dict(IMAGE), {}, coils)) == 2
 
 
@@ -1271,7 +1282,9 @@ def test_a_modulator_says_how_much_of_a_laser_it_let_through() -> None:
     red, slm = hold.block.settings
     assert red.gives_light()
     assert not slm.gives_light()
-    set_ = settle(SettingsKind.MODULATOR, {"transmission": Answer(Scalar(number=0.02))})
+    set_ = settle(
+        InstrumentElementKind.MODULATOR, {"transmission": Answer(Scalar(number=0.02))}
+    )
     assert set_.config == {"transmission": 0.02}
     with pytest.raises(ValueError, match="transmission"):
         checked(

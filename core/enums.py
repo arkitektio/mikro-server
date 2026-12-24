@@ -1688,10 +1688,11 @@ class InstrumentModalityChoices(TextChoices):
     CT = "CT", "CT scanner"
     EM = "EM", "Electron microscope"
     RIG = "RIG", "Electrophysiology rig"
+    OTHER = "OTHER", "Several of these at once, or none of them"
 
 
 @strawberry.enum(
-    description="What an instrument images or records with: OPTICAL is a light path (optikit states name it), MR, CT, EM and RIG are component graphs (mr, ct, em and rig states name them)"
+    description="What an instrument images or records with: OPTICAL is a light path (optikit states name it), MR, CT, EM and RIG are component graphs (mr, ct, em and rig states name them). One that datasets are `recordedWith` is any of them by its parts, and OTHER when it is several at once, as a microscope in a scanner, or none"
 )
 class InstrumentModality(str, Enum):
     """What an instrument images or records with."""
@@ -1701,6 +1702,7 @@ class InstrumentModality(str, Enum):
     CT = "CT"
     EM = "EM"
     RIG = "RIG"
+    OTHER = "OTHER"
 
 
 @strawberry.enum(

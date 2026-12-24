@@ -11,10 +11,8 @@ from typing import Annotated, Any, Literal
 import strawberry
 from pydantic import ConfigDict, Discriminator, Field, model_validator
 
-from devicekit.known import Grounded
 from devicekit.models import (
     ComponentModel,
-    DetectorMode,
     DeviceGraphModel,
     SettingModel,
     measuring,
@@ -76,7 +74,7 @@ class DetectorType(str, Enum):
 Energy = Annotated[quantities.GenericQuantity | None, measuring("0.7 eV")]
 
 
-class HardwareBaseModel(ComponentModel, Grounded):
+class HardwareBaseModel(ComponentModel):
     """A part's identity: its id, maker, model and serial number."""
 
     model_config = ConfigDict(extra="forbid")
@@ -143,8 +141,6 @@ class DetectorModel(HardwareBaseModel):
     kind: Literal[HardwareKind.DETECTOR] = HardwareKind.DETECTOR  # pyright: ignore[reportIncompatibleVariableOverride]
     detector_type: DetectorType | None = None
     pixel_size: quantities.Length | None = Field(None, gt=0)  # physical, on the chip
-    #: Those it can work in. One: only ever that. Empty: not stated.
-    modes: list[DetectorMode] = Field(default_factory=list)
 
 
 class StageModel(HardwareBaseModel):

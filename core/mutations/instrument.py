@@ -26,6 +26,15 @@ from lightpath.objects.models import AssetRef, Pose3DModel
 from mrkit.inputs import MrHardwareInput
 from optikit.inputs import NominalInput, PartIdentifierInput, PartOpticsInput
 from optikit.path import IdentifierModel, PathElementKind
+from recordkit.inputs import (
+    EDGES_SAID,
+    ELEMENTS_SAID,
+    IDENTIFIERS_SAID,
+    InstrumentEdgeInput,
+    InstrumentElementInput,
+)
+from recordkit.instrument import InstrumentSent
+from recordkit.parts import Kind, part_kind
 
 
 def ensure_instrument(info: Info, input: InstrumentInput) -> types.Instrument:
@@ -109,6 +118,46 @@ def ensure_em_instrument(info: Info, input: EmHardwareInput) -> types.Instrument
             enums.InstrumentModality.EM,
             input.to_pydantic(),
             user_row(ctx.user),
+        ),
+    )
+
+
+class CreateInstrumentInputModel(InstrumentSent):
+    name: str | None = None
+
+
+@prose_errors
+@kante.pydantic_input(
+    CreateInstrumentInputModel,
+    description="An instrument, whatever sort of machine it is: its parts, and what goes between them. Datasets name it in `recordedWith`, and share it. It says nothing about how anything was set",
+)
+class CreateInstrumentInput:
+    """An instrument datasets are recorded with."""
+
+    elements: list[InstrumentElementInput] = strawberry.field(description=ELEMENTS_SAID)
+    edges: list[InstrumentEdgeInput] = strawberry.field(
+        default_factory=list, description=EDGES_SAID
+    )
+    identifiers: list[PartIdentifierInput] = strawberry.field(
+        default_factory=list, description=IDENTIFIERS_SAID
+    )
+    name: str | None = strawberry.field(
+        default=None,
+        description="What the facility calls it. One that is there already and has a name keeps it: `updateInstrument`",
+    )
+
+
+def create_instrument(info: Info, input: CreateInstrumentInput) -> types.Instrument:
+    """The stored instrument with these parts: the existing one, or a new one."""
+    ctx = CreationContext.from_info(info)
+    model = input.to_pydantic()
+    return cast(
+        types.Instrument,
+        light_path_logic.store_instrument(
+            organization_row(ctx.organization),
+            model.alone(),
+            user_row(ctx.user),
+            model.name or None,
         ),
     )
 
@@ -568,7 +617,11 @@ def ensure_part(info: Info, input: EnsurePartInput) -> types.Part:
     """The calling app's part with this identifier, made or updated."""
     ctx = CreationContext.from_info(info)
     given = input.to_pydantic()
-    if given.kind not in (*PathElementKind.__members__, *WHOLES):
+    if given.kind in Kind.__members__:
+        kind = part_kind(Kind(given.kind))
+    elif given.kind in (*PathElementKind.__members__, *WHOLES):
+        kind = given.kind
+    else:
         raise ValueError(
             f"{given.kind!r} is no kind of part: an element kind, or {' or '.join(WHOLES)}."
         )
@@ -577,9 +630,9 @@ def ensure_part(info: Info, input: EnsurePartInput) -> types.Part:
         part = light_path_logic.ensure_part(
             organization_row(ctx.organization),
             given.identifier.model_copy(update={"app": app}),
-            given.kind,
+            kind,
             given.label,
-            given.facts(given.kind),
+            given.facts(kind),
             release,
         )
         if given.files is not None and "files" not in part.pinned:

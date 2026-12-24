@@ -3,16 +3,14 @@
 import strawberry
 from strawberry.experimental import pydantic
 
-from devicekit.models import DetectorMode
 from devicekit.types import (
-    Basis,
     ComponentGroup,
     ComponentState,
     Connection,
     DeviceState,
     Setting,
 )
-from emkit import hardware, models, recorded
+from emkit import hardware, models
 from emkit.hardware import (
     Aberration,
     DetectorType,
@@ -34,9 +32,6 @@ class HardwarePart:
     manufacturer: str | None = strawberry.field(description="Its maker")
     model: str | None = strawberry.field(description="The maker's model name")
     serial_number: str | None = strawberry.field(description="Its serial number")
-    basis: list[Basis] | None = strawberry.field(
-        description="How some of what it is, is known. What it does not name, the part or its maker says"
-    )
 
 
 @pydantic.type(
@@ -153,10 +148,6 @@ class Detector(HardwarePart):
     )
     pixel_size: kanne_scalars.Length | None = strawberry.field(
         default=None, description="The physical pixel on the chip"
-    )
-    modes: list[DetectorMode] = strawberry.field(
-        default_factory=list,
-        description="The modes it can work in. One: it can only ever work in that. Empty: not stated",
     )
 
 
@@ -393,25 +384,4 @@ class EmStateGraph:
     )
     devices: list[DeviceState] = strawberry.field(
         default_factory=list, description="The recorded per-device states"
-    )
-
-
-# ---- What a dataset was recorded with ----
-
-
-@strawberry.type(
-    description="The electron microscope, and how its beam met the specimen"
-)
-class EmRecording:
-    hardware: EmHardware = strawberry.field(
-        description="Its parts, in the order the beam meets them"
-    )
-    mode: Mode | None = strawberry.field(description="How the beam met the specimen")
-
-
-def em_recording(model: recorded.EmRecordingModel) -> EmRecording:
-    """A recorded electron microscope, as GraphQL reads it."""
-    return EmRecording(
-        hardware=EmHardware.from_pydantic(model.hardware),  # pyright: ignore[reportAttributeAccessIssue]
-        mode=model.mode,
     )

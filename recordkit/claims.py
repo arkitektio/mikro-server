@@ -14,6 +14,8 @@ from typing import Annotated
 import strawberry
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+from ctkit.models import AcquisitionKind
+from emkit.models import Mode
 from kanne_server import scalars
 from mrkit.train import Trajectory
 from optikit.path import said
@@ -30,6 +32,8 @@ class Selects(str, Enum):
 #: What each claim is, and what it takes. Named in the order they are offered in.
 _LENGTH, _ANGLE = Takes(quantity=scalars.Length), Takes(quantity=scalars.Angle)
 _TIMES = Takes(number=True, above=0)
+#: An electron microscope's, and a CT scanner's.
+_MODES = [mode.value for mode in (*Mode, *AcquisitionKind)]
 _KINDS: dict[str, tuple[str, Takes]] = {
     # Light
     "PIXEL_SIZE": ("A detector's pixel at the sample, along x", _LENGTH),
@@ -138,6 +142,10 @@ _KINDS: dict[str, tuple[str, Takes]] = {
         "Which sequence it says it played, by any of its names, e.g. 'tfl3d1_16ns' or 'gradient echo': what was really played are the blocks",
         Takes(text=True),
     ),
+    "ACQUISITION_MODE": (
+        f"How the machine says it worked: {', '.join(_MODES)}",
+        Takes(text=True, choices=frozenset(_MODES)),
+    ),
     "OTHER": ("Whatever its `name` says", Takes(anything=True)),
 }
 
@@ -182,13 +190,14 @@ class ClaimKind(str, Enum):
     B1_RMS = "B1_RMS"
     DB_DT = "DB_DT"
     SEQUENCE = "SEQUENCE"
+    ACQUISITION_MODE = "ACQUISITION_MODE"
     OTHER = "OTHER"
 
 
 CLAIMS: dict[ClaimKind, Takes] = {kind: _KINDS[kind.value][1] for kind in ClaimKind}
 #: Those a light path is calculated with: said of anything else they would calibrate nothing.
 _ONLY_OF: dict[ClaimKind, frozenset[str]] = {
-    ClaimKind.PIXEL_SIZE: frozenset({"CCD", "DETECTOR", "EM_DETECTOR", "CT_DETECTOR"}),
+    ClaimKind.PIXEL_SIZE: frozenset({"CAMERA", "DETECTOR"}),
     ClaimKind.PINHOLE_AIRY: frozenset({"PINHOLE"}),
 }
 
