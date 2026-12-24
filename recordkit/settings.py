@@ -18,11 +18,21 @@ from pydantic import BaseModel, ConfigDict, Field, create_model, model_validator
 
 from emkit.models import Signal
 from kanne_server import scalars
-from recordkit.values import Answer, AxisValue, Checked, Extent, Scalar, Takes, lookups
+from recordkit.values import (
+    Answer,
+    AxisValue,
+    Checked,
+    ConstantValue,
+    Extent,
+    Scalar,
+    Takes,
+    lookups,
+)
+from rigkit.models import ClampMode
 
 
 @strawberry.enum(
-    description="Which kind of part settings are of. Those of an MR scanner and the steps of its sequence, an electron microscope and a CT scanner begin with MR_, EM_ and CT_"
+    description="Which kind of part settings are of. Those of an MR scanner and the steps of its sequence, an electron microscope, a CT scanner and an electrophysiology rig begin with MR_, EM_, CT_ and RIG_"
 )
 class SettingsKind(str, Enum):
     LASER = "LASER"
@@ -71,6 +81,12 @@ class SettingsKind(str, Enum):
     CT_FILTER = "CT_FILTER"
     CT_GANTRY = "CT_GANTRY"
     CT_TABLE = "CT_TABLE"
+    RIG_ELECTRODE = "RIG_ELECTRODE"
+    RIG_HEADSTAGE = "RIG_HEADSTAGE"
+    RIG_AMPLIFIER = "RIG_AMPLIFIER"
+    RIG_STIMULATOR = "RIG_STIMULATOR"
+    RIG_DIGITIZER = "RIG_DIGITIZER"
+    RIG_BATH = "RIG_BATH"
 
 
 @dataclass(frozen=True)
@@ -260,6 +276,28 @@ _CT: dict[SettingsKind, dict[str, Setting]] = {
     SettingsKind.CT_TABLE: {"pitch": _number()},
 }
 
+#: An amplifier's own, or one cell's: a file may know either.
+_CLAMP = {
+    "clamp": Setting(Takes(text=True, choices=frozenset(m.value for m in ClampMode))),
+    **_BEAM,
+    "gain": _number(),
+    "high_pass": _quantity(scalars.Frequency),
+    "low_pass": _quantity(scalars.Frequency),
+    "series_compensation": _number(least=0, most=1),
+}
+_RIG: dict[SettingsKind, dict[str, Setting]] = {
+    SettingsKind.RIG_ELECTRODE: {axis: _quantity(_LENGTH) for axis in ("x", "y", "z")},
+    SettingsKind.RIG_HEADSTAGE: _CLAMP,
+    SettingsKind.RIG_AMPLIFIER: _CLAMP,
+    SettingsKind.RIG_STIMULATOR: _BEAM,
+    # How fast it sampled is the scale of the time axis.
+    SettingsKind.RIG_DIGITIZER: {},
+    SettingsKind.RIG_BATH: {
+        "temperature": _quantity(scalars.Temperature),
+        "solution": Setting(Takes(text=True)),
+    },
+}
+
 SETTINGS: dict[SettingsKind, dict[str, Setting]] = {
     **{
         kind: own if kind in _ALWAYS_THERE else {**_IN_BEAM, **own}
@@ -268,6 +306,7 @@ SETTINGS: dict[SettingsKind, dict[str, Setting]] = {
     **_MR,
     **_EM,
     **_CT,
+    **_RIG,
 }
 #: The kinds that give light: what they gave is what tells whether they were on.
 SOURCES = (SettingsKind.LASER, SettingsKind.LAMP)
@@ -373,13 +412,28 @@ _SMALLER = (
     ("inner_diameter", "diameter"),
     ("inner_angle", "outer_angle"),
     ("source_to_isocenter", "source_to_detector"),
+    ("high_pass", "low_pass"),
 )
+
+#: What each clamp leaves to the cell, and so cannot have held.
+_FREE = {
+    ClampMode.VOLTAGE_CLAMP.value: ("current",),
+    ClampMode.CURRENT_CLAMP.value: ("voltage",),
+    ClampMode.ZERO_CURRENT.value: ("voltage", "current"),
+}
 
 
 def _pairs(part: str, done: Mapping[str, Checked]) -> None:
     """Settings that only mean something together."""
     if ("band_min" in done) != ("band_max" in done):
         raise ValueError(f"The band of {part!r} needs both `band_min` and `band_max`.")
+    clamp = done["clamp"].value if "clamp" in done else None
+    if isinstance(clamp, ConstantValue) and clamp.text is not None:
+        for free in _FREE[clamp.text]:
+            if free in done:
+                raise ValueError(
+                    f"A {clamp.text} leaves the {free} to the cell, so {part!r} did not hold one."
+                )
     for low, high in _SMALLER:
         if low not in done or high not in done:
             continue

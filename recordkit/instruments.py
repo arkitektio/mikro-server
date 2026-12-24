@@ -19,16 +19,18 @@ from mrkit.recorded import MrRecordingModel
 from optikit.path import Changer, LightPathModel, said
 from recordkit.route import detectors
 from recordkit.settings import SLOT
+from rigkit.recorded import RigRecordingModel
 
 
 @strawberry.enum(
-    description="What sort of instrument recorded a dataset. LIGHT_PATH: A microscope, as what its light went through. MR: A magnetic resonance scanner and the sequence it played. EM: An electron microscope. CT: An X-ray computed tomography scanner"
+    description="What sort of instrument recorded a dataset. LIGHT_PATH: A microscope, as what its light went through. MR: A magnetic resonance scanner and the sequence it played. EM: An electron microscope. CT: An X-ray computed tomography scanner. RIG: An electrophysiology rig"
 )
 class InstrumentKind(str, Enum):
     LIGHT_PATH = "LIGHT_PATH"
     MR = "MR"
     EM = "EM"
     CT = "CT"
+    RIG = "RIG"
 
 
 class Instrument(BaseModel, ABC):
@@ -157,12 +159,22 @@ class CtInstrument(_Machine):
     ct: CtRecordingModel
 
 
+class RigInstrument(_Machine):
+    """An electrophysiology rig."""
+
+    holder = "rig"
+
+    kind: Literal[InstrumentKind.RIG] = InstrumentKind.RIG
+    rig: RigRecordingModel
+
+
 #: Each kind's strict member, by its kind.
 INSTRUMENT_MEMBERS: dict[InstrumentKind, type[Instrument]] = {
     InstrumentKind.LIGHT_PATH: LightPathInstrument,
     InstrumentKind.MR: MrInstrument,
     InstrumentKind.EM: EmInstrument,
     InstrumentKind.CT: CtInstrument,
+    InstrumentKind.RIG: RigInstrument,
 }
 
 
@@ -174,7 +186,7 @@ def stored_instrument(kind: str, content: Any) -> Instrument:  # noqa: ANN401 --
 
 #: As sent: flat GraphQL inputs, read into the strict members.
 RecordedWith = Annotated[
-    LightPathInstrument | MrInstrument | EmInstrument | CtInstrument,
+    LightPathInstrument | MrInstrument | EmInstrument | CtInstrument | RigInstrument,
     Field(discriminator="kind"),
 ]
 RecordedWithSent = Annotated[RecordedWith, BeforeValidator(said)]

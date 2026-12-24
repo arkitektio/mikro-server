@@ -30,6 +30,8 @@ from recordkit.values import (
     PiecesValue,
     SumValue,
 )
+from rigkit.inputs import RigRecordingInput
+from rigkit.models import ClampMode
 
 
 @strawberry.input(
@@ -137,7 +139,7 @@ _SAID = {
     "phase": "How far its stripes were shifted; 360 deg is from one to the next",
     "gain": "Its gain",
     "offset": "Its offset",
-    "voltage": "Its voltage: a detector's, or what a source or a tube accelerated through, e.g. '300 kV'",
+    "voltage": "Its voltage: a detector's, or what a source or a tube accelerated through, e.g. '300 kV', or what a cell was held at, e.g. '-70 mV'",
     "binning": "Its binning",
     "dead_time": "How long it is blind after a photon",
     "time_resolution": "How finely a photon's arrival was timed",
@@ -165,7 +167,7 @@ _SAID = {
     "partial_fourier_fraction": "The part of k-space that was read, 0.5 to 1, e.g. 0.75 for 6/8",
     # An electron microscope
     "pressure": "The pressure in its chamber",
-    "current": "The current of its beam, e.g. '50 pA', or of its tube, e.g. '250 mA'",
+    "current": "The current of its beam, e.g. '50 pA', or of its tube, e.g. '250 mA', or what a cell was held at, e.g. '-50 pA'",
     "defocus": "How far out of focus it was; negative is underfocus",
     "working_distance": "From the lens to the specimen",
     "convergence_angle": "The half-angle of the beam's cone at the specimen",
@@ -187,6 +189,12 @@ _SAID = {
     "source_to_detector": "From the X-ray source to the detector",
     "source_to_isocenter": "From the X-ray source to the rotation axis",
     "pitch": "The spiral pitch factor: table feed per rotation over the total collimation",
+    # An electrophysiology rig
+    "clamp": f"What it held, and so what it left to the cell: {', '.join(mode.value for mode in ClampMode)}",
+    "high_pass": "What is slower than this it took out of the signal, e.g. '300 Hz'",
+    "low_pass": "What is faster than this it took out of the signal, e.g. '10 kHz'",
+    "series_compensation": "The share of the series resistance it made up for, 0-1",
+    "solution": "The solution that ran through it, as the lab names it",
 }
 
 
@@ -283,7 +291,7 @@ class RecordingBlockInput:
     )
     part: strawberry.ID | None = strawberry.field(
         default=None,
-        description="(READ) The id in `recordedWith` of what made the data: a detector, a receiving coil, or a readout of an MR sequence. Left out: not known which",
+        description="(READ) The id in `recordedWith` of what made the data: a detector, a receiving coil, a readout of an MR sequence, or an electrode or the headstage or amplifier behind it. Left out: not known which",
     )
     gives: list[str] | None = strawberry.field(
         default=None,
@@ -338,6 +346,10 @@ class RecordedWithInput:
     ct: CtRecordingInput | None = strawberry.field(
         default=None,
         description="(CT) The CT scanner's parts, how it moved, and the reconstruction",
+    )
+    rig: RigRecordingInput | None = strawberry.field(
+        default=None,
+        description="(RIG) The electrophysiology rig's parts",
     )
 
 

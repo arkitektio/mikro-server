@@ -97,6 +97,8 @@ from mrkit.inputs import (
 from mrkit.types import hardware_types, step_types
 from optikit.path_unions import light_path_union_types
 from recordkit.inputs import recording_union_types
+from rigkit.inputs import hardware_union_types as rig_hardware_union_types
+from rigkit.types import hardware_types as rig_hardware_types
 from visualization import mutations as visualization_mutations
 from visualization import queries as visualization_queries
 
@@ -2493,6 +2495,8 @@ schema = Schema(
         *em_hardware_union_types,
         *ct_hardware_types,
         *ct_hardware_union_types,
+        *rig_hardware_types,
+        *rig_hardware_union_types,
         *played_union_types,
         *layer_render_node_types,
         *layer_types,

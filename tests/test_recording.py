@@ -60,6 +60,9 @@ _READ = (
                     hardware { components { id kind ... on EmLens { role } } } }
                 ct { acquisition contrastAgent reconstruction { id method }
                     hardware { components { id kind ... on CtTube { anode } } } }
+                rig { hardware {
+                    components { id kind ... on RigElectrode { electrodeType resistance } }
+                    connections { source target } } }
             }
             recording {
                 startedAt
@@ -1016,3 +1019,142 @@ async def test_a_ct_turns_a_thousand_times_for_one_volume(
     assert len(told["recording"]["stated"]) == 3
     (one,) = (await _read(ctx, scan, energy=1, projection=90))["recordingAt"]
     assert _held(one, "gantry")["angle"]["quantity"] == "90 degree"
+
+
+RIG: dict[str, Any] = {
+    "kind": "RIG",
+    "rig": {
+        "hardware": {
+            "components": [
+                {
+                    "kind": "ELECTRODE",
+                    "id": "pipette",
+                    "electrodeType": "PATCH_PIPETTE",
+                    "resistance": "5 Mohm",
+                },
+                {"kind": "HEADSTAGE", "id": "headstage", "model": "CV-7B"},
+                {"kind": "AMPLIFIER", "id": "amplifier", "model": "MultiClamp 700B"},
+                {"kind": "DIGITIZER", "id": "digitizer", "bits": 16},
+                {"kind": "BATH", "id": "bath"},
+            ],
+            "connections": [
+                {"source": "pipette", "target": "headstage"},
+                {"source": "headstage", "target": "amplifier"},
+            ],
+        }
+    },
+}
+
+
+async def _sweeps(ctx: HttpContext, count: int) -> str:
+    axes = [
+        seed.axis("sweep", enums.AxisType.CHANNEL),
+        seed.axis("t", enums.AxisType.TIME),
+    ]
+    dataset = await seed.create_array_dataset(
+        ctx, "patched", axes=axes, shapes=[[count, 100]]
+    )
+    return str(dataset.pk)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_patched_cell_is_stepped_through_voltages(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """One trace per sweep: a step that grows, a drug from the third on, a drifting access."""
+    ctx = authenticated_context
+    cell = await _sweeps(ctx, 4)
+    rest = of("RIG_HEADSTAGE", "headstage", voltage=q("-70 mV"))
+    steps = {"kind": "LINEAR", "axis": "sweep", "start": "-60 mV", "step": "20 mV"}
+    step = of("RIG_HEADSTAGE", "headstage", voltage=steps)
+    solution = {
+        "kind": "LIST",
+        "axes": ["sweep"],
+        "texts": ["ACSF", "ACSF", "TTX", "TTX"],
+    }
+    root = hold(
+        of("RIG_HEADSTAGE", "headstage", clamp=constant(text="VOLTAGE_CLAMP")),
+        of("RIG_AMPLIFIER", "amplifier", lowPass=q("10 kHz")),
+        of("RIG_BATH", "bath", temperature=q("32 degC"), solution=solution),
+        do=[
+            loop(
+                "sweep",
+                every=q("5 s"),
+                how="TOGETHER",
+                do=[
+                    read("headstage", gives=["t"], duration=q("1 s")),
+                    block(
+                        "IN_TURN",
+                        hold(rest, duration=q("100 ms")),
+                        hold(step, duration=q("500 ms")),
+                        hold(rest, duration=q("400 ms")),
+                    ),
+                ],
+            )
+        ],
+    )
+    stated = [
+        {
+            "kind": "SERIES_RESISTANCE",
+            "part": "headstage",
+            "value": listed("sweep", 12, 12, 13, 15, unit="Mohm"),
+        },
+        {"kind": "MEMBRANE_CAPACITANCE", "value": q("25 pF")},
+    ]
+    await _state(
+        ctx, cell, recordedWith=RIG, recording=root, stated=stated, startedAt=STARTED
+    )
+
+    told = await _read(ctx, cell, sweep=2)
+    hardware = told["recordedWith"]["rig"]["hardware"]
+    assert hardware["components"][0]["electrodeType"] == "PATCH_PIPETTE"
+    assert hardware["components"][0]["resistance"] == "5 MΩ"
+    assert hardware["connections"][0] == {"source": "pipette", "target": "headstage"}
+    (readout,) = told["recordingAt"]
+    assert readout["part"] == "headstage" and readout["after"] == "10 s"
+    assert _held(readout, "bath")["solution"]["text"] == "TTX"
+    assert _held(readout, "amplifier")["low_pass"]["quantity"] == "10 kilohertz"
+    levels = [
+        (setting["quantity"], held["duration"]["quantity"])
+        for held in sorted(readout["held"], key=lambda one: one["block"])
+        for setting in held["settings"]
+        if setting["name"] == "voltage"
+    ]
+    assert levels == [
+        ("-70 millivolt", "100 millisecond"),
+        ("-20 millivolt", "500 millisecond"),
+        ("-70 millivolt", "400 millisecond"),
+    ]
+    assert [one["kind"] for one in told["recording"]["stated"]] == [
+        "SERIES_RESISTANCE",
+        "MEMBRANE_CAPACITANCE",
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_rig_that_cannot_have_recorded_it_is_refused(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    ctx = authenticated_context
+    cell = await _sweeps(ctx, 2)
+
+    def head(**settings: object) -> dict:
+        return read(
+            "headstage", settings=[of("RIG_HEADSTAGE", "headstage", **settings)]
+        )
+
+    clamped = constant(text="CURRENT_CLAMP")
+    for root, words in (
+        (head(clamp=clamped, voltage=q("-70 mV")), "leaves the voltage to the cell"),
+        (head(clamp=constant(text="PATCHED")), "'PATCHED'"),
+        (head(highPass=q("10 kHz"), lowPass=q("300 Hz")), "never smaller"),
+        (head(seriesCompensation=constant(number=70)), "`series_compensation`"),
+        (read("bath"), "'bath'"),
+    ):
+        assert words in await _refusal(ctx, cell, recordedWith=RIG, recording=root)
+    bits = {"hardware": {"components": [{"kind": "BATH", "id": "bath", "bits": 16}]}}
+    assert "bits" in await _refusal(
+        ctx, cell, recordedWith={"kind": "RIG", "rig": bits}
+    )

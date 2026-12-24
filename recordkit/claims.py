@@ -17,7 +17,7 @@ from recordkit.values import AxisValue, Extent, LookupValue, Takes, lookups
 
 
 @strawberry.enum(
-    description="What a machine claims. INCIDENCE_ANGLE: How steeply the light met the sample, off the optical axis. SHEET_THICKNESS, FIELD_WIDTH: How thick and how wide it lit the sample. STRIPE_PERIOD: From one stripe to the next, at the sample. DOSE, DOSE_RATE: The electrons the specimen took, e.g. '40 e/angstrom**2', and per time, e.g. '5 e/angstrom**2/s'. CT_DOSE_INDEX: The volume CT dose index (CTDIvol), e.g. '12 mGy'. TUBE_CHARGE: The tube current-time product, e.g. '125 mA*s'. RECONSTRUCTION_KERNEL: As the scanner named it, e.g. 'B30f'. SLICE_THICKNESS: The nominal thickness of a slice; not from one slice to the next. OTHER: Whatever its `name` says"
+    description="What a machine claims. INCIDENCE_ANGLE: How steeply the light met the sample, off the optical axis. SHEET_THICKNESS, FIELD_WIDTH: How thick and how wide it lit the sample. STRIPE_PERIOD: From one stripe to the next, at the sample. DOSE, DOSE_RATE: The electrons the specimen took, e.g. '40 e/angstrom**2', and per time, e.g. '5 e/angstrom**2/s'. CT_DOSE_INDEX: The volume CT dose index (CTDIvol), e.g. '12 mGy'. TUBE_CHARGE: The tube current-time product, e.g. '125 mA*s'. RECONSTRUCTION_KERNEL: As the scanner named it, e.g. 'B30f'. SLICE_THICKNESS: The nominal thickness of a slice; not from one slice to the next. SERIES_RESISTANCE, MEMBRANE_CAPACITANCE: What an amplifier measured of the cell, e.g. '12 Mohm' and '25 pF'. OTHER: Whatever its `name` says"
 )
 class ClaimKind(str, Enum):
     INCIDENCE_ANGLE = "INCIDENCE_ANGLE"
@@ -30,6 +30,8 @@ class ClaimKind(str, Enum):
     TUBE_CHARGE = "TUBE_CHARGE"
     RECONSTRUCTION_KERNEL = "RECONSTRUCTION_KERNEL"
     SLICE_THICKNESS = "SLICE_THICKNESS"
+    SERIES_RESISTANCE = "SERIES_RESISTANCE"
+    MEMBRANE_CAPACITANCE = "MEMBRANE_CAPACITANCE"
     OTHER = "OTHER"
 
 
@@ -45,6 +47,8 @@ CLAIMS: dict[ClaimKind, Takes] = {
     ClaimKind.TUBE_CHARGE: Takes(quantity=scalars.ElectricCharge),
     ClaimKind.RECONSTRUCTION_KERNEL: Takes(text=True),
     ClaimKind.SLICE_THICKNESS: _LENGTH,
+    ClaimKind.SERIES_RESISTANCE: Takes(quantity=scalars.ElectricalResistance),
+    ClaimKind.MEMBRANE_CAPACITANCE: Takes(quantity=scalars.Capacitance),
     ClaimKind.OTHER: Takes(anything=True),
 }
 

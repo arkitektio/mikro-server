@@ -27,8 +27,10 @@ from recordkit.instruments import (
     EmInstrument,
     InstrumentKind,
     MrInstrument,
+    RigInstrument,
 )
 from recordkit.settings import PartSettings, SettingsKind
+from rigkit.types import RigRecording, rig_recording
 
 if TYPE_CHECKING:
     from core.types.array_dataset import Part
@@ -271,6 +273,18 @@ class RecordedWith:
         return (
             ct_recording(instrument.ct)
             if isinstance(instrument, CtInstrument)
+            else None
+        )
+
+    @kante.django_field(
+        description="The electrophysiology rig. Null for any other instrument",
+        graphql_type=RigRecording | None,
+    )
+    def rig(self, root: models.RecordedWith, info: Info) -> RigRecording | None:
+        instrument = recording_logic.instrument_of(root)
+        return (
+            rig_recording(instrument.rig)
+            if isinstance(instrument, RigInstrument)
             else None
         )
 

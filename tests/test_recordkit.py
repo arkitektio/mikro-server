@@ -280,6 +280,29 @@ def test_the_inner_hold_wins() -> None:
     assert number(at(root, c=1)[0], "blue") == 1
 
 
+def test_steps_hide_neither_each_other_nor_the_level_they_leave() -> None:
+    """Three powers during one exposure, on top of a resting one."""
+
+    def step(power: str) -> dict:
+        return laser("blue", power, duration=q("10 ms"))
+
+    steps = group("IN_TURN", step("5 mW"), step("9 mW"))
+    frame = read(**C0, duration=q("50 ms"))
+    root = laser("blue", "1 mW", do=[group("TOGETHER", frame, steps)])
+    (one,) = at(root, c=0)
+    powers = {
+        held.block: (held.settings["power"].scalar, held.relation) for held in one.held
+    }
+    assert [
+        (scalar and scalar.spelled(), relation)
+        for _, (scalar, relation) in sorted(powers.items())
+    ] == [
+        ("1 milliwatt", HeldRelation.AROUND),
+        ("5 milliwatt", HeldRelation.TOGETHER),
+        ("9 milliwatt", HeldRelation.TOGETHER),
+    ]
+
+
 def test_a_poor_file_says_what_belonged_together() -> None:
     root = group(
         "UNKNOWN", laser("blue", do=[read(**C0)]), laser("green", do=[read(**C1)])

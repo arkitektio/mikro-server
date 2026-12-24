@@ -50,7 +50,7 @@ class HeldPart:
     kind: SettingsKind
     relation: HeldRelation
     gives_light: bool
-    #: Less those a block closer to the read holds differently.
+    #: Less those a block inside it held differently for the whole read.
     settings: dict[str, Answer]
     role: LightRole | None = None
     duration: Answer | None = None
@@ -86,8 +86,9 @@ def readouts(
     centred: bool = False,
 ) -> list[Readout]:
     """Every read that made a position, and what was held for it."""
+    around = {one.index: frozenset(outer.index for outer in one.up()) for one in placed}
     return [
-        _readout(one, position, dataset, centred)
+        _readout(one, position, dataset, around, centred)
         for one in placed
         if isinstance(one.block, Read) and _there(one, position)
     ]
@@ -102,7 +103,11 @@ def _there(here: Placed, position: Mapping[str, int]) -> bool:
 
 
 def _readout(
-    here: Placed, position: Mapping[str, int], dataset: Extent, centred: bool
+    here: Placed,
+    position: Mapping[str, int],
+    dataset: Extent,
+    around: Mapping[int, frozenset[int]],
+    centred: bool,
 ) -> Readout:
     block = here.block
     assert isinstance(block, Read)
@@ -112,7 +117,7 @@ def _readout(
     return Readout(
         read=here,
         part=block.part,
-        held=_closest(_held(here, position, centred)),
+        held=_closest(_held(here, position, centred), around),
         start=began(here, position, centred=centred),
         end=None if end is None or lasting is None else end + lasting,
         duration=_answer(here, position),
@@ -134,19 +139,28 @@ def _answer(here: Placed, position: Mapping[str, int]) -> Answer | None:
     return None if duration is None else duration.at(position, here.extent)
 
 
-def _closest(held: Iterator[HeldPart]) -> list[HeldPart]:
-    """Of a setting held by blocks inside each other, the inner one."""
+def _closest(
+    held: Iterator[HeldPart], around: Mapping[int, frozenset[int]]
+) -> list[HeldPart]:
+    """Of a setting held by blocks around the read, the innermost.
+
+    What only ran beside the read overrules nothing: steps in turn all stay, and so does the
+    level they stepped away from.
+    """
     kept: list[HeldPart] = []
-    seen: set[tuple[str, str]] = set()
+    #: The blocks around one that held a setting throughout.
+    over: dict[tuple[str, str], set[int]] = {}
     for one in held:
         if one.in_effect:
             stated = len(one.settings)
             one.settings = {
                 name: answer
                 for name, answer in one.settings.items()
-                if (one.part, name) not in seen
+                if one.block not in over.get((one.part, name), ())
             }
-            seen.update((one.part, name) for name in one.settings)
+            if one.relation is HeldRelation.AROUND:
+                for name in one.settings:
+                    over.setdefault((one.part, name), set()).update(around[one.block])
             if stated and not one.settings:
                 continue
         kept.append(one)
