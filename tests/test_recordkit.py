@@ -9,6 +9,7 @@ from optikit.path import LightPathModel, LightRole
 from recordkit.blocks import (
     MAX_BLOCKS,
     Combination,
+    Hold,
     HoldRole,
     Placed,
     Routine,
@@ -20,8 +21,8 @@ from recordkit.blocks import (
 )
 from recordkit.reading import HeldRelation, Readout, readouts
 from recordkit.route import path_at
-from recordkit.settings import Settled
-from recordkit.values import LinearValue, PiecesValue, meet
+from recordkit.settings import SettingsKind, Settled, settle
+from recordkit.values import Answer, LinearValue, PiecesValue, Scalar, meet
 
 EXTENT = {
     "t": range(60),
@@ -1247,6 +1248,44 @@ def test_a_way_with_pieces_taken_out() -> None:
     assert left is not None
     assert [element.id for element in left.elements] == ["stage"]
     assert left.edges == []
+
+
+def test_a_modulator_says_how_much_of_a_laser_it_let_through() -> None:
+    """The laser is on by being named; what dims it is a setting of the part that did."""
+    (hold, _) = checked(
+        {
+            "kind": "HOLD",
+            "settings": [
+                {"kind": "LASER", "part": "red"},
+                {
+                    "kind": "MODULATOR",
+                    "part": "slm",
+                    "transmission": {"kind": "CONSTANT", "number": 0.02},
+                },
+            ],
+            "do": [{"kind": "READ", "part": "camera"}],
+        }
+    )
+    assert isinstance(hold.block, Hold)
+    red, slm = hold.block.settings
+    assert red.gives_light()
+    assert not slm.gives_light()
+    set_ = settle(SettingsKind.MODULATOR, {"transmission": Answer(Scalar(number=0.02))})
+    assert set_.config == {"transmission": 0.02}
+    with pytest.raises(ValueError, match="transmission"):
+        checked(
+            {
+                "kind": "HOLD",
+                "settings": [
+                    {
+                        "kind": "MODULATOR",
+                        "part": "slm",
+                        "transmission": {"kind": "CONSTANT", "number": 2},
+                    }
+                ],
+                "do": [{"kind": "READ", "part": "camera"}],
+            }
+        )
 
 
 def test_a_closed_shutter_lets_nothing_through() -> None:

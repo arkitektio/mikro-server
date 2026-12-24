@@ -181,6 +181,7 @@ _OWN: dict[SettingsKind, dict[str, Setting]] = {
     SettingsKind.PHASE_PLATE: {},
     SettingsKind.MODULATOR: {
         OPEN: Setting(_FLAG),
+        "transmission": _number("transmission", least=0, most=1),
         "angle": _quantity(_ANGLE, "angle"),
         "phase": _quantity(_ANGLE, "phase"),
     },

@@ -49,6 +49,11 @@ The rule: *what you would have to run to understand does not belong in the recor
 **A part says only what it did itself.** A coil has a voltage and a duration, and no flip angle. A lens has
 a current, and no magnification.
 
+**What dims a laser is a part of its own.** A white light laser that ran at 85 %, of which an AOTF let 2 %
+through, is a `LASER` with `intensity: 0.85` and a `MODULATOR` with `transmission: 0.02`. An AOTF does that to
+every line on its own, so it is one `MODULATOR` per line. A laser that says nothing of its output is named
+without settings: it was on.
+
 **`stated` stands where it holds.** On the `HOLD` or the `READ` it came of, or on the whole recording. So a
 spin echo's 90° and 180° each stand on their own pulse:
 
@@ -252,7 +257,7 @@ What is no routine:
 | What happened | Where it goes |
 | --- | --- |
 | A part that was only switched on, or set | a `HOLD` |
-| Bleaching | a `HOLD` of the laser |
+| Bleaching | a `HOLD` of the laser. Which spot it hit is a region on the dataset |
 | Repetitions that made no data, as MR dummy scans | turns of the loop |
 | A scout image, a flat field | a dataset of its own |
 | Drift corrected afterwards | a derived dataset |

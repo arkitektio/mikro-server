@@ -195,6 +195,9 @@ class ModulatorConfig(_Model):
     angle: quantities.Angle | None = None  # which way they run
     phase: quantities.Angle | None = None  # how far they are shifted: 360 deg, a period
     frequency: quantities.Frequency | None = None  # how fast it switches the beam
+    transmission: Fraction | None = (
+        None  # how far it dims the beam: an AOTF's, a Pockels cell's
+    )
 
 
 class RotationConfig(_Model):
