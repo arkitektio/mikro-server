@@ -15,7 +15,6 @@ from strawberry.types import ExecutionResult
 
 from core import enums, models
 from core.logic import instrument as instrument_logic
-from core.logic import vouch
 from mikro_server.schema import schema
 from tests import seed
 
@@ -760,7 +759,7 @@ async def test_a_lookup_follows_its_dataset_and_keeps_it(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
-async def test_a_recording_is_found_by_its_parts_and_not_signed_yet(
+async def test_a_recording_is_found_by_its_parts(
     db: None, authenticated_context: HttpContext
 ) -> None:
     ctx = authenticated_context
@@ -784,14 +783,6 @@ async def test_a_recording_is_found_by_its_parts_and_not_signed_yet(
     by_part, setups, setup = await sync_to_async(found)()
     assert by_part == [stack]
     assert setups == {setup}
-
-    def problems() -> list[str]:
-        organization = models.ArrayDataset.objects.get(pk=stack).organization
-        built = vouch.manifest([("dataset", stack)], organization=organization)
-        assert not built.exportable
-        return [said for node in built.nodes for said in node.problems]
-
-    assert any("recording" in said for said in await sync_to_async(problems)())
 
 
 _CREATE = """
@@ -1651,15 +1642,6 @@ async def test_a_table_of_events_says_how_it_was_recorded(
     row = await models.Recording.objects.aget(table_id=table)
     assert (row.dataset_id, len(row.stated)) == (None, 1)
     assert await models.Recording.objects.acount() == 1
-    facts = await sync_to_async(_problems)(int(table))
-    assert facts == ["Its recording has no statement yet"]
-
-
-def _problems(table: int) -> list[str]:
-    kind = "tabledataset"
-    node: Any = object()
-    told = vouch._facts({(kind, table): node})[(kind, table)][2]
-    return [problem for problem in told if "recording" in problem]
 
 
 @pytest.mark.django_db(transaction=True)

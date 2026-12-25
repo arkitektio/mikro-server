@@ -15,6 +15,15 @@ from core import models
 from core.logic import folder as folder_logic
 from mikro_server.schema import schema
 from tests import seed
+from tests.test_recording import (
+    AXES,
+    _state,
+    claim,
+    hold,
+    of,
+    read,
+    widefield,
+)
 
 DERIVE = """
 mutation D($input: CreateDerivedArrayDatasetInput!) { createDerivedArrayDataset(input: $input) { id } }
@@ -445,3 +454,101 @@ async def test_a_result_of_two_sources_is_filed_by_the_one_that_was_first(
     )
     kinds = {entry["kind"] for entry in planned["planImport"]["entries"]}
     assert "INSTRUMENT" in kinds
+
+
+async def _recorded(ctx: HttpContext) -> tuple[int, int]:
+    """An image taken with a laser whose power is read from another dataset."""
+    made: list[int] = []
+    for name, axes, shape in (
+        ("powers", AXES[:2], [2, 5]),
+        ("image", AXES, [2, 5, 8, 8]),
+    ):
+        dataset = await seed.create_array_dataset(ctx, name, axes=axes, shapes=[shape])
+        store = await _store(ctx, name, final=True)
+        await ZarrStore.objects.filter(pk=store.pk).aupdate(shape=shape, chunks=shape)
+        await models.DataArray.objects.filter(dataset=dataset).aupdate(store=store)
+        made.append(dataset.pk)
+    powers, image = made
+    power = {
+        "kind": "LOOKUP",
+        "dataset": str(powers),
+        "unit": "mW",
+        "low": 1,
+        "high": 9,
+    }
+    sold = {"nominal": {"wavelength": "488 nm"}, "manufacturer": "Coherent"}
+    await _state(
+        ctx,
+        str(image),
+        recordedWith=widefield({"blue": sold}),
+        recording=hold(of("LASER", "blue", power=power), do=[read("left")]),
+        stated=[claim("PINHOLE_AIRY", {"kind": "CONSTANT", "number": 1})],
+        startedAt="2026-03-01T10:00:00+01:00",
+    )
+    return powers, image
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_recording_is_signed_and_made_again(
+    authenticated_context: HttpContext,
+) -> None:
+    """With its instrument, what the parts are sold as, and the dataset a value is read from."""
+    ctx = authenticated_context
+    powers, image = await _recorded(ctx)
+    before = await models.Recording.objects.select_related("instrument").aget()
+    assert before.instrument is not None
+    signed = await _export(ctx, image)
+    nodes = {
+        entry.node.kind.removeprefix("@mikro/"): entry
+        for entry in spec.Manifest.model_validate_json(signed.body()).entries
+        if entry.node
+    }
+    recording, instrument = nodes["recording"].node, nodes["instrument"]
+    assert recording is not None and instrument.node is not None
+    assert recording.fields["started_at"] == "2026-03-01T09:00:00+00:00"
+    (setting,) = recording.fields["root"]["settings"]
+    assert setting["power"]["dataset"] == "lookup-0"
+    (part,) = instrument.labels["parts"]
+    assert (part["key"], part["manufacturer"]) == ("laser-7", "Coherent")
+
+    # Held here already, nothing said of it is touched.
+    held = await _commit(ctx, signed)
+    assert {entry["outcome"] for entry in held.values()} == {"HELD", "SKIPPED"}
+
+    await models.ArrayDataset.objects.filter(pk=image).adelete()
+    await models.ArrayDataset.objects.filter(pk=powers).adelete()
+    await models.Instrument.objects.all().adelete()
+    await models.Part.objects.all().adelete()
+    done = await _commit(ctx, signed, "image", "powers")
+    assert {entry["outcome"] for entry in done.values()} == {"CREATED"}, done
+
+    after = await models.Recording.objects.select_related(
+        "instrument", "dataset"
+    ).aget()
+    assert after.instrument is not None and after.dataset is not None
+    assert after.instrument.graph == before.instrument.graph
+    assert (after.stated, after.started_at) == (before.stated, before.started_at)
+    lookup = await models.RecordingLookup.objects.select_related("dataset").aget()
+    assert (lookup.dataset.name, after.dataset.name) == ("powers", "image")
+    assert after.root["settings"][0]["power"]["dataset"] == str(lookup.dataset.pk)
+    laser = await models.Part.objects.aget(key="laser-7")
+    assert laser.nominal and laser.manufacturer == "Coherent"
+    # It is found by it, and exported again it is the same, down to the digest.
+    assert await models.RecordedValue.objects.filter(name="LASER.wavelength").aexists()
+    again = await _export(ctx, after.dataset.pk)
+    entries = spec.Manifest.model_validate_json(again.body()).entries
+    assert nodes["recording"].digest in {entry.digest for entry in entries}
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_what_a_recording_reads_is_not_disclosed_past_the_cut(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    _, image = await _recorded(ctx)
+    signed = spec.Manifest.model_validate_json((await _export(ctx, image, up=0)).body())
+    shown = sorted(e.node.kind for e in signed.entries if e.node)
+    assert shown == ["@mikro/arraydataset", "@mikro/instrument", "@mikro/recording"]
+    assert sum(entry.node is None for entry in signed.entries) == 1

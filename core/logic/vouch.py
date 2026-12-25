@@ -3,10 +3,12 @@
 Nothing is stored and nothing is signed here. A node's digest covers its parents' digests, so
 the walk always climbs to the roots, whatever is asked for downwards.
 
-A dataset's identity is its level-0 bytes and how it was made. A pyramid level and an anchor
-with its recorded metadata are nodes of their own, made from the dataset: either can be added
-or made again without the dataset, or anything made from it, changing digest. An instrument a
-recorded state names is a node too.
+A dataset's identity is its level-0 bytes and how it was made. A pyramid level, an anchor with
+its recorded metadata and a recording are nodes of their own, made from the dataset: each can be
+added or made again without the dataset, or anything made from it, changing digest. The
+instrument a recording or a recorded state names is a node too, and so is a dataset a recording
+reads values from. What an instrument's parts are sold as can be corrected later, so it goes
+beside the instrument, signed but not in its digest.
 
 Not in a statement yet: placements (registrations), an edge that maps through another array,
 table columns, histograms and display (computed or chosen, not recorded), position labels and
@@ -24,9 +26,11 @@ from arkitekt_service import trust
 from arkitekt_spec import vouch
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Q
 from koherent.models import Task
 
 from core import models
+from core.logic import light_path as light_path_logic
 from core.logic import lineage as walks
 
 if TYPE_CHECKING:
@@ -58,12 +62,16 @@ FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 #: Nodes no lineage walk reaches: a manifest adds them under the containers it lists.
-LEVEL, ANCHOR, INSTRUMENT = "level", "anchor", "instrument"
+LEVEL, ANCHOR, INSTRUMENT, RECORDING = "level", "anchor", "instrument", "recording"
 EXTRAS: dict[str, str] = {
     LEVEL: "@mikro/arraylevel",
     ANCHOR: "@mikro/anchor",
     INSTRUMENT: "@mikro/instrument",
+    RECORDING: "@mikro/recording",
 }
+
+#: The column of a recording naming what it is of, by that one's kind.
+RECORDED: dict[str, str] = {"dataset": "dataset_id", "tabledataset": "table_id"}
 
 #: The column of an anchor naming its container, by the container's kind.
 ANCHORED: dict[str, str] = {
@@ -149,6 +157,8 @@ class ManifestNode:
     problems: list[str] = dataclasses.field(default_factory=list)
     #: Whether what was made from it names it by its local key, not its digest.
     by_key: bool = False
+    #: What else is signed with it and never part of its digest, beside its name.
+    labels: dict[str, Any] = dataclasses.field(default_factory=dict)
 
     @property
     def key(self) -> str:
@@ -185,6 +195,7 @@ def manifest(
     nodes, edges = _closure(
         roots, organization=organization, down=down, climb=not by_key
     )
+    _look_up(nodes, edges, organization=organization, climb=not by_key)
     parents: dict[tuple[str, int], list[walks.LineageEdge]] = {key: [] for key in nodes}
     for edge in edges.values():
         if edge.kind in PARENT_EDGES and edge.child in nodes and edge.parent in nodes:
@@ -278,8 +289,10 @@ def _state(
 def _extras(
     out: dict[tuple[str, int], ManifestNode], organization: "Organization"
 ) -> list[ManifestNode]:
-    """The levels and anchors of the containers listed, and the instruments the anchors name."""
-    return [*_levels(out), *_anchors(out, organization)]
+    """The levels, anchors and recordings of the containers listed, and the instruments those name."""
+    instruments, anchors = _anchors(out, organization)
+    recordings = _recordings(out, instruments)
+    return [*_levels(out), *instruments.values(), *anchors, *recordings]
 
 
 def _levels(out: dict[tuple[str, int], ManifestNode]) -> list[ManifestNode]:
@@ -333,8 +346,8 @@ def _levels(out: dict[tuple[str, int], ManifestNode]) -> list[ManifestNode]:
 
 def _anchors(
     out: dict[tuple[str, int], ManifestNode], organization: "Organization"
-) -> list[ManifestNode]:
-    """Every anchor holding a recorded fact, under its container, and the instruments those facts name."""
+) -> tuple[dict[str, ManifestNode], list[ManifestNode]]:
+    """The instruments recorded facts name, by ref, and every anchor holding such a fact, under its container."""
     owners: dict[int, ManifestNode] = {}
     for kind, column in ANCHORED.items():
         pks = [pk for (held, pk) in out if held == kind]
@@ -358,10 +371,8 @@ def _anchors(
     for instrument in models.Instrument.objects.filter(
         organization=organization, ref__in=refs
     ):
-        entry = ManifestNode(
-            kind=INSTRUMENT,
-            pk=instrument.pk,
-            name=instrument.name or instrument.ref,
+        instruments[instrument.ref] = _instrument(
+            instrument,
             # As near as the nearest thing recorded on it, or a cut would hide it from that.
             depth=max(
                 owners[pk].depth
@@ -373,15 +384,6 @@ def _anchors(
                 )
             ),
             by_key=any(owner.by_key for owner in owners.values()),
-        )
-        instruments[instrument.ref] = _state(
-            entry,
-            fields={
-                "ref": instrument.ref,
-                "modality": instrument.modality,
-                "graph": instrument.graph,
-            },
-            parents=[],
         )
 
     coordinates = dict(
@@ -419,7 +421,156 @@ def _anchors(
                 fields={"coordinates": coordinates.get(pk) or {}, **said[pk]},
                 parents=over,
             )
-    return [*instruments.values(), *anchors]
+    return instruments, anchors
+
+
+def _instrument(
+    instrument: models.Instrument, *, depth: int, by_key: bool
+) -> ManifestNode:
+    """An instrument by its content, with what its parts are sold as beside it."""
+    parts = light_path_logic.stated_parts(instrument)
+    entry = ManifestNode(
+        kind=INSTRUMENT,
+        pk=instrument.pk,
+        name=instrument.name or instrument.ref,
+        depth=depth,
+        by_key=by_key,
+        labels={"parts": parts} if parts else {},
+    )
+    return _state(
+        entry,
+        fields={
+            "ref": instrument.ref,
+            "modality": instrument.modality,
+            "graph": instrument.graph,
+        },
+        parents=[],
+    )
+
+
+def _recordings(
+    out: dict[tuple[str, int], ManifestNode], instruments: dict[str, ManifestNode]
+) -> list[ManifestNode]:
+    """How each container listed was recorded. An instrument not there yet is put with the others."""
+    found: list[ManifestNode] = []
+    for row in _of_recordings(models.Recording.objects, "", out).select_related(
+        "instrument"
+    ):
+        owner = next(
+            out[(kind, getattr(row, column))]
+            for kind, column in RECORDED.items()
+            if getattr(row, column) is not None
+        )
+        entry = ManifestNode(
+            kind=RECORDING,
+            pk=row.pk,
+            name=owner.name,
+            depth=owner.depth,
+            parents=[(owner.kind, owner.pk)],
+            by_key=owner.by_key,
+        )
+        found.append(entry)
+        over: list[tuple[ManifestNode, dict[str, Any]]] = [
+            (owner, {"kind": "RECORDING"})
+        ]
+        if row.instrument is not None:
+            named = instruments.get(row.instrument.ref) or _instrument(
+                row.instrument, depth=owner.depth, by_key=owner.by_key
+            )
+            named.depth = max(named.depth, owner.depth)
+            instruments[row.instrument.ref] = named
+            entry.parents.append((INSTRUMENT, named.pk))
+            over.append((named, {"kind": "INSTRUMENT"}))
+        names: dict[str, str] = {}
+
+        def name(dataset: str, names: dict[str, str] = names) -> str:
+            return names.setdefault(dataset, f"lookup-{len(names)}")
+
+        fields = {
+            "root": with_lookups(row.root, name),
+            "stated": with_lookups(row.stated, name),
+            "started_at": _moment(row.started_at),
+            "ended_at": _moment(row.ended_at),
+        }
+        for dataset, called in names.items():
+            held = out.get(("dataset", int(dataset)))
+            if held is None:
+                entry.problems.append(
+                    f"It reads values from a dataset not here: {dataset}"
+                )
+                continue
+            entry.parents.append(("dataset", held.pk))
+            over.append((held, {"kind": "LOOKUP", "name": called}))
+        if not entry.problems:
+            _state(
+                entry,
+                fields={said: value for said, value in fields.items() if value},
+                parents=over,
+            )
+    return found
+
+
+def _moment(moment: datetime.datetime | None) -> str | None:
+    return moment and moment.astimezone(datetime.UTC).isoformat()
+
+
+def with_lookups(said: Any, name: Callable[[str], str]) -> Any:  # noqa: ANN401 -- a JSON tree
+    """A stored block or claim with the dataset of each LOOKUP written as ``name`` gives it.
+
+    A local id means nothing elsewhere, and a digest would not compare with one: a statement
+    calls it `lookup-0`, and the step to the dataset of that name says which it is.
+    """
+    if isinstance(said, list):
+        return [with_lookups(one, name) for one in said]
+    if not isinstance(said, dict):
+        return said
+    # In a fixed order, or the names would hang on how the database keeps its keys.
+    told = {key: with_lookups(said[key], name) for key in sorted(said)}
+    if said.get("kind") == "LOOKUP" and "dataset" in said:
+        told["dataset"] = name(str(said["dataset"]))
+    return told
+
+
+def _of_recordings(rows: Any, path: str, nodes: Iterable[tuple[str, int]]) -> Any:  # noqa: ANN401 -- a queryset
+    """The rows whose recording (at ``path``) is of one of these nodes."""
+    pks: dict[str, list[int]] = {kind: [] for kind in RECORDED}
+    for kind, pk in nodes:
+        if kind in pks:
+            pks[kind].append(pk)
+    wanted = Q()
+    for kind, column in RECORDED.items():
+        wanted |= Q(**{f"{path}{column}__in": pks[kind]})
+    return rows.filter(wanted).order_by("pk")
+
+
+def _look_up(
+    nodes: dict[tuple[str, int], walks.LineageNode],
+    edges: dict[str, walks.LineageEdge],
+    *,
+    organization: "Organization",
+    climb: bool,
+) -> None:
+    """Add the datasets the recordings read values from, each a hop above what was recorded."""
+    asked: set[tuple[str, int]] = set()
+    while pending := nodes.keys() - asked:
+        asked |= pending
+        rows = _of_recordings(models.RecordingLookup.objects, "recording__", pending)
+        for *of, dataset in rows.values_list(
+            *(f"recording__{column}" for column in RECORDED.values()), "dataset_id"
+        ):
+            if ("dataset", dataset) in nodes:
+                continue
+            owner = next(
+                (kind, pk) for kind, pk in zip(RECORDED, of, strict=True) if pk
+            )
+            found, links = _closure(
+                [("dataset", dataset)], organization=organization, down=0, climb=climb
+            )
+            for key, node in found.items():
+                if key not in nodes:
+                    node.depth += nodes[owner].depth - 1
+                    nodes[key] = node
+            edges.update(links)
 
 
 def _closure(
@@ -511,12 +662,6 @@ def _facts(
         has_store = any(field.name == "store" for field in model._meta.fields)
         query = model._default_manager.filter(pk__in=pks)
         rows: Any = query.select_related("store") if has_store else query
-        # Left out silently, an export would look whole without its settings.
-        stated: set[int] = set()
-        of = {"dataset": "dataset_id", "tabledataset": "table_id"}.get(kind)
-        if of is not None:
-            rows_of = models.Recording.objects.filter(**{f"{of}__in": pks})
-            stated.update(rows_of.values_list(of, flat=True))
         for row in rows:
             fields = {
                 name: value
@@ -527,8 +672,6 @@ def _facts(
             problems: list[str] = []
             if has_store:
                 payloads["store"], problems = _payload(row.store)
-            if row.pk in stated:
-                problems.append("Its recording has no statement yet")
             out[(kind, row.pk)] = (fields, payloads, problems)
 
         if kind in PARTS:
@@ -709,7 +852,7 @@ def export(
             else vouch.Entry(
                 digest=digest,
                 node=vouch.Node.model_validate(node.statement),
-                labels={"name": node.name} if node.name else {},
+                labels={**({"name": node.name} if node.name else {}), **node.labels},
             )
         )
     entries = tuple(listed.values())
@@ -1025,6 +1168,7 @@ IMPORTED: dict[str, type["Model"]] = {
     LEVEL: models.DataArray,
     ANCHOR: models.CoordinateAnchor,
     INSTRUMENT: models.Instrument,
+    RECORDING: models.Recording,
 }
 
 

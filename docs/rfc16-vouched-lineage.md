@@ -9,8 +9,8 @@
   `LineageExport`); `trustHub` and `planImport`.
 - Released (17.5): `commitImport` for array datasets made from nothing or from other array
   datasets (`LineageImport`, `Attestation`).
-- Built: pyramid levels, anchors with their recorded metadata and instruments as nodes of
-  their own, exported and imported.
+- Built: pyramid levels, anchors with their recorded metadata, recordings and instruments as
+  nodes of their own, exported and imported.
 - Not built: import of the other kinds, placements in a statement, entities and events, drawing
   collections, full bundles and OME-Zarr, the coord's key statements, device signatures,
   reproduction, `vouchedBy`.
@@ -215,6 +215,13 @@ A dataset is its level-0 bytes and how it was made. A pyramid level is a node ma
 recorded facts: instrument states, metadata, label, segmentation, acquisition window). Either
 can be left out or made again without the dataset's digest, or that of anything made from it,
 changing. Histograms and display are computed or chosen, so they are not signed.
+
+A recording is such a node too: its blocks, claims and times, made from what it is of and from
+its instrument. A dataset it reads values from is a node of the bundle as well. The recording
+calls it `lookup-0`, and the step of that name says which it is, so the statement holds no local
+id. An instrument is its content. What its parts are sold as is not in that content and can be
+corrected later, so it travels as the entry's `parts` label: signed, outside the digest. An
+import makes the parts it does not know and leaves those it does as they are.
 
 What counts as held: a root by its bytes alone. A derived node must also be the same step
 (fields, map, slices) from parents held here, because equal bytes prove little: every empty

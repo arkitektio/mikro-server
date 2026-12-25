@@ -1,4 +1,5 @@
 import dataclasses
+import datetime
 from typing import Any, cast
 
 import strawberry
@@ -16,6 +17,7 @@ from core.logic import derivation_key, vouch
 from core.logic import instrument as instrument_logic
 from core.logic import light_path as light_path_logic
 from core.logic import lineage as walks
+from core.logic import recording as recording_logic
 from core.logic.organization import organization_row, user_row
 from core.queries.vouch import roots_of
 from core.scoping import get_for_org
@@ -29,6 +31,9 @@ from core.types.vouch import (
     TrustedHub,
 )
 from lightpath.objects.models import LightpathGraphModel
+from recordkit.blocks import stored_block
+from recordkit.claims import Claim
+from recordkit.instrument import RecordedWith, is_stored
 
 from .array_dataset import (
     CoordinateAnchorInputModel,
@@ -123,7 +128,7 @@ def commit_import(info: Info, input: CommitImportInput) -> ImportReport:
     """Make what a trusted bundle states and this organization does not hold yet.
 
     Array datasets made from nothing or from other array datasets, with the pyramid levels,
-    anchors and instruments stated for them, for now: everything else is skipped with its
+    anchors, recordings and instruments stated for them, for now: everything else is skipped with its
     reason. A node made here must come out with the digest that was signed, or nothing is imported.
     """
     organization = organization_row(info.context.request.organization)
@@ -221,6 +226,8 @@ class _Import:
             self._instrument(digest, node)
         elif kind == vouch.ANCHOR:
             self._anchor(digest, node)
+        elif kind == vouch.RECORDING:
+            self._recording(digest, node)
         elif kind == vouch.LEVEL:
             raise vouch.NotImportable(
                 "A level is made with its dataset: that was already here, or the level's bytes were not supplied"
@@ -359,9 +366,11 @@ class _Import:
         for level_digest, level, said in levels:
             self._took(vouch.LEVEL, arrays[said["level"]], level_digest, level)
 
+    def _labels(self, digest: str) -> dict[str, Any]:
+        return next(e for e in self.signed.entries if e.digest == digest).labels
+
     def _name(self, digest: str) -> str | None:
-        entry = next(e for e in self.signed.entries if e.digest == digest)
-        name = entry.labels.get("name")
+        name = self._labels(digest).get("name")
         return name if isinstance(name, str) else None
 
     def _instrument(self, digest: str, node: spec.Node) -> None:
@@ -372,7 +381,14 @@ class _Import:
         fields = node.fields
         try:
             modality = enums.InstrumentModality(fields["modality"])
-            if modality == enums.InstrumentModality.OPTICAL:
+            light_path_logic.import_parts(
+                organization, self._labels(digest).get("parts") or []
+            )
+            if is_stored(fields["graph"]):
+                instrument = light_path_logic.import_instrument(
+                    organization, fields["graph"], creator
+                )
+            elif modality == enums.InstrumentModality.OPTICAL:
                 graph = fields["graph"]
                 if light_path_logic.KEY in graph:
                     instrument = light_path_logic.import_content(
@@ -435,6 +451,57 @@ class _Import:
                 rows = vouch.SPOKES[name][0]._default_manager.filter(anchor=anchor)
                 rows.update(state=fields[name])
         self._took(vouch.ANCHOR, anchor.pk, digest, node)
+
+    def _recording(self, digest: str, node: spec.Node) -> None:
+        """Say how a dataset this import made was recorded, as it was signed."""
+        steps = {
+            parent.edge.get("name") or parent.edge.get("kind"): parent.digest
+            for parent in node.parents
+        }
+        owner = steps.pop("RECORDING", "")
+        at = self.local.get(owner)
+        if at is None:
+            raise vouch.NotImportable("What was recorded is not here")
+        if owner not in self.made or at[0] != "dataset":
+            raise vouch.NotImportable(
+                "What was recorded was already here: what is said of it is left as it is"
+            )
+        if any(parent not in self.local for parent in steps.values()):
+            raise vouch.NotImportable(
+                "Its instrument, or a dataset it reads values from, is not here"
+            )
+        here = {name: str(self.local[parent][1]) for name, parent in steps.items()}
+        instrument = here.pop("INSTRUMENT", None)
+        dataset = models.ArrayDataset.objects.get(pk=at[1])
+        try:
+            said = {
+                name: vouch.with_lookups(node.fields[name], here.__getitem__)
+                for name in ("root", "stated")
+                if name in node.fields
+            }
+            times = {
+                name: datetime.datetime.fromisoformat(node.fields[name])
+                for name in ("started_at", "ended_at")
+                if name in node.fields
+            }
+            recording_logic.record(
+                dataset.organization,
+                dataset,
+                recorded_with=RecordedWith(instrument=instrument)
+                if instrument
+                else None,
+                recording=stored_block(said["root"]) if "root" in said else None,
+                stated=[Claim.model_validate(claim) for claim in said["stated"]]
+                if "stated" in said
+                else None,
+                **times,
+            )
+        except (ValueError, KeyError) as error:
+            raise vouch.NotImportable(f"It cannot be made here: {error}") from error
+        rows = models.Recording.objects.filter(dataset=dataset)
+        # Checked above, kept as signed, as an anchor's states are.
+        rows.update(**said)
+        self._took(vouch.RECORDING, rows.get().pk, digest, node)
 
 
 def _assert_as_signed(

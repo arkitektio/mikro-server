@@ -41,6 +41,7 @@ class LineageNodeKind(str, Enum):
     LEVEL = "level"
     ANCHOR = "anchor"
     INSTRUMENT = "instrument"
+    RECORDING = "recording"
 
 
 @strawberry.enum(

@@ -307,6 +307,92 @@ def store_content(
     return instrument
 
 
+#: What is kept of a part beside its key, as an export says it.
+_KEPT = ("kind", "label", "manufacturer", "model", "serial_number", "nominal", "optics")
+
+
+def stated_parts(instrument: models.Instrument) -> list[dict[str, Any]]:
+    """The parts an instrument names, each with what is known of it: what its content leaves to them."""
+    stated: list[dict[str, Any]] = []
+    for part in sorted(
+        parts_of(instrument).values(), key=lambda one: (one.app, one.scope, one.key)
+    ):
+        said_of = {name: getattr(part, name) for name in _KEPT}
+        if part.alias is not None:
+            # Merged into another: read as `fill` does, its own word before that one's.
+            for name in _KEPT:
+                said_of[name] = said_of[name] or getattr(part.alias, name)
+            for name in GROUPS:
+                said_of[name] = written_over(
+                    getattr(part.alias, name) or {},
+                    getattr(part, name) or {},
+                    {
+                        pin.partition(".")[2]
+                        for pin in part.pinned
+                        if pin.startswith(f"{name}.")
+                    },
+                )
+        stated.append(
+            {
+                "app": part.app,
+                "scope": part.scope,
+                "key": part.key,
+                **{name: value for name, value in said_of.items() if value},
+            }
+        )
+    return stated
+
+
+def import_parts(organization: "Organization", stated: list[dict[str, Any]]) -> None:
+    """Make the parts an export states that are not known here. One that is stays as it is."""
+    for one in stated:
+        key = {"app": one["app"], "scope": one["scope"], "key": one["key"]}
+        if models.Part.objects.filter(organization=organization, **key).exists():
+            continue
+        facts = {name: one[name] for name in _KEPT[2:] if one.get(name)}
+        models.Part.objects.create(
+            organization=organization,
+            **key,
+            kind=one["kind"],
+            label=one.get("label") or one["key"],
+            **check_facts(one["kind"], facts),
+        )
+
+
+def import_instrument(
+    organization: "Organization",
+    graph: dict,
+    creator: "AbstractBaseUser | None" = None,
+) -> models.Instrument:
+    """Store a signed instrument as it is: its identifiers keep the app that issued them."""
+    content = recorded.stored_instrument(graph)
+    row, _ = models.Instrument.objects.get_or_create(
+        organization=organization,
+        ref=recorded.instrument_ref(content),
+        defaults={
+            "graph": {recorded.KEY: graph[recorded.KEY]},
+            "modality": _modality(content).value,
+            "creator": creator,
+        },
+    )
+    _name_parts(organization, row, content)
+    return row
+
+
+def _name_parts(
+    organization: "Organization",
+    instrument: models.Instrument,
+    content: LightPathModel | InstrumentModel,
+) -> None:
+    """Put down the parts a content names, by the app each of its identifiers is of."""
+    held = [
+        (i, "SCHEMATIC" if i.scope == PartScope.SCHEMATIC else "BODY", None)
+        for i in content.identifiers
+    ] + [(i, _part_kind(e), e.label) for e in content.walk() for i in e.identifiers]
+    for identifier, kind, label in held:
+        instrument.parts.add(ensure_part(organization, identifier, kind, label))  # pyright: ignore[reportAttributeAccessIssue]
+
+
 def import_content(
     organization: "Organization",
     graph: dict,
@@ -315,12 +401,7 @@ def import_content(
     """Store a signed path as it is: its identifiers keep the app that issued them."""
     content = LightPathModel.model_validate(graph[KEY])
     instrument = store_content(organization, content, creator)
-    held = [
-        (i, "SCHEMATIC" if i.scope == PartScope.SCHEMATIC else "BODY", None)
-        for i in content.identifiers
-    ] + [(i, e.kind.value, e.label) for e in content.walk() for i in e.identifiers]
-    for identifier, kind, label in held:
-        instrument.parts.add(ensure_part(organization, identifier, kind, label))  # pyright: ignore[reportAttributeAccessIssue]
+    _name_parts(organization, instrument, content)
     return instrument
 
 
