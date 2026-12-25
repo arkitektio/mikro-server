@@ -27,6 +27,18 @@ from tests.test_entity_search import (
     run,
     stain,
 )
+from tests.test_recording import (
+    _TABLE as TABLE,
+)
+from tests.test_recording import (
+    EVENTS,
+    LIT,
+    TWO_COLOURS,
+    WIDEFIELD,
+    _stack,
+    _state,
+)
+from tests.test_recording_search import COLOURED
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
 
@@ -158,6 +170,39 @@ async def test_an_image_its_file_and_nothing_else(
     # The other filters still narrow beside it.
     assert await _roots(ctx, {**about, "search": "whole"}) == ["FILE whole.czi"]
     assert await _roots(ctx, {**about, "createdAfter": "2999-01-01T00:00:00Z"}) == []
+
+
+async def test_how_it_was_recorded(authenticated_context: HttpContext) -> None:
+    """An image, a file by one of its series and a table answer; what nobody recorded does not."""
+    ctx = authenticated_context
+    for name in ("lit", "in a file"):
+        stack = await _stack(ctx, name)
+        await _state(ctx, stack, recordedWith=COLOURED, recording=TWO_COLOURS)
+    recorded = await core_models.ArrayDataset.objects.aget(name="in a file")
+    await _file(
+        ctx, "raw.lif", [await _image(ctx, "plain", None, volume=True), recorded]
+    )
+    await _image(ctx, "nobody said", None, volume=False)
+    await _table(ctx, "Objects", columns=_MEASUREMENT_COLUMNS)
+    events = await seed.table_input(
+        ctx, "events", EVENTS, recordedWith=WIDEFIELD, recording=LIT
+    )
+    await run(ctx, TABLE, {"input": events})
+
+    laser = {"read": {"parts": [{"kind": "LASER"}]}}
+    violet = {
+        "kind": "LASER",
+        "wavelength": {"min": "400 nm", "max": "410 nm"},
+    }
+    images = ["DATASET lit", "FILE raw.lif"]
+    assert await _roots(ctx, laser) == [*images, "TABLE_DATASET events"]
+    assert await _roots(ctx, {"read": {"parts": [violet]}}) == images
+    assert await _roots(ctx, {"read": {"parts": [{"kind": "MAGNET"}]}}) == []
+    # Beside what only an image answers, a table drops out; one series must meet both.
+    assert await _roots(ctx, {**laser, "spec": ["MULTICHANNEL"]}) == images
+    axes = [{"type": "SPACE", "count": {"gte": 2}}]
+    assert await _roots(ctx, {**laser, "axes": axes}) == images
+    assert await _roots(ctx, {**laser, "search": "raw"}) == ["FILE raw.lif"]
 
 
 def _bound(sql: str) -> int:

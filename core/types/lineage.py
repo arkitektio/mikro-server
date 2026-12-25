@@ -11,6 +11,7 @@ from kante.types import Info
 
 from core import enums, scalars
 from core.inputs.axes import AxisConstraintInput
+from recordkit.filter_inputs import ReadFilterInput
 
 if TYPE_CHECKING:
     from core.types.array_dataset import ArrayDataset, ArrayLens
@@ -133,6 +134,10 @@ class RootFilter:
     axes: list[AxisConstraintInput] | None = strawberry.field(
         default=None,
         description="Only array data whose axes match every one of these, as `ArrayDatasetFilter.axes` reads them: [{type: SPACE, size: {gte: 512}, count: {gte: 2}}]. A file is judged by the series converted out of it, as for `spec`; kinds that are not array data drop out",
+    )
+    read: ReadFilterInput | None = strawberry.field(
+        default=None,
+        description="Only what was recorded like this, as `ArrayDatasetFilter.read` and `TableDatasetFilter.read` read it. A file is judged by the series converted out of it, as for `spec`. Array and table datasets answer; the other kinds drop out, and so does what nobody recorded",
     )
 
 

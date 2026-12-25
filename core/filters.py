@@ -720,8 +720,8 @@ READ_DESCRIPTION = (
 )
 
 
-def _read_q(value: ReadFilterInput, column: str, prefix: str) -> Q:
-    """The containers with a read like this; `column` is the recording's that names them."""
+def recorded_ids(value: ReadFilterInput, column: str) -> QuerySet:
+    """The ids of the containers with a read like this; `column` is the recording's that names them."""
     try:
         sought = ReadSought.model_validate(said(strawberry.asdict(value)))
     except ValidationError as error:
@@ -729,7 +729,11 @@ def _read_q(value: ReadFilterInput, column: str, prefix: str) -> Q:
     found = recording_search.recorded_with(sought).filter(
         **{f"{column}__isnull": False}
     )
-    return Q(**{f"{prefix}id__in": found.values(f"{column}_id")})
+    return found.values(f"{column}_id")
+
+
+def _read_q(value: ReadFilterInput, column: str, prefix: str) -> Q:
+    return Q(**{f"{prefix}id__in": recorded_ids(value, column)})
 
 
 @kante.filter_type(models.ArrayDataset)

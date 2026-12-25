@@ -33,7 +33,7 @@ import json
 import re
 from collections.abc import Iterable
 from functools import cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from authentikate.models import App, Client, Release
 from django.db import connection
@@ -2023,6 +2023,8 @@ class RootFilter:
     ``datasets`` is a set of array datasets the caller decided on (the entity app: what they
     are about, what a channel shows), kept lazy: it joins the statement as a subquery and is
     judged like ``spec`` -- a file by one of its series meeting it with the rest.
+    ``tables`` is the same of table datasets, for what both can answer (how it was recorded):
+    with it set tables stay beside the datasets; without, ``datasets`` rules them out.
     """
 
     owner: str | None = None
@@ -2035,6 +2037,7 @@ class RootFilter:
     search: str | None = None
     app: str | None = None
     datasets: QuerySet[models.ArrayDataset] | None = None
+    tables: QuerySet[models.TableDataset] | None = None
     derived: tuple[PathStep, ...] | None = None
 
     @property
@@ -2150,31 +2153,32 @@ def _creation_sql(
     )
 
 
-#: Where :attr:`RootFilter.datasets` goes in the cached statement: its SQL is the caller's, so
-#: it is put in after the cache (:func:`_with_datasets`), never part of the cache key.
+#: Where :attr:`RootFilter.datasets` and ``tables`` go in the cached statement: their SQL is the
+#: caller's, so it is put in after the cache (:func:`_with_rows`), never part of the cache key.
 _DATASETS = "/*root-datasets*/"
+_TABLES = "/*root-tables*/"
 
 
-def _with_datasets(
-    sql: str, datasets: QuerySet[models.ArrayDataset]
+def _with_rows(
+    sql: str, mark: str, rows: QuerySet[Any], prefix: str
 ) -> tuple[str, dict[str, object]]:
-    """``sql`` with the datasets' subquery in place, and its parameters, named as ``sql``'s are."""
-    inner, values = datasets.values("pk").query.sql_with_params()
+    """``sql`` with the subquery of ``rows`` at ``mark``, and its parameters, named as ``sql``'s are."""
+    inner, values = rows.values("pk").query.sql_with_params()
     named: dict[str, object] = {}
 
     def name(found: re.Match[str]) -> str:
         if found.group(0) == "%%":
             return "%%"
-        key = f"datasets_{len(named)}"
+        key = f"{prefix}_{len(named)}"
         named[key] = values[len(named)]
         return f"%({key})s"
 
     inner = re.sub(r"%%|%s", name, inner)
     if len(named) != len(values):
         raise ValueError(
-            "The datasets' subquery does not bind each of its parameters once"
+            f"The subquery of the {prefix} does not bind each of its parameters once"
         )
-    return sql.replace(_DATASETS, inner), named
+    return sql.replace(mark, inner), named
 
 
 def _spec_sql(alias: str) -> str:
@@ -2287,6 +2291,13 @@ def _root_arm_filters(
             on = "x"
         elif key == FILE:
             on = "d"
+        elif (
+            key == "tabledataset"
+            and "tables" in shape
+            and not (acquired or "spec" in shape)
+        ):
+            clauses.append(f"{pk} IN ({_TABLES})")
+            return clauses
         else:
             return None
         series = [
@@ -2396,7 +2407,7 @@ def roots(
     params = {
         name: getattr(filters, name)
         for name in shape
-        if name not in ("datasets", "derived")
+        if name not in ("datasets", "tables", "derived")
     }
     semantic = False
     if filters.search is not None:
@@ -2434,7 +2445,10 @@ def roots(
     if sql is None:
         return []
     if filters.datasets is not None:
-        sql, inner = _with_datasets(sql, filters.datasets)
+        sql, inner = _with_rows(sql, _DATASETS, filters.datasets, "datasets")
+        params.update(inner)
+    if filters.tables is not None:
+        sql, inner = _with_rows(sql, _TABLES, filters.tables, "tables")
         params.update(inner)
     if filters.spec is not None:
         params["spec"] = json.dumps(list(filters.spec))

@@ -19,7 +19,7 @@ from kante.types import Info
 from strawberry_django.pagination import OffsetPaginationInput
 
 from core import enums, models, scalars
-from core.filters import ArrayDatasetFilter, axes_filtered
+from core.filters import ArrayDatasetFilter, axes_filtered, recorded_ids
 from core.logic import derivation_key
 from core.logic import lineage as lineage_logic
 from core.logic import measured as measured_logic
@@ -323,6 +323,21 @@ def root_nodes(
         datasets = (
             shaped if datasets is None else shaped.filter(pk__in=datasets.values("pk"))
         )
+    tables = None
+    if filters and filters.read:
+        # A table has a recording too, but answers nothing else that is asked of the datasets.
+        if datasets is None:
+            tables = models.TableDataset.objects.filter(
+                pk__in=recorded_ids(filters.read, "table")
+            )
+        recorded = models.ArrayDataset.objects.filter(
+            pk__in=recorded_ids(filters.read, "dataset")
+        )
+        datasets = (
+            recorded
+            if datasets is None
+            else recorded.filter(pk__in=datasets.values("pk"))
+        )
     result = lineage_logic.roots(
         organization=organization_row(info.context.request.organization),
         kinds=[LineageNodeKind(kind).value for kind in kinds] if kinds else None,
@@ -341,6 +356,7 @@ def root_nodes(
             search=filters.search.strip() or None if filters.search else None,
             app=filters.app or None,
             datasets=datasets,
+            tables=tables,
             derived=_path(filters.derived) or None,
         )
         if filters
