@@ -164,6 +164,56 @@ async def test_a_client_pins_a_column_summary_to_the_table(
     )
 
 
+SET = """
+mutation S($input: SetColumnSummaryInput!) {
+  setColumnSummary(input: $input) { name summary { histogram bins distinctValues distinctCount } }
+}
+"""
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_summary_is_kept_on_its_column(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    table = await _create_table(ctx, "kept")
+    of_column = {"table": table["id"], "column": "object"}
+
+    kept = await _query(
+        ctx, SET, input={**of_column, "histogram": [3, 5], "bins": [0, 10, 20]}
+    )
+    assert kept["setColumnSummary"] == {
+        "name": "object",
+        "summary": {
+            "histogram": [3.0, 5.0],
+            "bins": [0.0, 10.0, 20.0],
+            "distinctValues": None,
+            "distinctCount": None,
+        },
+    }
+
+    again = await _query(
+        ctx, SET, input={**of_column, "distinctValues": ["a"], "distinctCount": 1}
+    )
+    assert again["setColumnSummary"]["summary"] == {
+        "histogram": [],
+        "bins": [],
+        "distinctValues": ["a"],
+        "distinctCount": 1,
+    }, "a summary set again replaces the earlier one as a whole"
+    read = (await _query(ctx, SUMMARY, id=table["id"]))["tableDataset"]["columns"]
+    assert read[0]["summary"] == again["setColumnSummary"]["summary"]
+
+    unknown = await schema.execute(
+        SET,
+        context_value=ctx,
+        variable_values={"input": {**of_column, "column": "area"}},
+    )
+    assert unknown.errors
+    assert "not a column of this table" in str(unknown.errors[0])
+
+
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
 async def test_a_column_summary_is_refused_where_it_cannot_belong(

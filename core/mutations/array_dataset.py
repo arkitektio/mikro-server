@@ -495,7 +495,7 @@ class CoordinateAnchorInput:
     )
     column_summaries: list[ColumnSummaryInput] | None = strawberry.field(
         default=None,
-        description="(table only) What you computed over columns of the table, one entry per column: a histogram, the distinct values. Pinned to the global anchor (no axis anchors) it summarises the whole table; a summary stated again for a column replaces the earlier one",
+        description="Deprecated: a summary belongs to the column it is of, so say it with `setColumnSummary`",
     )
 
 

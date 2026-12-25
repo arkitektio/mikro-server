@@ -153,6 +153,7 @@ from .table_dataset import (
     create_derived_table_dataset,
     create_table_dataset,
     delete_table_dataset,
+    set_column_summary,
     state_table_recording,
     update_table_dataset,
 )

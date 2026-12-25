@@ -2185,6 +2185,10 @@ class Mutation:
         resolver=mutations.update_table_dataset,
         description="Rename a table dataset or redescribe it -- the whole of what is editable. Its store, columns and coordinate system are fixed at creation; a recomputation is a new table",
     )
+    set_column_summary = mutation(
+        resolver=mutations.set_column_summary,
+        description="Keep what you computed over a table's column (its histogram, its distinct values) on the column, so the next reader need not scan the table. A summary set again replaces the earlier one",
+    )
     delete_table_dataset = mutation(
         scope=DELETE_OWN,
         resolver=mutations.delete_table_dataset,

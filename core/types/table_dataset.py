@@ -123,8 +123,8 @@ class Column:
 
     @kante.django_field(
         description=(
-            "What a client computed over this column for the whole table -- its histogram, its distinct values -- pinned to the table's global anchor (`createCoordinateAnchor` "
-            "with `columnSummaries`). Null until someone computed it. A summary at a narrower coordinate is on that anchor's `columnSummaries`"
+            "What a client computed over this column for the whole table -- its histogram, its distinct values -- kept with `setColumnSummary`. Null until someone "
+            "computed it"
         )
     )
     def summary(self, info: Info) -> Optional["ColumnSummary"]:

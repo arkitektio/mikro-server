@@ -272,9 +272,10 @@ deprecated; `metadata_to_files` copies what they hold.
 **A recording says what happened, an anchor describes the values.** What data was made of and
 with -- light, settings, order, times -- is the dataset's `Recording`; what it was computed from is
 `derivedFrom`; a `CoordinateAnchor` only says what the numbers at some coordinates *are*: stated by
-who made them (`label`, `meaning`, `segmentation`) or counted from them (histograms, column
-summaries). An app writing three maps into one array labels each position and says its `meaning`
-(`DISTANCE`, 'µm'). The scanner states and the acquisition window on an anchor are deprecated
+who made them (`label`, `meaning`, `segmentation`) or counted from them (histograms). What was
+counted over a table's column is the column's (`setColumnSummary`). An app writing three maps into
+one array labels each position and says its `meaning` (`DISTANCE`, 'µm'). The scanner states, the
+acquisition window and the column summaries on an anchor are deprecated
 inputs; never add a spoke for something that happened, or for how something looks.
 
 ## Migrations and jobs

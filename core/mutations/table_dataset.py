@@ -10,6 +10,7 @@ the old FeatureCollection served.
 """
 
 import datetime
+from typing import cast
 
 import kante
 import strawberry
@@ -46,11 +47,13 @@ from core.mutations.array_dataset import (
     RECORDING_DESCRIPTION,
     STARTED_AT_DESCRIPTION,
     STATED_DESCRIPTION,
+    ColumnSummaryInputModel,
     CoordinateAnchorInput,
     CoordinateAnchorInputModel,
     RecordedInputModel,
     _get_or_create_anchor,
     _write_anchor_spokes,
+    _write_column_summaries,
     assert_anchors_name_axes,
 )
 from core.scoping import get_for_org
@@ -922,6 +925,53 @@ def update_table_dataset(
         dataset.description = model.description
     dataset.save()
     return dataset
+
+
+class SetColumnSummaryInputModel(ColumnSummaryInputModel):
+    table: str
+
+
+@kante.pydantic_input(
+    SetColumnSummaryInputModel,
+    description=(
+        "What you computed over one column of a whole table: its histogram, its distinct values. The server never scans a table's rows, so whoever holds an access grant "
+        "computes this once and every later reader finds it on the column. It replaces the column's earlier summary as a whole: what is left out is not kept"
+    ),
+)
+class SetColumnSummaryInput:
+    """Input for keeping what a client computed over a column."""
+
+    table: strawberry.ID = strawberry.field(description="The ID of the table dataset")
+    column: str = strawberry.field(
+        description="The name of the column summarised. Must be a column of the table"
+    )
+    histogram: list[float] = strawberry.field(
+        default_factory=list, description="The counts per bin (y values)"
+    )
+    bins: list[float] = strawberry.field(
+        default_factory=list,
+        description="The bins (x values): their edges, one more than the counts, or their centres, as many as the counts",
+    )
+    distinct_values: scalars.Any | None = strawberry.field(
+        default=None,
+        description="The column's distinct values as a JSON list, most frequent first, as many as you listed",
+    )
+    distinct_count: scalars.RowCount | None = strawberry.field(
+        default=None, description="How many distinct values the column holds"
+    )
+
+
+@transaction.atomic
+def set_column_summary(info: Info, input: SetColumnSummaryInput) -> types.Column:
+    """Keep what a client computed over a column, on the column.
+
+    Stored on the table's global anchor, where ``Column.summary`` reads it, for as long as
+    ``CoordinateAnchorInput.column_summaries`` still writes there.
+    """
+    model = input.to_pydantic()
+    table = get_for_org(models.TableDataset, info, id=model.table)
+    _write_column_summaries(_get_or_create_anchor(table, []), [model])
+    return cast(types.Column, table.columns.get(name=model.column))
 
 
 class StateTableRecordingInputModel(RecordedInputModel):
