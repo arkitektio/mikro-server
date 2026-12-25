@@ -74,6 +74,27 @@ class ChannelInput:
     )
 
 
+@strawberry.input(
+    description="What a stretch of DNA or RNA is to encode, at least one of: both are of the same one"
+)
+class EncodedInput:
+    product: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The kind made from it, or carried by what is made from it: GFP finds a fusion protein's too",
+    )
+    promoter: strawberry.ID | None = strawberry.field(
+        default=None, description="The promoter in front of it"
+    )
+
+    def ids(self) -> tuple[int | None, int | None]:
+        if not self.product and not self.promoter:
+            raise ValueError("Say what it encodes, under which promoter, or both")
+        return (
+            int(self.product) if self.product else None,
+            int(self.promoter) if self.promoter else None,
+        )
+
+
 @strawberry.input(description="An entity and how deep below it")
 class PartOfInput:
     entity: strawberry.ID
@@ -175,6 +196,12 @@ class EntityKindFilter(IdsFilterMixin, OwnedFilterMixin, PinnedFilterMixin):
     )
     def carries(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         return Q(**{f"{prefix}pk__in": carrying.kinds(int(value))})
+
+    @kante.filter_field(
+        description="Only kinds that are, or bear, DNA or RNA encoding this: every Cre line, all that CamKII drives"
+    )
+    def encodes(self, info: Info, value: EncodedInput, prefix: str) -> Q:
+        return Q(**{f"{prefix}pk__in": carrying.encoding_kinds(*value.ids())})
 
     @kante.filter_field(description="Only kinds carrying one of these tags")
     def tags(self, info: Info, value: list[str], prefix: str) -> Q:
@@ -404,6 +431,20 @@ class EntityFilter(CreatedWithAppFilterMixin, IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}kind_id__in": carrying.kinds(int(value))}) | Q(
             **{f"{prefix}pk__in": carrying.own(int(value), hidden)}
         )
+
+    @kante.filter_field(
+        description="Only entities that are, or bear, DNA or RNA encoding this, as their kind does or each its own: the mice with a Cre under CamKII. What it needs is not looked at. A column you are blind to counts for nothing"
+    )
+    def encodes(self, info: Info, value: EncodedInput, prefix: str) -> Q:
+        from entity import blinding
+
+        hidden = carrying.blinded_bearers(
+            blinding.view_of(info).attributes, info.context.request.organization
+        )
+        product, promoter = value.ids()
+        return Q(
+            **{f"{prefix}kind_id__in": carrying.encoding_kinds(product, promoter)}
+        ) | Q(**{f"{prefix}pk__in": carrying.encoding_own(product, promoter, hidden)})
 
     @kante.filter_field(description="Only entities of this kind (its id)")
     def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:

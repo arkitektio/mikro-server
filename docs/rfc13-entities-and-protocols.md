@@ -212,6 +212,28 @@ code. Two give each of the kind's entities a field (`KindBehaviour.perEntity`):
   Mouse 7 shows YFP. `entities(filters: {carries})` finds them. Only for what no recorded event
   explains: an injection keeps its fluorophore on the event, which knows when it happened.
 
+### DNA and what is made from it
+
+A mouse line, a virus and a plasmid have a stretch of DNA in them; the protein is made from that. So
+the DNA is a kind of its own, and says what is made from it:
+
+- **ENCODES** (on the DNA or RNA, never on a specimen): its `product`; the `promoter` built in front of
+  it; and what it was built to `need` before anything is made (Cre for a floxed one, tamoxifen). One row
+  for each product: a bicistronic construct has two.
+- What has it in it **BEARS** it: the line, one mouse of its own, the virus. `BEARS GFP` on a mouse says
+  less, not otherwise: the DNA is not known.
+- A fusion protein is a kind that BEARS both of its parts, so `AnkG-GFP` is found under GFP and under
+  AnkyrinG. A dye that sticks to an expressed tag BINDS the tag (JF646 → HaloTag).
+
+It says what was built, not what came of it. Where a promoter is active is an observation (Thy1-YFP-H
+glows in a few neurons, not in all that have Thy1), so nothing here is read off a promoter. `needs` is
+the same: a parent's Cre may have cut the DNA for good, so a thing without Cre is not known to be dark.
+Mikro stores this and finds by it, `entities` and `entityKinds(filters: {encodes: {product, promoter}})`;
+which of it glows in a picture is for an app to work out.
+
+Not modelled: where in a genome it sits (the integrated DNA is a kind of its own, not the plasmid's),
+how many copies, and a gene that was knocked out.
+
 A value is refused while the kind lacks the behaviour, and a kind keeps the behaviour while any entity
 holds the field. Not blinded yet: a carried reporter can reveal a group.
 

@@ -14,7 +14,7 @@ from core.creation import CreationContext
 from core.input_unions import describe_validation_error, prose_errors
 from core.logic import instrument as instrument_logic
 from core.logic import light_path as light_path_logic
-from core.logic import setup_hours
+from core.logic import recording_search, setup_hours
 from core.logic.organization import organization_row, user_row
 from core.mutations._generic import make_delete
 from core.scoping import get_for_org
@@ -502,13 +502,13 @@ class MergePartsInput:
 def merge_parts(info: Info, input: MergePartsInput) -> types.Part:
     """Make parts aliases of one; keys, instruments and refs stay."""
     model = input.to_pydantic()
-    return cast(
-        types.Part,
-        instrument_logic.merge_parts(
+    with transaction.atomic():
+        into = instrument_logic.merge_parts(
             get_for_org(models.Part, info, id=model.into),
             [get_for_org(models.Part, info, id=part) for part in model.parts],
-        ),
-    )
+        )
+        recording_search.refresh_nominal([into])
+    return cast(types.Part, into)
 
 
 class UnmergePartInputModel(BaseModel):
@@ -528,8 +528,10 @@ class UnmergePartInput:
 def unmerge_part(info: Info, input: UnmergePartInput) -> types.Part:
     """Let a merged part stand for itself again."""
     part = get_for_org(models.Part, info, id=input.to_pydantic().id)
-    part.alias = None
-    part.save(update_fields=["alias"])
+    with transaction.atomic():
+        part.alias = None
+        part.save(update_fields=["alias"])
+        recording_search.refresh_nominal([part])
     return cast(types.Part, part)
 
 
@@ -694,6 +696,7 @@ def update_part(info: Info, input: UpdatePartInput) -> types.Part:
     given = input.to_pydantic()
     with transaction.atomic():
         part = get_for_org(models.Part, info, id=given.id)
+        sold_as = part.nominal
         light_path_logic.describe_part(part, given.facts(part.kind), pin=True)
         pinned = set(part.pinned) - set(given.unpin)
         if given.files is not None:
@@ -701,6 +704,7 @@ def update_part(info: Info, input: UpdatePartInput) -> types.Part:
             pinned.add("files")
         part.pinned = sorted(pinned)
         part.save()
+        light_path_logic.sold_otherwise(part, sold_as)
     return cast(types.Part, part)
 
 

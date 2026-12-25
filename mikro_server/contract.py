@@ -766,6 +766,10 @@ contract = Contract(
             ("relabel_datasets",),
             "Store what each dataset's channels detect and show where it was never computed (--all: recompute every dataset, repairing drift)",
         ),
+        "index_recordings": Job(
+            ("index_recordings",),
+            "Write what recordings are searched by where it is missing (--all: of every recording, after a change to what is searched)",
+        ),
         "repair_entity_tables": Job(
             ("repair_entity_tables",),
             "Rebuild the entity ancestry from part_of and give participants their role's direction: what a rollback to a build without them left out",
@@ -782,6 +786,7 @@ contract = Contract(
     # anything, so the whole lenses `merge_duplicate_lenses` then mints find their containers described.
     # `repair_entity_tables`: what a build without the entity app's derived tables wrote (a rollback) is given its rows.
     # `relabel_datasets` after it (labelling walks the ancestry): datasets never labelled get their channel facts.
+    # `index_recordings`: recordings from before their search list are given one.
     setup=(
         "ensureadmin",
         "key_derivations",
@@ -789,5 +794,6 @@ contract = Contract(
         "merge_duplicate_lenses",
         "repair_entity_tables",
         "relabel_datasets",
+        "index_recordings",
     ),
 )

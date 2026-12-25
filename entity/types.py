@@ -363,7 +363,7 @@ def _conditions(
 
 
 @strawberry.type(
-    description="One thing a kind does: FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS or BEARS a `target` kind, EXPIRES (on a day), STORABLE (how kept), ORDERABLE (an `offer`); the same for every one of its entities, or different for each, when `attribute` names the column holding each one's own"
+    description="One thing a kind does: FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS, BEARS or ENCODES a `target` kind, EXPIRES (on a day), STORABLE (how kept), ORDERABLE (an `offer`); the same for every one of its entities, or different for each, when `attribute` names the column holding each one's own"
 )
 class KindBehaviour:
     id: strawberry.ID
@@ -383,7 +383,13 @@ class KindBehaviour:
     )
 
     target: "EntityKind | None" = strawberry.field(
-        description="BINDS, BEARS: the kind it binds or bears"
+        description="BINDS, BEARS, ENCODES: the kind it binds, bears or encodes"
+    )
+    promoter: "EntityKind | None" = strawberry.field(
+        description="ENCODES: the promoter built in front of it; null, not known or that of the gene it was put into"
+    )
+    needs: list["EntityKind"] = strawberry.field(
+        description="ENCODES: the kinds it was built to need, all of them, before anything is made (Cre, tamoxifen)"
     )
     excitation: kanne_scalars.Length | None = strawberry.field(
         description="FLUORESCES: its excitation peak"
@@ -537,13 +543,21 @@ class EntityKind(OrgScoped):
     )
     def behaviours(self, info: Info) -> list[KindBehaviour]:
         rows = models.KindBehaviour.objects.filter(kind=self).select_related(
-            "target", "relation"
+            "target", "relation", "promoter"
+        )
+        needed = models.EntityKind.objects.in_bulk(
+            {pk for r in rows for pk in r.needs or []}
         )
         return [
             KindBehaviour(
                 id=strawberry.ID(str(r.pk)),
                 type=enums.BehaviourType(r.type),
                 target=cast("EntityKind | None", r.target),
+                promoter=cast("EntityKind | None", r.promoter),
+                needs=cast(
+                    'list["EntityKind"]',
+                    [needed[pk] for pk in r.needs or [] if pk in needed],
+                ),
                 excitation=r.excitation,
                 emission=r.emission,
                 absorbance=r.absorbance,
@@ -575,6 +589,12 @@ class EntityKind(OrgScoped):
     )
     def bears(self, info: Info) -> list["EntityKind"]:
         return _bonded(self, "BEARS")
+
+    @kante.django_field(
+        description="What is made from it, a stretch of DNA or RNA (its ENCODES behaviours): its proteins, its RNAs"
+    )
+    def encodes(self, info: Info) -> list["EntityKind"]:
+        return _bonded(self, "ENCODES")
 
     smiles: str | None = kante.django_field(
         description="Its structure as SMILES, for a small molecule; formula and weight follow from it"

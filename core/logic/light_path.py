@@ -122,10 +122,20 @@ def ensure_part(
             )
         if created or not said_now or _older(release, part.release):
             return part
+        sold_as = part.nominal
         if describe_part(part, said_now, pin=False):
             part.release = release or part.release
             part.save()
+            sold_otherwise(part, sold_as)
     return part
+
+
+def sold_otherwise(part: models.Part, before: dict[str, Any] | None) -> None:
+    """What was recorded with a part is searched by what it is sold as: keep that true."""
+    from core.logic import recording_search  # which reads instruments with what is here
+
+    if part.nominal != before:
+        recording_search.refresh_nominal([part])
 
 
 def standing(part: models.Part) -> models.Part:

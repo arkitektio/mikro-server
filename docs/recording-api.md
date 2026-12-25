@@ -354,6 +354,44 @@ the arrival time of a photon after its pulse, is a value and needs no block.
 - **A sparse dataset has no recording.** It is objects by features, as cells by genes, and was computed. Data
   that is mostly zeros because little happened is a table of what did happen.
 
+## Finding datasets by it
+
+`arrayDatasets` and `tableDatasets` have a filter `read`: what was so while a dataset was read.
+
+```graphql
+query {
+  arrayDatasets(filters: { read: {
+    parts: [
+      { kind: LASER, wavelength: { min: "556 nm", max: "566 nm" }, power: { min: "5 mW" } }
+      { kind: OBJECTIVE, numericalAperture: { min: 1.3 } }
+    ]
+    without: [{ kind: PINHOLE }]
+    stated: [{ kind: PIXEL_SIZE, number: { max: "100 nm" } }]
+    duration: { max: "50 ms" }
+  } }) { id name }
+}
+```
+
+- **Everything in one `read` is true of the same readout.** A dataset with a violet laser in one channel and a
+  green filter in another is not one with both. For two different reads, join two filters with `AND`.
+- **Everything in one part is true of the same part**: this laser, at that power.
+- **A kind has the filters it has settings and nominal values for.** How a part was set counts. Where nobody
+  said, what it is sold as does.
+- **A part that did nothing was not there**: a source at zero power, what was out of the beam or in another
+  slot, a filter on the way to another detector.
+- **What varied is found by any of it.** Up to 32 different values are kept one by one: powers of 2 and 10 mW
+  are not found at 5. More are kept as their range.
+- **Pulses and gradients before a read count for it**, as they made its contrast. Light before it only does
+  when nothing was lit during it: a flash. A bleaching pulse is another turn.
+- **Named settings and `OTHER` claims** are found by their exact name. A number with a unit only finds what
+  measures the same.
+- **`without` is what nobody mentions**: a recording that says nothing of a pinhole is one without.
+- **A dataset without a recording is never found.** Nobody said how it was made.
+
+The filter reads a flat list beside each recording (`RecordedValue`), written with it. The recording is the
+truth: `index_recordings --all` makes every list again, and has to be run when what is searched changes
+(`recordkit/search.py`).
+
 ## The same for every instrument
 
 Whoever knows how a microscope is recorded knows the others. The blocks, the values and the rules above

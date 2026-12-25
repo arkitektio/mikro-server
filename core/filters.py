@@ -50,13 +50,17 @@ from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce
 from kante.types import Info
 from koherent.models import Task as KoherentTask
+from pydantic import ValidationError
 from strawberry import auto
 from strawberry_django.filters import FilterLookup
 
-from core.logic import file_duplicates, space_graph
+from core.input_unions import describe_validation_error
+from core.logic import file_duplicates, recording_search, space_graph
 from core.logic import file_link as file_link_logic
 from core.logic import graph as graph_logic
 from embeddings.search import hybrid_search
+from optikit.path import said
+from recordkit.filter_inputs import ReadFilterInput, ReadSought
 
 
 @strawberry.input
@@ -709,6 +713,25 @@ class FileLinkFilter(
 # Multi-dimensional data system filters
 
 
+READ_DESCRIPTION = (
+    "Only what was recorded like this, by its `recording`: some read of it for which all of this is true. "
+    '`read: {parts: [{kind: LASER, wavelength: {min: "556 nm", max: "566 nm"}}, {kind: OBJECTIVE, numericalAperture: {min: 1.3}}]}` '
+    "for a 561 nm laser through a high aperture. What nobody recorded is not found"
+)
+
+
+def _read_q(value: ReadFilterInput, column: str, prefix: str) -> Q:
+    """The containers with a read like this; `column` is the recording's that names them."""
+    try:
+        sought = ReadSought.model_validate(said(strawberry.asdict(value)))
+    except ValidationError as error:
+        raise ValueError(describe_validation_error(error)) from error
+    found = recording_search.recorded_with(sought).filter(
+        **{f"{column}__isnull": False}
+    )
+    return Q(**{f"{prefix}id__in": found.values(f"{column}_id")})
+
+
 @kante.filter_type(models.ArrayDataset)
 class ArrayDatasetFilter(
     CreatedWithAppFilterMixin,
@@ -748,6 +771,10 @@ class ArrayDatasetFilter(
         return Q(
             **{f"{prefix}id__in": instrument_logic.acquired_dataset_ids(instrument)}
         )
+
+    @kante.filter_field(description=READ_DESCRIPTION)
+    def read(self, info: Info, value: ReadFilterInput, prefix: str) -> Q:
+        return _read_q(value, "dataset", prefix)
 
     @kante.filter_field(
         description="Only the datasets acquired on an instrument with this part (or a part merged into it): it was in the instrument, whether or not a channel used it"
@@ -2381,6 +2408,10 @@ class TableDatasetFilter(
 
     name: FilterLookup[str] | None
     description: FilterLookup[str] | None
+
+    @kante.filter_field(description=READ_DESCRIPTION)
+    def read(self, info: Info, value: ReadFilterInput, prefix: str) -> Q:
+        return _read_q(value, "table", prefix)
 
     @kante.filter_field(
         description="Filter by the folder this table dataset is filed in"

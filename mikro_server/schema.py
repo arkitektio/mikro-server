@@ -93,6 +93,7 @@ from mrkit.inputs import (
 )
 from mrkit.types import hardware_types, step_types
 from optikit.path_unions import light_path_union_types
+from recordkit import filter_inputs
 from recordkit.inputs import recording_union_types
 from visualization import mutations as visualization_mutations
 from visualization import queries as visualization_queries
@@ -2502,6 +2503,7 @@ schema = Schema(
         *step_union_types,
         *light_path_union_types,
         *recording_union_types,
+        *filter_inputs.filter_union_types,
         *recorded_block_types,
         *hardware_types,
         *hardware_union_types,
@@ -2531,6 +2533,7 @@ schema = Schema(
             **embedding_scalars,
             **rich_text.SCALAR_MAP,
             **identity_types.SCALAR_MAP,
+            **filter_inputs.SCALAR_MAP,
         }
     ),
 )

@@ -43,6 +43,10 @@ class BehaviourTypeChoices(models.TextChoices):
         "BEARS",
         "Bears it covalently: a conjugate its dye, an antibody its species' IgG",
     )
+    ENCODES = (
+        "ENCODES",
+        "Encodes it: a stretch of DNA or RNA the protein or RNA made from it",
+    )
     EXPIRES = (
         "EXPIRES",
         "Expires: every one on one day, or each (a lot, a prep) on its own",
@@ -181,13 +185,14 @@ class KindCategory(str, Enum):
 
 
 @strawberry.enum(
-    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP), EXPIRES (a day), RELATES, STORABLE (how kept), ORDERABLE (a vendor's offer), QUANTIFIED (each one's starting amount, drawn from by uses), IDENTIFIABLE (a person: named by pseudonym), BARCODED (each carries a code on its label)"
+    description="What a kind does, the same for every one of its entities or different for each (then a column holds each one's own): FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS a kind (affinity: antibody to antigen), BEARS a kind (covalent: conjugate to dye, antibody to its IgG; a reporter mouse its YFP, or, where it is known, the DNA encoding it), ENCODES a kind (DNA or RNA: the protein or RNA made from it), EXPIRES (a day), RELATES, STORABLE (how kept), ORDERABLE (a vendor's offer), QUANTIFIED (each one's starting amount, drawn from by uses), IDENTIFIABLE (a person: named by pseudonym), BARCODED (each carries a code on its label)"
 )
 class BehaviourType(str, Enum):
     FLUORESCES = "FLUORESCES"
     STAINS = "STAINS"
     BINDS = "BINDS"
     BEARS = "BEARS"
+    ENCODES = "ENCODES"
     EXPIRES = "EXPIRES"
     RELATES = "RELATES"
     STORABLE = "STORABLE"

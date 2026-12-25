@@ -140,6 +140,7 @@ ORDERABLE = enums.BehaviourTypeChoices.ORDERABLE.value
 IDENTIFIABLE = enums.BehaviourTypeChoices.IDENTIFIABLE.value
 QUANTIFIED = enums.BehaviourTypeChoices.QUANTIFIED.value
 BARCODED = enums.BehaviourTypeChoices.BARCODED.value
+ENCODES = enums.BehaviourTypeChoices.ENCODES.value
 #: What one tuple says, after (type, target, excitation, emission, expires on, column, relation, storage temperature, storage note, absorbance, stain vector).
 _OFFER = (None, None, None, None)
 
@@ -251,6 +252,8 @@ def _behaviour_key(info: Info, kind: models.EntityKind, spec: dict) -> tuple:
                 f"Every {kind.key} is ordered alike; say each vendor's offer once"
             )
         return (type_, *(None,) * 10, *_offer(kind, spec))
+    if type_ == ENCODES:
+        _check_code(kind, spec)
     if type_ == QUANTIFIED and not spec.get("each"):
         raise ValueError(
             f"Each {kind.key} starts with its own amount: QUANTIFIED is each one's"
@@ -447,6 +450,7 @@ def _write_behaviours(
             *_behaviour_key(info, kind, spec),
             _template_of(kind, spec),
             _symbology_of(spec),
+            *_code_of(info, kind, spec),
         )
         for spec in specs
     }
@@ -473,9 +477,12 @@ def _write_behaviours(
             r.order_url,
             r.pseudonym_template,
             r.barcode_symbology,
+            r.promoter_id,
+            None if r.needs is None else tuple(r.needs),
         ): r
         for r in rows
     }
+    _check_encoded_once(kind, set(have) if add else set(), wanted)
     _check_identifiable(kind, set(have), wanted, add=add)
     glows = {key for key in have if key[0] == FLUORESCES and key[5] is None}
     if (
@@ -519,7 +526,9 @@ def _write_behaviours(
         stale = [r.pk for key, r in have.items() if key not in wanted]
         if stale and not any(key[0] in DETECTABLE for key in wanted):
             relied = models.ClassMention.objects.filter(kind=kind, verb="DETECTS")
-            borne = models.KindBehaviour.objects.filter(target=kind, type="BEARS")
+            borne = models.KindBehaviour.objects.filter(
+                target=kind, type__in=["BEARS", ENCODES]
+            )
             if detectable(kind) and (relied.exists() or borne.exists()):
                 raise ValueError(
                     f"Channels or reagents rely on {kind.key} as what a channel detects; it keeps fluorescing or staining"
@@ -546,6 +555,8 @@ def _write_behaviours(
                 order_url=url,
                 pseudonym_template=template,
                 barcode_symbology=symbology,
+                promoter_id=promoter,
+                needs=None if needs is None else list(needs),
             )
             for (
                 t,
@@ -565,10 +576,53 @@ def _write_behaviours(
                 url,
                 template,
                 symbology,
+                promoter,
+                needs,
             ) in wanted - set(have)
         ]
     )
     return [key[1] for key in wanted - set(have) if isinstance(key[1], int)]
+
+
+def _check_code(kind: models.EntityKind, spec: dict) -> None:
+    """ENCODES is a stretch of DNA's or RNA's: what has it in it (a mouse, a virus) BEARS that."""
+    if spec.get("each"):
+        raise ValueError(
+            f"Every {kind.key} encodes the same; where each thing has its own DNA, that is a kind it BEARS"
+        )
+    if kind.category == enums.KindCategoryChoices.SPECIMEN.value:
+        raise ValueError(
+            f"{kind.key} is a specimen: make its DNA a kind of its own, which ENCODES this, and say {kind.key} BEARS it"
+        )
+
+
+def _code_of(
+    info: Info, kind: models.EntityKind, spec: dict
+) -> tuple[int | None, tuple[int, ...] | None]:
+    """(promoter id, the ids of what it needs), checked; only ENCODES has them."""
+    if spec["type"] != ENCODES:
+        return None, None
+
+    def named(pk: object) -> int:
+        found = get_for_org(models.EntityKind, info, pk=pk)
+        if found.pk == kind.pk:
+            raise ValueError(f"{kind.key} is neither its own promoter nor its own need")
+        return found.pk
+
+    promoter = named(spec["promoter"]) if spec.get("promoter") else None
+    needs = tuple(sorted({named(pk) for pk in spec.get("needs") or []}))
+    return promoter, needs or None
+
+
+def _check_encoded_once(
+    kind: models.EntityKind, have: set[tuple], wanted: set[tuple]
+) -> None:
+    """One product under one promoter is said once: said twice, what it needs would contradict itself."""
+    said = [(key[1], key[-2]) for key in have | wanted if key[0] == ENCODES]
+    if len(said) != len(set(said)):
+        raise ValueError(
+            f"{kind.key} already encodes that with other needs; change them with `updateEntityKind`"
+        )
 
 
 def _symbology_of(spec: dict) -> str | None:

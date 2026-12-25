@@ -138,7 +138,7 @@ _LISTENING = (
     Kind.AMPLIFIER,
 )
 #: What acts on spins, or hears them.
-_ON_SPINS = (Kind.COIL, Kind.GRADIENT, Kind.MAGNET, Kind.SHIM)
+ON_SPINS = (Kind.COIL, Kind.GRADIENT, Kind.MAGNET, Kind.SHIM)
 
 #: What only a pulse or a gradient is for.
 PULSES = frozenset(
@@ -311,7 +311,7 @@ class InstrumentModel(BaseModel):
             block, about = here.block, set[Kind]()
             if isinstance(block, Hold):
                 about = self._kinds(one.part for one in block.settings)
-                here.centred = block.role in PULSES or bool(about & set(_ON_SPINS))
+                here.centred = block.role in PULSES or bool(about & set(ON_SPINS))
             elif isinstance(block, Read):
                 about = self._kinds([block.part]) if block.part else hearing
                 here.centred = about == {Kind.COIL}
@@ -337,7 +337,7 @@ class InstrumentModel(BaseModel):
                 return f"{part.id!r} does not transmit."
         if role is None:
             return None
-        spins = bool(kinds) and kinds <= set(_ON_SPINS)
+        spins = bool(kinds) and kinds <= set(ON_SPINS)
         if role not in PULSES:
             if not spins or (role is HoldRole.EXCITATION and Kind.COIL in kinds):
                 return None

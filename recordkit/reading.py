@@ -128,6 +128,30 @@ def readouts(
     ]
 
 
+def every_readout(
+    placed: list[Placed], dataset: Extent, *, stated: Iterable[Claim] = ()
+) -> Iterator[Readout]:
+    """Every read, and what was held for it at all it made: the axes it runs over stay open.
+
+    An answer that differs along one of those `needs` it.
+    """
+    stated = [*stated]
+    around = {one.index: frozenset(outer.index for outer in one.up()) for one in placed}
+    for one in placed:
+        if not isinstance(one.block, Read) or one.described:
+            continue
+        covers = {axis: one.covers[axis] for axis in dataset}
+        if not all(covers.values()):
+            continue  # left out everywhere
+        position = {
+            axis: positions[0]
+            for axis, positions in covers.items()
+            if len(positions) == 1
+        }
+        overall = [*_stated(None, stated, position, dataset, HeldRelation.AROUND)]
+        yield _readout(one, position, dataset, around, overall)
+
+
 def _there(here: Placed, position: Mapping[str, int]) -> bool:
     covers = here.covers
     return all(

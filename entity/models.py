@@ -152,6 +152,8 @@ _BARE = dict(
 )
 #: Only STAINS says how it absorbs.
 _NO_STAIN = Q(absorbance__isnull=True, stain_vector__isnull=True)
+#: Only ENCODES says what it is driven by and needs.
+_NO_CODE = Q(promoter__isnull=True, needs__isnull=True)
 #: Only ORDERABLE names an offer.
 _NO_OFFER = Q(
     vendor__isnull=True,
@@ -174,9 +176,24 @@ class KindBehaviour(Trashable):
         null=True,
         blank=True,
         related_name="targeted_by",
-        help_text="BINDS, BEARS: the kind it binds or bears",
+        help_text="BINDS, BEARS, ENCODES: the kind it binds, bears or encodes",
     )
     target_id: int | None
+    promoter = models.ForeignKey(
+        EntityKind,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="drives",
+        help_text="ENCODES: the promoter built in front of it (hSyn, CAG); where it is active is an observation, never this",
+    )
+    promoter_id: int | None
+    needs = ArrayField(
+        models.BigIntegerField(),
+        null=True,
+        blank=True,
+        help_text="ENCODES: the ids of the kinds it was built to need before anything is made: Cre, Flp, tamoxifen; sorted",
+    )
     excitation = QuantityField(
         base_unit="picometer",
         null=True,
@@ -358,6 +375,21 @@ class KindBehaviour(Trashable):
                 name="a_bond_has_a_target",
             ),
             models.CheckConstraint(
+                condition=Q(type="ENCODES") | _NO_CODE,
+                name="only_encodes_has_a_promoter",
+            ),
+            models.CheckConstraint(
+                condition=~Q(type="ENCODES")
+                | Q(
+                    target__isnull=False,
+                    attribute__isnull=True,
+                    emission__isnull=True,
+                    excitation__isnull=True,
+                    expires_on__isnull=True,
+                ),
+                name="encodes_names_a_product",
+            ),
+            models.CheckConstraint(
                 condition=~(Q(type="EXPIRES") & _FOR_KIND)
                 | Q(
                     expires_on__isnull=False,
@@ -398,6 +430,7 @@ class KindBehaviour(Trashable):
                     "vendor",
                     "catalog_number",
                     "pack_size",
+                    "promoter",
                 ],
                 condition=_FOR_KIND,
                 nulls_distinct=False,

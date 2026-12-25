@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 from django.db import transaction
 
 from core import derived, models
-from core.logic import derivation_key
+from core.logic import derivation_key, recording_search
 from core.logic import light_path as light_path_logic
 from devicekit.models import only_mode
 from optikit.path import (
@@ -139,6 +139,7 @@ def record(
         models.RecordingLookup.objects.bulk_create(
             models.RecordingLookup(recording=row, dataset=held) for held in lookups
         )
+        index(row)
     derived.request(dataset)
 
 
@@ -264,6 +265,11 @@ def blocks_of(recording: models.Recording) -> list[Placed]:
 def claims_of(recording: models.Recording) -> list[Claim]:
     """What the machine stated."""
     return [Claim.model_validate(claim) for claim in recording.stated]
+
+
+def index(recording: models.Recording) -> None:
+    """Write what a recording is searched by, from what it says."""
+    recording_search.index(recording, blocks_of(recording), claims_of(recording))
 
 
 def _position(

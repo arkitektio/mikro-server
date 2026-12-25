@@ -160,7 +160,9 @@ def of_kind(info: Info, kind: models.EntityKind) -> Flight:
                 pk=b.kind_id,  # pyright: ignore[reportAttributeAccessIssue]
                 reason=f"{b.kind.label} names it ({b.type}): take that off {b.kind.key} first",
             )
-            for b in models.KindBehaviour.objects.filter(target=kind)
+            for b in models.KindBehaviour.objects.filter(
+                Q(target=kind) | Q(promoter=kind) | Q(needs__contains=[kind.pk])
+            )
             .exclude(kind=kind)
             .select_related("kind")
         ),

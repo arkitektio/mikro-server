@@ -172,6 +172,23 @@ class RelatesInput:
 
 
 @strawberry.input(
+    description="What is made from a stretch of DNA or RNA, as it was built. Where it is then made is an observation, and not said here"
+)
+class EncodesInput:
+    product: strawberry.ID = strawberry.field(
+        description="The kind made from it: GCaMP6f, Cre, a guide RNA; for a fusion protein a kind that BEARS both of its parts"
+    )
+    promoter: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="The kind of promoter in front of it: hSyn, CAG. Left out: not known, or that of the gene it was put into",
+    )
+    needs: list[strawberry.ID] | None = strawberry.field(
+        default=None,
+        description="The kinds it was built to need, all of them, before anything is made: Cre for a floxed one, tamoxifen",
+    )
+
+
+@strawberry.input(
     description="How every one of a kind is kept: at -20 °C, protected from light. Both may be left out: it is stored, no more said"
 )
 class StorableInput:
@@ -211,7 +228,7 @@ class BarcodedInput:
 
 @strawberry.input(
     one_of=True,
-    description="One thing a kind does: exactly one of fluoresces, stains, binds, bears, expires, relates, storable, orderable, identifiable, barcoded (the same for every one of its entities), or each (different for each)",
+    description="One thing a kind does: exactly one of fluoresces, stains, binds, bears, encodes, expires, relates, storable, orderable, identifiable, barcoded (the same for every one of its entities), or each (different for each)",
 )
 class BehaviourInput:
     fluoresces: FluorescesInput | None = strawberry.UNSET
@@ -225,7 +242,11 @@ class BehaviourInput:
     )
     bears: strawberry.ID | None = strawberry.field(
         default=strawberry.UNSET,
-        description="A kind it bears covalently: a conjugate's dye, the IgG of the species an antibody was raised in",
+        description="A kind it bears covalently: a conjugate's dye, the IgG of the species an antibody was raised in; also the DNA a mouse line, a virus or a plasmid has in it",
+    )
+    encodes: EncodesInput | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="It is a stretch of DNA or RNA, and this is made from it (say it again for a second product)",
     )
     expires: datetime.date | None = strawberry.field(
         default=strawberry.UNSET,
@@ -274,6 +295,13 @@ def _behaviour(b: BehaviourInput) -> dict:
         return {"type": "BINDS", "target": b.binds}
     if b.bears:
         return {"type": "BEARS", "target": b.bears}
+    if b.encodes:
+        return {
+            "type": "ENCODES",
+            "target": b.encodes.product,
+            "promoter": b.encodes.promoter,
+            "needs": b.encodes.needs,
+        }
     if b.expires:
         return {"type": "EXPIRES", "expires_on": b.expires}
     if b.relates:
@@ -302,7 +330,7 @@ def _behaviour(b: BehaviourInput) -> dict:
         return {"type": "BARCODED", "barcode_symbology": b.barcoded.symbology.value}
     if not b.each:
         raise ValueError(
-            "Say one thing it does: fluoresces, stains, binds, bears, expires, relates, storable, orderable, identifiable, barcoded or each"
+            "Say one thing it does: fluoresces, stains, binds, bears, encodes, expires, relates, storable, orderable, identifiable, barcoded or each"
         )
     return {
         "type": b.each.type.value,

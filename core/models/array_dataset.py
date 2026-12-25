@@ -1213,6 +1213,59 @@ class RecordingLookup(models.Model):
         ]
 
 
+class RecordedValue(models.Model):
+    """One value a recording is found by: a flat list beside it, made again whenever it changes.
+
+    The recording is the truth. This says it once per read, so that a filter asks what was so during
+    the same one (:mod:`recordkit.search`, :mod:`core.logic.recording_search`).
+    """
+
+    recording = models.ForeignKey(
+        Recording, on_delete=models.CASCADE, related_name="found_by"
+    )
+    recording_id: int
+    read = models.PositiveIntegerField(
+        help_text="The block that read it; 0 when nobody described a read"
+    )
+    part = models.TextField(
+        blank=True,
+        default="",
+        help_text="The part's id in its instrument; empty for the read itself, and what is claimed of no part",
+    )
+    name = models.TextField(
+        help_text="What it is: 'LASER' for the part itself, 'LASER.power', 'stated.B_VALUE', 'READ.duration'",
+    )
+    low = models.FloatField(
+        null=True, blank=True, help_text="Its lowest value, in the setting's base unit"
+    )
+    high = models.FloatField(null=True, blank=True, help_text="Its highest")
+    text = models.TextField(
+        null=True,
+        blank=True,
+        help_text="A name, or 'true' and 'false'. Of a number only the maker has a name for: what it measures",
+    )
+    nominal = models.BooleanField(
+        default=False,
+        help_text="What the part is sold as, and nobody said it was set otherwise",
+    )
+
+    class Meta:
+        """The two ways it is read: from a value to the reads, and from a read to its values."""
+
+        indexes = [
+            models.Index(
+                fields=["name", "low", "recording", "read", "part"],
+                include=["high"],
+                name="recorded_value_by_value",
+            ),
+            models.Index(
+                fields=["recording", "read", "name"],
+                include=["part", "low", "high"],
+                name="recorded_value_by_read",
+            ),
+        ]
+
+
 class PhasorHistogram(models.Model):
     """N:1 Spoke (Phasor Distribution).
 

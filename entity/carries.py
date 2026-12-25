@@ -25,6 +25,27 @@ WITH RECURSIVE carrier(id) AS (
 """
 
 
+#: The kinds having DNA or RNA in them that encodes a product carrying %s (null: any) under the promoter %s (null: any).
+_ENCODING = f"""
+WITH RECURSIVE product(id) AS (
+    SELECT %s::bigint
+    UNION
+    SELECT b.kind_id FROM {_BEHAVIOURS} b
+    JOIN product ON b.target_id = product.id
+    WHERE b.type = 'BEARS' AND b.attribute IS NULL
+), carrier(id) AS (
+    SELECT b.kind_id FROM {_BEHAVIOURS} b
+    WHERE b.type = 'ENCODES'
+      AND (%s::bigint IS NULL OR b.target_id IN (SELECT id FROM product))
+      AND (%s::bigint IS NULL OR b.promoter_id = %s::bigint)
+    UNION
+    SELECT b.kind_id FROM {_BEHAVIOURS} b
+    JOIN carrier ON b.target_id = carrier.id
+    WHERE b.type = 'BEARS' AND b.attribute IS NULL
+)
+"""
+
+
 def kinds(kind: int) -> RawSQL:
     """The ids of the kinds carrying ``kind``, itself included."""
     return RawSQL(_CLOSURE + "SELECT id FROM carrier", (kind,))
@@ -32,8 +53,28 @@ def kinds(kind: int) -> RawSQL:
 
 def own(kind: int, hidden: list[int]) -> RawSQL:
     """The ids of the entities whose own BEARS column names a kind carrying ``kind``; never those in ``hidden``."""
+    return _own(_CLOSURE, (kind,), hidden)
+
+
+def _code(product: int | None, promoter: int | None) -> tuple:
+    return (product, product, promoter, promoter)
+
+
+def encoding_kinds(product: int | None, promoter: int | None) -> RawSQL:
+    """The ids of the kinds that are, or have in them, DNA encoding ``product`` (or what carries it) under ``promoter``."""
+    return RawSQL(_ENCODING + "SELECT id FROM carrier", _code(product, promoter))
+
+
+def encoding_own(
+    product: int | None, promoter: int | None, hidden: list[int]
+) -> RawSQL:
+    """The ids of the entities whose own BEARS column names one of ``encoding_kinds``; never those in ``hidden``."""
+    return _own(_ENCODING, _code(product, promoter), hidden)
+
+
+def _own(carrier: str, given: tuple, hidden: list[int]) -> RawSQL:
     return RawSQL(
-        _CLOSURE
+        carrier
         + f"""
         SELECT e.id FROM {_ENTITIES} e
         JOIN {_BEHAVIOURS} b
@@ -45,7 +86,7 @@ def own(kind: int, hidden: list[int]) -> RawSQL:
             WHERE named IN (SELECT id::text FROM carrier)
           )
         """,
-        (kind, hidden),
+        (*given, hidden),
     )
 
 
