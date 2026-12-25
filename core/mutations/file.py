@@ -11,7 +11,8 @@ from core.creation import CreationContext
 from core.inputs.file_link import ExportOfInput, ExportOfSpec
 from core.logic import deletion as deletion_logic
 from core.logic import file_link as file_link_logic
-from core.mutations._generic import make_delete, self_owner
+from core.logic import file_metadata as file_metadata_logic
+from core.mutations._generic import make_delete, parse_json_object, self_owner
 from core.scoping import get_for_org
 
 
@@ -138,6 +139,62 @@ def update_file(info: Info, input: UpdateFileInput) -> types.File:
     file.name = name
     file.save()
     return cast(types.File, strawberry.cast(types.File, file))
+
+
+class SetFileMetadataInputModel(BaseModel):
+    file: str = Field(description="The ID of the file that says it")
+    metadata_string: str = Field(
+        description="What it says, as a JSON string. Must be a JSON object. Replaces what was read of this part before"
+    )
+    series_identifier: str | None = Field(
+        default=None,
+        description="The part of the file it is of: the `seriesIdentifier` its datasets name in `sourceFiles`. Omit for the whole file",
+        max_length=1000,
+    )
+    format: str | None = Field(
+        default=None,
+        description="The format it was read from, e.g. 'leica-lif', 'nikon-nd2', 'dicom'",
+        max_length=200,
+    )
+
+
+@kante.pydantic_input(
+    SetFileMetadataInputModel,
+    description="Input for keeping what a file says of itself (Leica's XML, a DICOM header, an OME document) beside its bytes",
+)
+class SetFileMetadataInput:
+    """Input for keeping what a file says of itself beside its bytes"""
+
+    file: strawberry.ID = strawberry.field(
+        description="The ID of the file that says it"
+    )
+    metadata_string: str = strawberry.field(
+        description="What it says, as a JSON string. Must be a JSON object. Replaces what was read of this part before"
+    )
+    series_identifier: str | None = strawberry.field(
+        default=None,
+        description="The part of the file it is of: the `seriesIdentifier` its datasets name in `sourceFiles`. Omit for the whole file",
+    )
+    format: str | None = strawberry.field(
+        default=None,
+        description="The format it was read from, e.g. 'leica-lif', 'nikon-nd2', 'dicom'",
+    )
+
+
+def set_file_metadata(info: Info, input: SetFileMetadataInput) -> types.FileMetadata:
+    """Keep what a file, or one image in it, says of itself."""
+    parsed = input.to_pydantic()
+    metadata = parse_json_object(parsed.metadata_string, "metadataString")
+    if not metadata:
+        raise ValueError("metadataString is empty: there is nothing to keep")
+    row = file_metadata_logic.write_file_metadata(
+        file=get_for_org(models.File, info, id=parsed.file),
+        series_identifier=parsed.series_identifier or "",
+        format=parsed.format,
+        metadata=metadata,
+        ctx=CreationContext.from_info(info),
+    )
+    return cast(types.FileMetadata, strawberry.cast(types.FileMetadata, row))
 
 
 delete_file = make_delete(

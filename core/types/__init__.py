@@ -132,6 +132,7 @@ from core.types.folder import (
     Folder,
 )
 from core.types.metadata import (
+    FileMetadata,
     MetaSchema,
     UnstructuredMeta,
 )
@@ -287,4 +288,5 @@ __all__ = [
     "File",
     "FileLink",
     "FileLinkContainer",
+    "FileMetadata",
 ]

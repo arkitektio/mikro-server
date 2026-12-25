@@ -2299,7 +2299,7 @@ class Mutation:
 
     attach_unstructured_meta = mutation(
         resolver=mutations.attach_unstructured_meta,
-        description="Attach unstructured metadata to a file",
+        description="Attach free-form metadata to a file. For what the file says of itself, use `setFileMetadata`",
     )
 
     link_file = mutation(
@@ -2323,6 +2323,11 @@ class Mutation:
     update_file = mutation(
         resolver=mutations.update_file,
         description="Rename a file. Only the record changes: the stored bytes keep their key",
+    )
+
+    set_file_metadata = mutation(
+        resolver=mutations.set_file_metadata,
+        description="Keep what a file, or one image in it, says of itself beside its bytes. Read again, it is replaced",
     )
 
     # Folder

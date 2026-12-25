@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from core.types.array_dataset import AnnotationCollection, ArrayDataset
     from core.types.coords import Fixture, MeshCollection
     from core.types.file_link import FileLink
+    from core.types.metadata import FileMetadata
     from core.types.table_dataset import TableDataset
 
 logger = logging.getLogger(__name__)
@@ -193,6 +194,16 @@ class File:
             filters,
             info,
         )
+
+    @kante.django_field(
+        description="What this file says of itself, as apps read it out: one entry per part read (the images of a LIF), and one of the whole file where that was read. Ask for `metadata` inside only where it is shown: a header can be large",
+        prefetch_related=["metadata"],
+    )
+    def metadata(
+        self, info: Info
+    ) -> list[Annotated["FileMetadata", strawberry.lazy("core.types.metadata")]]:
+        """The parts of this file that were read, in the order of their names."""
+        return sorted(self.metadata.all(), key=lambda row: row.series_identifier)
 
     provenance_entries: list["ProvenanceEntry"] = kante.django_field(
         description="Provenance entries for this file"

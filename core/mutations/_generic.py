@@ -15,6 +15,7 @@ The app is held apart from the user: it deletes only what it made itself unless 
 ``mikro_delete_other`` (:func:`foreign_rows`), whoever the user is.
 """
 
+import json
 from collections.abc import Callable, Iterable
 from typing import TypeAlias
 
@@ -33,6 +34,39 @@ from mikro_server.contract import ADMIN, DELETE_OTHER, JUDGE
 
 #: Who may delete a row: the user ids an owner function returns for it.
 Owner: TypeAlias = Callable[[Model], Iterable[int | None]]
+
+
+def parse_json_object(value: str | None, field: str) -> dict:
+    """Parse a JSON-object string a client sent, and say so when it is not what it claims to be.
+
+    The columns are JSONFields, so the string must be a JSON *object*. It is an easy
+    field to get wrong -- OME metadata is classically XML, and an empty upload is a string of
+    whitespace -- and a bare `json.loads` reports every one of those the same way:
+    "Expecting value: line 1 column 1 (char 0)", with no hint that it was talking about this
+    field rather than, say, the zarr metadata read a few lines earlier.
+    """
+    if value is None or value.strip() == "":
+        return {}
+
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError as exc:
+        head = value.strip()[:80]
+        hint = (
+            " It looks like XML; OME-XML must be converted to JSON before it is sent."
+            if head.startswith("<")
+            else ""
+        )
+        raise ValueError(
+            f"{field} is not valid JSON ({exc}).{hint} It starts: {head!r}"
+        ) from exc
+
+    if not isinstance(parsed, dict):
+        raise ValueError(
+            f"{field} must be a JSON object, not a {type(parsed).__name__}."
+        )
+
+    return parsed
 
 
 def user_is_org_admin(info: Info) -> bool:

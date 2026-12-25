@@ -628,13 +628,15 @@ class FileFilter(
         return Q(**{f"{prefix}store__populated": value})
 
     @kante.filter_field(
-        description="Filter by whether any unstructured metadata has been attached to the file"
+        description="Filter by whether anybody read out what the file says of itself, or attached metadata to it"
     )
     def has_metadata(
         self, info: Info, queryset: QuerySet, value: bool, prefix: str
     ) -> tuple[QuerySet, Q]:
-        """Match files that do or do not carry unstructured metadata."""
-        has_meta = Q(**{f"{prefix}unstructured_metas__isnull": False})
+        """Match files that do or do not carry metadata."""
+        has_meta = Q(**{f"{prefix}metadata__isnull": False}) | Q(
+            **{f"{prefix}unstructured_metas__isnull": False}
+        )
         return queryset.distinct(), has_meta if value else ~has_meta
 
     @kante.filter_field(

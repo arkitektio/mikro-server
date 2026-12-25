@@ -10,7 +10,7 @@ from taggit.managers import TaggableManager
 
 from core import enums
 from core.creation import CreationContext
-from core.made import MadeWith
+from core.made import Made, MadeWith
 from embeddings.models import EmbeddedDescriptionMixin
 
 
@@ -192,6 +192,47 @@ class File(Described, MadeWith):
         ]
 
 
+class FileMetadata(Made):
+    """What a file says of itself, as an app read it out: a header, whole or of one image in it.
+
+    A property of the bytes and so kept with them, once, however many datasets were made of
+    them. One row per part: reading a part again writes the same row, and who read it is
+    whoever did last. A dataset reaches its own through its :class:`FileLink`, which names the
+    same ``series_identifier``.
+    """
+
+    file = models.ForeignKey(
+        File,
+        on_delete=models.CASCADE,
+        related_name="metadata",
+        help_text="The file that says it",
+    )
+    file_id: int
+    # The empty string, not null, for the reason `FileLink.series_identifier` gives.
+    series_identifier = models.CharField(
+        max_length=1000,
+        blank=True,
+        default="",
+        help_text="The part of the file it is of, as its links name it. Empty: the whole file",
+    )
+    format = models.CharField(
+        max_length=200, null=True, blank=True, help_text="e.g. 'leica-lif', 'dicom'"
+    )
+    metadata = models.JSONField(help_text="What it says, as a JSON object")
+    read_at = models.DateTimeField(help_text="When it was last read out of the file")
+    organization = models.ForeignKey(
+        Organization, on_delete=models.CASCADE, related_name="file_metadata"
+    )
+
+    class Meta(Made.Meta):
+        constraints = [
+            models.UniqueConstraint(
+                fields=["file", "series_identifier"],
+                name="one_file_metadata_per_part",
+            )
+        ]
+
+
 class FileLink(Described, MadeWith):
     """A file and a container holding the same data, and which of the two was made from the other.
 
@@ -219,6 +260,7 @@ class FileLink(Described, MadeWith):
         related_name="links",
         help_text="The file side of the link",
     )
+    file_id: int
 
     # Exactly one is set, the same fan-of-nullable-FKs shape `Layer` uses for its sources, and
     # enforced the same way `Layer` enforces it: in the mutations, not by a CheckConstraint.

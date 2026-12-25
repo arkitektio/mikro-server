@@ -90,6 +90,7 @@ from .coords import (
 from .folder import (
     File,
     FileLink,
+    FileMetadata,
     Folder,
     FolderManager,
 )
@@ -125,6 +126,7 @@ __all__ = [
     "Folder",
     "File",
     "FileLink",
+    "FileMetadata",
     # meta
     "MetaSchema",
     "UnstructuredMeta",

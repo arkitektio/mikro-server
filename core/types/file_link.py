@@ -8,7 +8,7 @@ was converted out of.
 """
 
 import datetime
-from typing import TYPE_CHECKING, Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 
 import kante
 import strawberry
@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from core.types.array_dataset import AnnotationCollection, ArrayDataset
     from core.types.coords import MeshCollection
     from core.types.folder import File
+    from core.types.metadata import FileMetadata
     from core.types.table_dataset import TableDataset
 
 
@@ -92,6 +93,21 @@ class FileLink:
     organization: Organization = kante.django_field(
         description="The organization this link belongs to"
     )
+
+    @kante.django_field(
+        description="What the file says of the part this link concerns: how a dataset reaches the header it was converted from. Null: nobody read it out"
+    )
+    def metadata(
+        self, info: Info
+    ) -> Annotated["FileMetadata", strawberry.lazy("core.types.metadata")] | None:
+        """The file's metadata under this link's series."""
+        link = cast(models.FileLink, self)
+        return cast(
+            "FileMetadata | None",
+            models.FileMetadata.objects.filter(
+                file_id=link.file_id, series_identifier=link.series_identifier
+            ).first(),
+        )
 
     @kante.django_field(
         description="The data side of the link. Exactly one container is set on a link, and this is it",

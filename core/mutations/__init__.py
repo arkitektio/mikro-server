@@ -33,6 +33,7 @@ from .deletion import delete_derived
 from .file import (
     delete_file,
     from_file_like,
+    set_file_metadata,
     update_file,
 )
 from .file_link import link_file, unlink_file

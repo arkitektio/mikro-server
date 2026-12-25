@@ -1,5 +1,4 @@
 import datetime
-import json
 import logging
 from typing import Any
 
@@ -38,6 +37,7 @@ from core.mutations._generic import (
     assert_app_may_judge,
     assert_can_delete,
     make_delete,
+    parse_json_object,
     self_owner,
 )
 from core.scoping import get_for_org
@@ -452,11 +452,11 @@ class CoordinateAnchorInput:
     )
     acquisition_metadata: AcquisitionMetadataInput | None = strawberry.field(
         default=None,
-        description="Optional acquisition metadata: what the source format said (a DICOM header, a BIDS sidecar, an ABF header), kept as it said it",
+        description="Deprecated: what a file says is kept with the file (`setFileMetadata`), whatever is made of it",
     )
     ome_metadata: OmeMetadataInput | None = strawberry.field(
         default=None,
-        description="Deprecated: send the source's own header as `acquisitionMetadata`, and what it says of the microscope as `microscope`",
+        description="Deprecated: what a file says is kept with the file (`setFileMetadata`), whatever is made of it",
     )
     value_histogram: ValueHistogramInput | None = strawberry.field(
         default=None,
@@ -698,39 +698,6 @@ class CreateDerivedArrayDatasetInput:
         default=None,
         description="Optional coordinate anchors, as on `createArrayDataset`",
     )
-
-
-def _parse_json_object(value: str | None, field: str) -> dict:
-    """Parse a JSON-object string a client sent, and say so when it is not what it claims to be.
-
-    The spoke columns are JSONFields, so the string must be a JSON *object*. It is an easy
-    field to get wrong -- OME metadata is classically XML, and an empty upload is a string of
-    whitespace -- and a bare `json.loads` reports every one of those the same way:
-    "Expecting value: line 1 column 1 (char 0)", with no hint that it was talking about this
-    field rather than, say, the zarr metadata read a few lines earlier.
-    """
-    if value is None or value.strip() == "":
-        return {}
-
-    try:
-        parsed = json.loads(value)
-    except json.JSONDecodeError as exc:
-        head = value.strip()[:80]
-        hint = (
-            " It looks like XML; OME-XML must be converted to JSON before it is sent."
-            if head.startswith("<")
-            else ""
-        )
-        raise ValueError(
-            f"{field} is not valid JSON ({exc}).{hint} It starts: {head!r}"
-        ) from exc
-
-    if not isinstance(parsed, dict):
-        raise ValueError(
-            f"{field} must be a JSON object, not a {type(parsed).__name__}."
-        )
-
-    return parsed
 
 
 def assert_pyramid_is_label_compliant(
@@ -1316,7 +1283,7 @@ def _write_anchor_spokes(
         models.AcquisitionMetadata.objects.update_or_create(
             anchor=anchor,
             defaults={
-                "metadata": _parse_json_object(
+                "metadata": parse_json_object(
                     input.acquisition_metadata.metadata_string,
                     "anchor.acquisitionMetadata.metadataString",
                 ),
@@ -1334,7 +1301,7 @@ def _write_anchor_spokes(
         models.OmeMetadata.objects.update_or_create(
             anchor=anchor,
             defaults={
-                "metadata": _parse_json_object(
+                "metadata": parse_json_object(
                     input.ome_metadata.metadata_string,
                     "anchor.omeMetadata.metadataString",
                 )

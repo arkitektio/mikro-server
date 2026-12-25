@@ -263,6 +263,12 @@ and narrows the config in `MikroDatalayerSettings`. A change to a store, a grant
 a change to that package. Its migration history and every app's here restart at `0001` with a
 breaking release; `core/0001` carries the `cube` and `vector` extensions by hand.
 
+**What a file says of itself is the file's** (`FileMetadata`, `setFileMetadata`): one row per part
+of it, under the `seriesIdentifier` its `FileLink`s name, so a dataset reads its header through
+its link and ten datasets of one file keep one. Reading a part again writes the same row. The
+anchor spokes `omeMetadata` and `acquisitionMetadata` said it once per dataset and are
+deprecated; `metadata_to_files` copies what they hold.
+
 ## Migrations and jobs
 
 A container of this image only serves. An installer (konstruktor) prepares the database with
