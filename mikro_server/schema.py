@@ -165,7 +165,7 @@ def mutation(
     roles: list[str] | None = None,
     guests: bool = False,
     **kwargs: Any,
-) -> strawberry.mutation:
+) -> Any:  # noqa: ANN401 -- the class attribute it becomes says its type
     """A write: an app needs ``scope`` for it, a member one of ``roles`` (``mikro_editor`` unless it says
     otherwise; ``mikro_admin`` holds every role).
 
@@ -183,7 +183,7 @@ def mutation(
     )
 
 
-def lens_mutation(**kwargs: Any) -> strawberry.mutation:
+def lens_mutation(**kwargs: Any) -> Any:  # noqa: ANN401 -- the class attribute it becomes says its type
     """A mutation that answers the lens making a selection: a read, for whoever may see what it selects over.
 
     A lens is a function of its container and its selection. The row only gives that an id, and changes
@@ -194,7 +194,7 @@ def lens_mutation(**kwargs: Any) -> strawberry.mutation:
     )
 
 
-def access_mutation(**kwargs: Any) -> strawberry.mutation:
+def access_mutation(**kwargs: Any) -> Any:  # noqa: ANN401 -- the class attribute it becomes says its type
     """A mutation that hands out read credentials: a read, for whoever may see what it reads."""
     return kante.django_mutation(
         extensions=[AuthExtension(scopes=["mikro_read"])], **kwargs
@@ -248,7 +248,7 @@ comment_api = comment_types.resolvers(
 COMMENTERS = [ANNOTATOR, EDITOR, CURATOR]
 
 
-def upload_mutation(**kwargs: Any) -> strawberry.mutation:
+def upload_mutation(**kwargs: Any) -> Any:  # noqa: ANN401 -- the class attribute it becomes says its type
     """A mutation that hands out (or finishes) upload credentials: gated by ``datalayer.upload_roles``.
 
     Holding any one of the configured roles is enough. Read once, at schema build -- a change to

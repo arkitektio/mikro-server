@@ -1472,7 +1472,7 @@ def test_only_the_steps_of_a_routine_are_told_of() -> None:
     with pytest.raises(ValueError, match="says something of 'red'"):
         checked(focus_lock(loop("t", do=[read()]), steps=[laser("red")]))
     # Two detectors that made the same data are refused, whatever ran around them.
-    every = {"gives": ["t", "c", "z", "y", "x"]}
+    every: dict[str, Any] = {"gives": ["t", "c", "z", "y", "x"]}
     checked(
         focus_lock(
             read(**every),

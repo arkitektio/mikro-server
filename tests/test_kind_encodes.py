@@ -1,5 +1,7 @@
 """DNA as a kind of its own: what it encodes, under which promoter, and what it was built to need."""
 
+from typing import Any
+
 import pytest
 from kante.context import HttpContext
 
@@ -118,7 +120,7 @@ async def test_found_by_what_is_encoded(authenticated_context: HttpContext) -> N
         ("M2", "Mouse", [knock_in]),
         ("M3", "ParvLine", None),
     ):
-        given = {"kindKey": key, "name": name}
+        given: dict[str, Any] = {"kindKey": key, "name": name}
         if bears:
             given["attributes"] = {"bears": bears}
         await run(ctx, ENTITY, {"input": given})
