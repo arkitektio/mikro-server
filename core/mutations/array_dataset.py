@@ -422,9 +422,12 @@ class CoordinateAnchorInputModel(BaseModel):
     column_summaries: list[ColumnSummaryInputModel] | None = None
 
 
+_OF_THE_RECORDING = "Deprecated: what happened while the data was recorded is said by its `recording` (`stateRecording`)"
+
+
 @kante.pydantic_input(
     CoordinateAnchorInputModel,
-    description="Input type for a coordinate anchor, which specifies a list of dimension anchors to anchor to",
+    description="Describes the values at some coordinates: what they are called, what they are of, whether they are a segmentation, how they are distributed. How they came to be is no anchor's: what happened is the dataset's `recording`, what they were computed from its `derivedFrom`",
 )
 class CoordinateAnchorInput:
     axis_anchors: list[AxisAnchorInput] = strawberry.field(
@@ -432,23 +435,23 @@ class CoordinateAnchorInput:
     )
     microscope: OptikitStateInput | None = strawberry.field(
         default=None,
-        description="Optional recorded microscope (Optikit) state at this coordinate: the instrument it was taken on (by ref, or inline to be stored by its content), how its elements were set -- engaged, powers, exposures, angles -- and stage, focus and environment. Or, where only what the light went through is known, its `lightPath`",
+        description=_OF_THE_RECORDING,
     )
     rig: RigStateInput | None = strawberry.field(
         default=None,
-        description="Optional recorded electrophysiology rig state: clamp mode, holding level, the amplifier's measurements and per-device settings at this coordinate. Pin it to a channel for one headstage, to a sweep for a value that drifted",
+        description=_OF_THE_RECORDING,
     )
     mr: MrStateInput | None = strawberry.field(
         default=None,
-        description="Optional recorded MRI scanner state: field, sequence timing, encoding and per-device settings at this coordinate. Pin it to an echo for its echo time, to a volume for its diffusion weighting",
+        description=_OF_THE_RECORDING,
     )
     ct: CtStateInput | None = strawberry.field(
         default=None,
-        description="Optional recorded CT scanner state: tube voltage and current, exposure, pitch, reconstruction kernel and per-device settings at this coordinate. Pin it to a channel for one energy of a dual-energy scan",
+        description=_OF_THE_RECORDING,
     )
     em: EmStateInput | None = strawberry.field(
         default=None,
-        description="Optional recorded electron microscope state: voltage, dose, defocus, detector, stage tilt and per-device settings at this coordinate. Pin it to a tilt of a series, or to a channel for one detector",
+        description=_OF_THE_RECORDING,
     )
     acquisition_metadata: AcquisitionMetadataInput | None = strawberry.field(
         default=None,
@@ -488,7 +491,7 @@ class CoordinateAnchorInput:
     )
     acquisition_window: AcquisitionWindowInput | None = strawberry.field(
         default=None,
-        description="Optional acquisition window: when the data at these coordinates was acquired. An anchor holding over the whole dataset gives its span; one pinned to a frame gives that frame's. The dataset's `acquisitionStart`/`acquisitionEnd` are derived from these",
+        description=_OF_THE_RECORDING,
     )
     column_summaries: list[ColumnSummaryInput] | None = strawberry.field(
         default=None,

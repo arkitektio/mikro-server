@@ -117,7 +117,10 @@ _CLAMP = {
 
 #: What a beam goes through, and so can be taken out of it.
 _IN_A_BEAM: dict[Kind, dict[str, Setting]] = {
-    Kind.LASER: _SOURCE,
+    Kind.LASER: {
+        **_SOURCE,
+        "repetition_rate": _quantity(scalars.Frequency, "repetition_rate"),
+    },
     Kind.LAMP: _SOURCE,
     Kind.LENS: {},
     Kind.OBJECTIVE: {

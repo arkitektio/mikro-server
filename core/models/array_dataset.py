@@ -424,7 +424,10 @@ class DataArray(models.Model):
 
 
 class CoordinateAnchor(Described):
-    """The Axis-Agnostic Hub: the one place metadata spokes are pinned to coordinates.
+    """The Axis-Agnostic Hub: what the values at some coordinates are.
+
+    How they came to be is the :class:`Recording`'s to say; the states of a microscope or a
+    scanner that hang off an anchor are from before there was one.
 
     An anchor belongs to exactly one container: an :class:`ArrayDataset`, whose coordinates
     are level-0 pixel indices keyed by axis name; a :class:`TableDataset`, whose

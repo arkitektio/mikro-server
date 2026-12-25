@@ -169,6 +169,43 @@ async def _seed_flim(
     return await seed.create_lens(ctx, dataset)
 
 
+def _confocal(*lasers: dict) -> dict:
+    """Lasers onto a sample, and one detector counting photons."""
+    ids = [laser["id"] for laser in lasers]
+    return {
+        "elements": [
+            *({"kind": "LASER", **laser} for laser in lasers),
+            {"kind": "SAMPLE", "id": "sample"},
+            {"kind": "DETECTOR", "id": "hybrid"},
+        ],
+        "edges": [
+            *({"kind": "LIGHT", "source": one, "target": "sample"} for one in ids),
+            {"kind": "LIGHT", "source": "sample", "target": "hybrid"},
+        ],
+    }
+
+
+def _lit_by(**rates: dict | None) -> dict:
+    """A read with these lasers on, each pulsing as it was set to."""
+    return {
+        "kind": "HOLD",
+        "settings": [
+            {
+                "kind": "LASER",
+                "part": part,
+                "power": {"kind": "CONSTANT", "quantity": "1 mW"},
+                "repetitionRate": rate,
+            }
+            for part, rate in rates.items()
+        ],
+        "do": [{"kind": "READ", "part": "hybrid"}],
+    }
+
+
+_SOLD_AS_80 = {"repetitionRate": "80 MHz"}
+_AT_40 = {"kind": "CONSTANT", "quantity": "40 MHz"}
+
+
 # ---------------------------------------------------------------------------
 # The read surface
 # ---------------------------------------------------------------------------
@@ -226,6 +263,68 @@ async def test_phasor_context_derives_the_instrument(
     # the overlay still renders, its hue is just not traceable to an absolute lifetime.
     assert context["calibration"] is None
     assert context["phasorHistogram"] is None
+
+
+@pytest.mark.parametrize(
+    ("lasers", "recording", "mhz"),
+    [
+        ([{"id": "a", "nominal": _SOLD_AS_80}], None, 80),
+        ([{"id": "a", "nominal": _SOLD_AS_80}], _lit_by(a=None), 80),
+        ([{"id": "a", "nominal": _SOLD_AS_80}], _lit_by(a=_AT_40), 40),
+        # The other one was not on.
+        ([{"id": "a", "nominal": _SOLD_AS_80}, {"id": "b"}], _lit_by(b=_AT_40), 40),
+        # Two clocks, and nothing says which is the lifetime's.
+        (
+            [{"id": "a", "nominal": _SOLD_AS_80}, {"id": "b"}],
+            _lit_by(a=None, b=_AT_40),
+            None,
+        ),
+        # Changed on the way: not what it is sold as.
+        (
+            [{"id": "a", "nominal": _SOLD_AS_80}],
+            _lit_by(
+                a={"kind": "LIST", "axes": ["c"], "numbers": [40, 20], "unit": "MHz"}
+            ),
+            None,
+        ),
+        ([{"id": "a"}], _lit_by(a=None), None),
+    ],
+)
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_the_recording_says_how_often_the_laser_pulsed(
+    db: None,
+    authenticated_context: HttpContext,
+    lasers: list[dict],
+    recording: dict | None,
+    mhz: int | None,
+) -> None:
+    dataset = await seed.create_array_dataset(
+        authenticated_context, "FLIM", axes=_FLIM_AXES, shapes=[_FLIM_SHAPE]
+    )
+    lens = await seed.create_lens(authenticated_context, dataset)
+    stated = await schema.execute(
+        "mutation S($input: StateRecordingInput!) { stateRecording(input: $input) { id } }",
+        context_value=authenticated_context,
+        variable_values={
+            "input": {
+                "dataset": str(dataset.pk),
+                "recordedWith": _confocal(*lasers),
+                "recording": recording,
+            }
+        },
+    )
+    assert not stated.errors, stated.errors
+
+    result = await schema.execute(
+        _PHASOR_CONTEXT,
+        context_value=authenticated_context,
+        variable_values={"id": str(lens.pk)},
+    )
+    assert not result.errors, result.errors
+    assert result.data is not None
+    said = result.data["lens"]["phasor"]["laserFrequency"]
+    assert (said and str(said)) == (mhz and f"{mhz} MHz")
 
 
 @pytest.mark.django_db(transaction=True)

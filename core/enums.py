@@ -52,6 +52,7 @@ class ValueQuantityChoices(TextChoices):
     FIELD_MAP = "FIELD_MAP", "Field map"
     VELOCITY = "VELOCITY", "Velocity"
     ATTENUATION = "ATTENUATION", "Attenuation"
+    DISTANCE = "DISTANCE", "Distance"
 
 
 class ValueRelationChoices(TextChoices):
@@ -1542,6 +1543,7 @@ class ValueQuantity(str, Enum):
     FIELD_MAP = "FIELD_MAP"
     VELOCITY = "VELOCITY"
     ATTENUATION = "ATTENUATION"
+    DISTANCE = "DISTANCE"
 
 
 _describe(
@@ -1553,6 +1555,7 @@ _describe(
     FIELD_MAP="How far the static field was off, as a frequency.",
     VELOCITY="How fast something moved.",
     ATTENUATION="How much of the X-rays was taken away: a CT's values, in Hounsfield units.",
+    DISTANCE="How far each point is from something: a distance map. The label says from what.",
 )
 
 

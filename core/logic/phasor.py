@@ -14,7 +14,8 @@ anywhere as such. They are *derived*:
 * the bin count from the lens' shape,
 * the bin width from the axis' PHYSICAL calibration -- the ``scale`` of the edge mapping
   the dataset's pixels into a calibrated space, in that space's own unit,
-* the laser rate from the lightpath graph anchored to the data.
+* the laser rate from the recording (:func:`core.logic.recording.pulse_rate`), or, without
+  one, from the lightpath graph anchored to the data.
 
 Turning a calibration edge into "the width of one tau bin" means composing the edge's
 matrix and reading the diagonal at that axis' position, which is real arithmetic and

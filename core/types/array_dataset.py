@@ -1632,8 +1632,8 @@ class PhasorCalibration:
     filters=filters.CoordinateAnchorFilter,
     pagination=True,
     description=(
-        "The axis-agnostic hub that pins metadata spokes (microscope, rig, MRI and CT scanner and electron microscope state, OME and acquisition metadata, value histograms, channel labels, light paths, phasor distributions and calibrations) to "
-        "specific coordinates of an array, table or sparse dataset. Exactly one of `dataset`, `table` and `sparse` is set"
+        "Describes the values at specific coordinates of an array, table or sparse dataset: what they are called, what they are of, whether they are a segmentation, how they are distributed. "
+        "How they came to be is said by the dataset's `recording`; the microscope and scanner states and the metadata of older data still hang here. Exactly one of `dataset`, `table` and `sparse` is set"
     ),
 )
 class CoordinateAnchor:
@@ -2603,7 +2603,7 @@ class RenderAxes:
 
 
 @kante.type(
-    description="Everything needed to reduce one axis of a lens to a phasor, at one harmonic. Derived from the dataset's physical space, its lightpath and its phasor spokes; nothing here is stored on the lens. A phasor render node states *which* axis and harmonic to reduce, and reads the rest from here -- the instrument is an acquisition fact, so two layers over one dataset cannot disagree about it"
+    description="Everything needed to reduce one axis of a lens to a phasor, at one harmonic. Derived from the dataset's physical space, its recording and its phasor spokes; nothing here is stored on the lens. A phasor render node states *which* axis and harmonic to reduce, and reads the rest from here -- the instrument is an acquisition fact, so two layers over one dataset cannot disagree about it"
 )
 class PhasorContext:
     """Everything needed to reduce one axis of a lens to a phasor, at one harmonic."""
@@ -2625,7 +2625,7 @@ class PhasorContext:
         description="The period the transform actually runs over on THIS lens: bin_width x bins. It is the frequency to transform at, and the only one available over a spectrum axis. For an uncropped FLIM axis it should agree with laserFrequency -- but a lens that slices its phasor axis narrows it, and then it deliberately does not: the window follows the data, while the laser does not. Null when there is no physical space"
     )
     laser_frequency: kanne_scalars.Frequency | None = strawberry.field(
-        description="The repetition rate of the pulsed source, read from the lightpath graph anchored to this data: the clock a FLIM phasor runs on, and what makes a phase an absolute lifetime. Prefer it over `window` for a lifetime, and note the two diverge on a lens that crops its microtime axis. Null for a spectrum axis, or when no lightpath states a rate"
+        description="How often the laser pulsed, as the recording says: the clock a FLIM phasor runs on, and what makes a phase an absolute lifetime. Prefer it over `window` for a lifetime, and note the two diverge on a lens that crops its microtime axis. Null when nobody said, or when lasers that were on pulsed differently"
     )
     calibration: "PhasorCalibration | None" = strawberry.field(
         description="The instrument-response correction at this axis and harmonic. Null means the phasor is uncalibrated -- which still renders, its hue is just not traceable to an absolute lifetime"
@@ -2641,7 +2641,7 @@ def resolve_phasor_context(
     """Assemble the phasor context of one axis of a lens.
 
     The three acquisition facts a phasor needs live in three different places -- the bin width
-    in a physical-space edge, the laser rate in a lightpath spoke, the correction in a calibration
+    in a physical-space edge, the laser rate in the recording, the correction in a calibration
     spoke -- and none of them is a property of the lens. Gathering them is this function's whole
     job; a client gets them in the same query as the render node, without a second round trip
     and without a copy on the node that could drift from the instrument.
@@ -2758,10 +2758,16 @@ def _scaled_quantity(quantity: str | None, factor: int) -> str | None:
 
 
 def _resolve_laser_frequency(dataset: "models.ArrayDataset") -> int | None:
-    """The pulsed source's repetition rate, from any microscope state on this dataset.
+    """The pulsed source's repetition rate: what the recording says.
 
-    A tunable source's state rate wins over the rate its instrument states.
+    A dataset without a recording may have it on a microscope state, where a tunable
+    source's own rate wins over the one its instrument states.
     """
+    recording = recording_logic.recording_of(dataset)
+    if recording is not None:
+        rate = recording_logic.pulse_rate(recording)
+        if rate is not None:
+            return rate
     for spoke in models.OptikitState.objects.filter(anchor__dataset=dataset):
         state = spoke.state or {}
         instrument = (

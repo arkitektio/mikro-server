@@ -145,6 +145,7 @@ _SAID = {
     "wavelength": "The wavelength it was tuned to",
     "power": "Its power. At zero it gave no light",
     "intensity": "Its share of full power, 0-1. At zero it gave no light",
+    "repetition_rate": "How often it pulsed, e.g. '80 MHz': the clock a fluorescence lifetime is read against",
     "focus": "The focus drive, when the objective moves and not the stage",
     "correction_collar": "The correction collar, as the coverslip's thickness",
     "iris": "The diameter of its iris",

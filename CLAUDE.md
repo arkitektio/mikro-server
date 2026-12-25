@@ -269,6 +269,14 @@ its link and ten datasets of one file keep one. Reading a part again writes the 
 anchor spokes `omeMetadata` and `acquisitionMetadata` said it once per dataset and are
 deprecated; `metadata_to_files` copies what they hold.
 
+**A recording says what happened, an anchor describes the values.** What data was made of and
+with -- light, settings, order, times -- is the dataset's `Recording`; what it was computed from is
+`derivedFrom`; a `CoordinateAnchor` only says what the numbers at some coordinates *are*: stated by
+who made them (`label`, `meaning`, `segmentation`) or counted from them (histograms, column
+summaries). An app writing three maps into one array labels each position and says its `meaning`
+(`DISTANCE`, 'µm'). The scanner states and the acquisition window on an anchor are deprecated
+inputs; never add a spoke for something that happened, or for how something looks.
+
 ## Migrations and jobs
 
 A container of this image only serves. An installer (konstruktor) prepares the database with

@@ -43,7 +43,13 @@ from recordkit.instrument import (
     stored_instrument,
 )
 from recordkit.parts import Kind
-from recordkit.reading import HeldPart, HeldRelation, Readout, readouts
+from recordkit.reading import (
+    HeldPart,
+    HeldRelation,
+    Readout,
+    every_readout,
+    readouts,
+)
 from recordkit.route import path_at
 from recordkit.settings import MODE, SOURCES, Settled, settle
 from recordkit.values import (
@@ -391,6 +397,50 @@ def lit_path(
     if lit is not None:
         lit.assume(_assumed(answers, readout))
     return lit
+
+
+def pulse_rate(recording: models.Recording) -> int | None:
+    """How often the laser pulsed, canonical: as it was set, else as it is sold.
+
+    None when nobody said, and when there is no one answer: lasers that were on pulsed
+    differently, or one was changed on the way.
+    """
+    path = recording.instrument and light_path_logic.read_path(recording.instrument)
+    if path is None:
+        return None
+    placed = blocks_of(recording)
+    reads = [
+        *every_readout(placed, recording.container.extent, stated=claims_of(recording))
+    ]
+    rates: set[int] = set()
+    # Nobody said what was read: the lasers there were.
+    for readout in reads or [None]:
+        lit = path if readout is None else lit_path(path, placed, readout)
+        on = {
+            held.part
+            for held in ([] if readout is None else readout.held)
+            if held.in_effect and held.gives_light
+        }
+        for source in [] if lit is None else lit.walk():
+            if source.kind is not PathElementKind.LASER:
+                continue
+            if on and source.id not in on:
+                continue  # nobody said it was on, and of another they did
+            rate = source.config and source.config.repetition_rate
+            if rate is None and readout is not None and _set_so(readout, source.id):
+                return None
+            rate = rate or (source.nominal and source.nominal.repetition_rate)
+            if rate is not None:
+                rates.add(rate)
+    return rates.pop() if len(rates) == 1 else None
+
+
+def _set_so(readout: Readout, part: str) -> bool:
+    """Whether a laser's pulse rate was set, though to no one value for the whole read."""
+    return any(
+        held.part == part and "repetition_rate" in held.settings
+        for held in readout.held
+    )
 
 
 def _assumed(
