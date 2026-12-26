@@ -1373,7 +1373,7 @@ class PhasorCalibration:
     pagination=True,
     description=(
         "Describes the values at specific coordinates of an array, table or sparse dataset: what they are called, what they are of, whether they are a segmentation, how they are distributed. "
-        "How they came to be is said by the dataset's `recording`; the microscope and scanner states and the metadata of older data still hang here. Exactly one of `dataset`, `table` and `sparse` is set"
+        "How they came to be is said by the dataset's `recording`, never here. Exactly one of `dataset`, `table` and `sparse` is set"
     ),
 )
 class CoordinateAnchor:

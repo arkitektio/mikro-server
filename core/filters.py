@@ -1811,7 +1811,7 @@ class CoordinateAnchorFilter(IdsFilterMixin, SharingFilterMixin):
         )
 
     @kante.filter_field(
-        description="Only anchors carrying at least one of these spokes, e.g. those that say how the data was acquired"
+        description="Only anchors carrying at least one of these spokes, e.g. those that say what the values mean"
     )
     def spokes(self, info: Info, value: list[enums.AnchorSpoke], prefix: str) -> Q:
         q = Q(**{f"{prefix}pk__in": []})
