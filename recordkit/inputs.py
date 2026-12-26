@@ -16,7 +16,6 @@ from lightpath.inputs.types import Pose3DInput
 from mrkit.nucleus import Nucleus
 from optikit.inputs import NominalInput, PartIdentifierInput
 from optikit.path import LightRole, PathElementSubkind, PathVia
-from optikit.path_unions import PUBLISHED
 from recordkit.blocks import (
     BLOCK_MEMBERS,
     BlockKind,
@@ -557,8 +556,7 @@ def _nominal_inputs() -> dict[type, type]:
     for kind, model in NOMINALS.items():
         kinds.setdefault(model, []).append(kind.value)
     return {
-        model: PUBLISHED.get(model)
-        or input_reading(
+        model: input_reading(
             NominalInput,
             model,
             f"{model.__name__}Input",
@@ -611,7 +609,7 @@ recording_union_types: list[type] = [
         )
         for kind, member in BLOCK_MEMBERS.items()
     ),
-    *(made for model, made in _NOMINALS.items() if model not in PUBLISHED),
+    *_NOMINALS.values(),
     *(
         union_member_input(
             "InstrumentElementInput",

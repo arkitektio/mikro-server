@@ -22,7 +22,6 @@ from devicekit.models import (
 )
 from kanne_server import quantities
 from mrkit.nucleus import Nucleus
-from mrkit.train import StepKind
 
 
 @strawberry.enum(name="MrComponentKind", description="What a part of an MR scanner is")
@@ -127,25 +126,6 @@ class MrHardwareModel(DeviceGraphModel):
     """An MR instrument in typed parts. Stored and hashed like any other device graph."""
 
     components: list[Hardware] = Field(min_length=1)  # pyright: ignore[reportIncompatibleVariableOverride]
-
-    def refuse(self, component_id: str, step: StepKind) -> str | None:
-        """Why a part cannot have done a step; None when it can, or nobody said it cannot."""
-        part = self.component(component_id)
-        if part is None or isinstance(part, CustomHardwareModel):
-            return None
-        if isinstance(part, CoilModel):
-            if step in (StepKind.PREPARE, StepKind.EXCITE, StepKind.REFOCUS):
-                return "it does not transmit" if part.transmits is False else None
-            if step == StepKind.READ:
-                return "it does not receive" if part.receives is False else None
-            if step == StepKind.SPOIL:  # RF spoiling
-                return "it does not transmit" if part.transmits is False else None
-        elif isinstance(part, GradientModel) and step in (
-            StepKind.DIFFUSE,
-            StepKind.SPOIL,
-        ):
-            return None
-        return f"it is a {HardwareKind(part.kind).value}"
 
 
 def device_graph(graph: dict[str, Any]) -> DeviceGraphModel:

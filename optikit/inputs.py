@@ -1,7 +1,6 @@
 """GraphQL input types for the light path of a microscope, mirrored off the pydantic models."""
 
 import strawberry
-from strawberry.experimental import pydantic
 
 from devicekit.inputs import BasisInput, SettingInput
 from devicekit.models import DetectorMode, DetectorType
@@ -15,37 +14,13 @@ from devicekit.nominal import (
 from kanne_server import scalars as kanne_scalars
 from lightpath.inputs.types import (
     OpticalSurfaceInput,
-    Pose3DInput,
     SpectrumInput,
 )
 from mrkit.nucleus import Nucleus
 from optikit.path import (
     CurveKind,
     PartScope,
-    PathElementKind,
-    PathElementSubkind,
-    StageStateModel,
-    StatedBasis,
-    StatedKind,
-    StatedTrust,
 )
-
-
-@pydantic.input(
-    StageStateModel,
-    description="Where the stage was, per axis, as physical lengths (e.g. '100.5 um')",
-)
-class StageStateInput:
-    x: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="The stage x position, e.g. '100.5 um'"
-    )
-    y: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="The stage y position"
-    )
-    z: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="The stage z position"
-    )
-
 
 # ---- Light path: flat on the wire, read into the strict members of `optikit.path` ----
 
@@ -261,215 +236,6 @@ class NominalInput:
     basis: list[BasisInput] | None = strawberry.field(
         default=None,
         description="How some of these are known. Those it does not name, the part or its maker says",
-    )
-
-
-@strawberry.input(description="When a detector counted, within each laser period")
-class DetectorGateInput:
-    delay: kanne_scalars.Duration | None = strawberry.field(
-        default=None, description="When it opens"
-    )
-    width: kanne_scalars.Duration | None = strawberry.field(
-        default=None, description="How long it stays open"
-    )
-
-
-@strawberry.input(
-    description="How an element was set. Only the fields its kind has: LASER and LAMP wavelength/power/intensity/repetitionRate/pulseWidth/pulseDelay; FILTER band/transmission; DETECTOR and CCD mode/exposure/gain/offset/voltage/binning/gate/deadTime/timeResolution; SCANNER zoom/dwellTime/averaging/bidirectional; OBJECTIVE focus/correctionCollar/iris; PINHOLE and APERTURE diameter/innerDiameter; POLARIZER and WAVEPLATE angle; MODULATOR transmission/period/angle/phase/frequency; STAGE position; SAMPLE temperature/humidity/co2; CUSTOM settings"
-)
-class ElementConfigInput:
-    wavelength: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="The wavelength emitted"
-    )
-    power: kanne_scalars.Power | None = strawberry.field(
-        default=None, description="Output power, e.g. '20 mW'"
-    )
-    intensity: float | None = strawberry.field(
-        default=None, description="Relative intensity, 0-1"
-    )
-    repetition_rate: kanne_scalars.Frequency | None = strawberry.field(
-        default=None, description="Pulse repetition rate"
-    )
-    pulse_width: kanne_scalars.Duration | None = strawberry.field(
-        default=None, description="How long each pulse is, e.g. '100 ps'"
-    )
-    pulse_delay: kanne_scalars.Duration | None = strawberry.field(
-        default=None,
-        description="When it fires, on the clock a detector's gate counts from",
-    )
-    band: SpectrumInput | None = strawberry.field(
-        default=None, description="What a tunable filter let through"
-    )
-    transmission: float | None = strawberry.field(
-        default=None, description="Fraction let through, 0-1"
-    )
-    mode: DetectorMode | None = strawberry.field(
-        default=None,
-        description="The mode a detector worked in, of those it has",
-    )
-    exposure: kanne_scalars.Duration | None = strawberry.field(
-        default=None, description="Exposure"
-    )
-    gain: float | None = strawberry.field(default=None, description="Gain")
-    offset: float | None = strawberry.field(default=None, description="Offset")
-    voltage: kanne_scalars.ElectricPotential | None = strawberry.field(
-        default=None, description="Detector voltage"
-    )
-    binning: int | None = strawberry.field(default=None, description="Binning")
-    gate: DetectorGateInput | None = strawberry.field(
-        default=None, description="When it counted, within each laser period"
-    )
-    dead_time: kanne_scalars.Duration | None = strawberry.field(
-        default=None, description="How long it is blind after a photon"
-    )
-    time_resolution: kanne_scalars.Duration | None = strawberry.field(
-        default=None, description="How finely a photon's arrival was timed (FLIM)"
-    )
-    zoom: float | None = strawberry.field(default=None, description="Scan zoom")
-    dwell_time: kanne_scalars.Duration | None = strawberry.field(
-        default=None, description="Pixel dwell time"
-    )
-    averaging: int | None = strawberry.field(
-        default=None, description="Averages per line or frame"
-    )
-    bidirectional: bool | None = strawberry.field(
-        default=None, description="Scanned both ways"
-    )
-    focus: kanne_scalars.Length | None = strawberry.field(
-        default=None,
-        description="The focus drive, when the objective moves. When the stage does, its `position.z`",
-    )
-    correction_collar: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Correction collar, as the coverslip thickness"
-    )
-    iris: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Objective iris diameter"
-    )
-    diameter: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="Pinhole or aperture diameter"
-    )
-    inner_diameter: kanne_scalars.Length | None = strawberry.field(
-        default=None,
-        description="Up to where a ring stop blocks the light: dark field, phase contrast",
-    )
-    angle: kanne_scalars.Angle | None = strawberry.field(
-        default=None,
-        description="Rotation of a polarizer or waveplate, or of a modulator's stripes",
-    )
-    period: kanne_scalars.Length | None = strawberry.field(
-        default=None,
-        description="From one stripe of a modulator to the next, at the sample",
-    )
-    phase: kanne_scalars.Angle | None = strawberry.field(
-        default=None,
-        description="How far a modulator's stripes are shifted; 360 deg is one period",
-    )
-    frequency: kanne_scalars.Frequency | None = strawberry.field(
-        default=None, description="How fast a modulator switches the beam"
-    )
-    position: StageStateInput | None = strawberry.field(
-        default=None, description="Where the stage was, as it reads"
-    )
-    temperature: kanne_scalars.Temperature | None = strawberry.field(
-        default=None, description="Around the sample, e.g. '37 degC'"
-    )
-    humidity: float | None = strawberry.field(
-        default=None, description="Relative humidity, 0-1"
-    )
-    co2: float | None = strawberry.field(default=None, description="CO2 fraction, 0-1")
-    settings: list[SettingInput] | None = strawberry.field(
-        default=None, description="Named settings of a CUSTOM element"
-    )
-
-
-@strawberry.input(
-    description='One thing the light met. A turret, wheel or slider is a CHANGER, with the element it had in the beam as `active`; the stage is a STAGE that `holds` the sample. Alternatives that were not in the beam are left out. The member inputs annotated `@unionElementOf(union: "LightPathElementInput")` say which fields each kind reads'
-)
-class LightPathElementInput:
-    id: strawberry.ID = strawberry.field(description="Unique within the path")
-    kind: PathElementKind = strawberry.field(description="How it acts on the light")
-    label: str | None = strawberry.field(default=None, description="Its display name")
-    behaviour: str | None = strawberry.field(
-        default=None,
-        description="The vendor's own kind, prefixed: 'nikon/filter-turret'",
-    )
-    identifiers: list[PartIdentifierInput] = strawberry.field(
-        default_factory=list, description="Which part it is, as far as the file says"
-    )
-    pose: Pose3DInput | None = strawberry.field(
-        default=None, description="Where it sat, in the microscope's frame"
-    )
-    nominal: NominalInput | None = strawberry.field(
-        default=None,
-        description="What it is sold as. Goes to its part when an identifier names one (PRODUCT before UNIT), and stays on the path otherwise",
-    )
-    config: ElementConfigInput | None = strawberry.field(
-        default=None, description="How it was set"
-    )
-    subkind: PathElementSubkind | None = strawberry.field(
-        default=None, description="(MODULATOR) What sort of it; null when not stated"
-    )
-    custom_kind: str | None = strawberry.field(
-        default=None, description="(CUSTOM) What it is"
-    )
-    slot: str | None = strawberry.field(
-        default=None, description="(CHANGER) The slot it was at"
-    )
-    active: "LightPathElementInput | None" = strawberry.field(
-        default=None, description="(CHANGER) What that slot had in the beam"
-    )
-    empty: bool | None = strawberry.field(
-        default=None,
-        description="(CHANGER) The slot was empty. Neither this nor `active`: not known",
-    )
-    holds: "LightPathElementInput | None" = strawberry.field(
-        default=None, description="(STAGE) The SAMPLE on it"
-    )
-    slots: "list[ChangerSlotInput] | None" = strawberry.field(
-        default=None,
-        description="(CHANGER) Every slot the dataset used, instead of `slot`, `active` and `empty`. Only in `recordedWith`: which slot, when, is a fact",
-    )
-
-
-@strawberry.input(description="One slot of a turret, wheel or slider")
-class ChangerSlotInput:
-    name: str = strawberry.field(description="What the machine calls it")
-    holds: LightPathElementInput | None = strawberry.field(
-        default=None, description="What is in it. Leave it out for an empty slot"
-    )
-
-
-@strawberry.input(
-    description='A value the machine states and the path can be calculated to: kept beside the calculation, never as fact. The member inputs annotated `@unionElementOf(union: "StatedValueInput")` say which fields each kind reads'
-)
-class StatedValueInput:
-    kind: StatedKind = strawberry.field(
-        description="What is stated, and which fields are read: PIXEL_SIZE detector/x/y; PINHOLE_AIRY pinhole/airy/wavelength"
-    )
-    trust: StatedTrust = strawberry.field(
-        default=StatedTrust.SUGGESTION,
-        description="Whether it wins over the calculated value",
-    )
-    basis: StatedBasis | None = strawberry.field(
-        default=None, description="How the machine came by it; null when unknown"
-    )
-    detector: strawberry.ID | None = strawberry.field(
-        default=None, description="The detector whose pixel it is"
-    )
-    x: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="The pixel along x, at the sample"
-    )
-    y: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="The pixel along y; null when square"
-    )
-    pinhole: strawberry.ID | None = strawberry.field(
-        default=None, description="The pinhole"
-    )
-    airy: float | None = strawberry.field(
-        default=None, description="Its diameter in Airy units"
-    )
-    wavelength: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="The wavelength those Airy units are for"
     )
 
 

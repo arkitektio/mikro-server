@@ -87,11 +87,8 @@ from mikro_server.contract import (
 )
 from mikro_server.logs import QuietErrorsSchema
 from mikro_server.service import service as mikro_service
-from mrkit.inputs import (
-    hardware_union_types,
-    step_union_types,
-)
-from mrkit.types import hardware_types, step_types
+from mrkit.inputs import hardware_union_types
+from mrkit.types import hardware_types
 from optikit.path_unions import light_path_union_types
 from recordkit import filter_inputs
 from recordkit.inputs import recording_union_types
@@ -2508,8 +2505,6 @@ schema = Schema(
     types=[
         *interface_types,
         *element_union_types,
-        *step_types,
-        *step_union_types,
         *light_path_union_types,
         *recording_union_types,
         *filter_inputs.filter_union_types,
