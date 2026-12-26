@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 from arkitekt_spec.blok.bsx import parse_bsx
 from authentikate.vars import get_client
 from django.db import transaction
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Q, QuerySet
 
 from core import enums, models
 from core.creation import app_identifier_of
@@ -16,15 +16,12 @@ from devicekit.known import written_over
 from optikit.flat import flat_graph
 from optikit.imaging import ImagingModel, imaging
 from optikit.path import (
-    Changer,
     IdentifierModel,
     LightPathModel,
     OpticsModel,
     PartScope,
-    join,
     path_ref,
     said,
-    split,
 )
 from recordkit import instrument as recorded
 from recordkit.instrument import InstrumentModel
@@ -35,7 +32,6 @@ if TYPE_CHECKING:
     from django.contrib.auth.models import AbstractBaseUser
 
     from lightpath.objects.models import LightpathGraphModel
-    from optikit.models import OptikitStateModel
 
 #: `Instrument.graph` of a light path; an instrument stored as a graph has no such key.
 KEY = "light_path"
@@ -270,25 +266,6 @@ def register_parts[Whole: (LightPathModel, InstrumentModel)](
     return path, parts
 
 
-def store_path(
-    organization: "Organization",
-    path: LightPathModel,
-    creator: "AbstractBaseUser | None" = None,
-) -> tuple[models.Instrument, dict[str, dict]]:
-    """The instrument holding this path's content, and how its elements were set."""
-    turning = [e.id for e in path.walk() if getattr(e, "slots", None) is not None]
-    if turning:
-        raise ValueError(
-            f"Changer {turning[0]!r} has `slots`, which only a dataset's `recordedWith` takes: here, say its `slot` and what was `active`."
-        )
-    with transaction.atomic():
-        path, parts = register_parts(organization, path)
-        content, configs = split(path)
-        instrument = store_content(organization, content, creator)
-        instrument.parts.add(*parts)  # pyright: ignore[reportAttributeAccessIssue]
-    return instrument, configs
-
-
 def store_content(
     organization: "Organization",
     content: LightPathModel,
@@ -405,20 +382,6 @@ def import_content(
     return instrument
 
 
-def checked(graph: dict, state: "OptikitStateModel") -> LightPathModel:
-    """A stored path as a state set it; refuses settings its elements do not have."""
-    path = LightPathModel.model_validate(graph[KEY])
-    configs = state.path_config or {}
-    stray = set(configs) - {element.id for element in path.walk()}
-    if stray:
-        raise ValueError(
-            f"The state sets {sorted(stray)}, which its light path does not have."
-        )
-    return LightPathModel.model_validate(
-        join(path, configs, state.stated).model_dump(mode="json")
-    )
-
-
 def is_path(instrument: models.Instrument) -> bool:
     """Whether an instrument was stored as a light path."""
     return KEY in (instrument.graph or {})
@@ -496,17 +459,13 @@ def read_instrument(row: models.Instrument) -> InstrumentModel:
     return instrument
 
 
-def read_path(
-    instrument: models.Instrument, state: "OptikitStateModel | None" = None
-) -> LightPathModel | None:
-    """A stored path, with a state's settings and what its parts are sold as."""
+def read_path(instrument: models.Instrument) -> LightPathModel | None:
+    """A stored path, with what its parts are sold as."""
     if recorded.is_stored(instrument.graph):
         return recorded.light_path(read_instrument(instrument))
     if not is_path(instrument):
         return None
     path = LightPathModel.model_validate(instrument.graph[KEY])
-    if state is not None:
-        path = join(path, state.path_config or {}, state.stated)
     parts = parts_of(instrument)
     for element in path.walk():
         fill(element, parts)
@@ -581,15 +540,7 @@ def recorded_with(which: Q) -> QuerySet:
 def taken_with(held: models.SetupPart) -> Q:
     """The array datasets acquired with a setup's part, while it was there."""
     organization_id = held.setup.organization_id  # pyright: ignore[reportAttributeAccessIssue]
-    refs = models.Instrument.objects.filter(
-        _joined(held.part), organization_id=organization_id
-    ).values_list("ref", flat=True)
-    named_by = models.OptikitState.objects.filter(
-        anchor__organization_id=organization_id,
-        anchor__dataset__isnull=False,
-        state__instrument__in=list(refs),
-    ).values("anchor__dataset_id")
-    return Q(id__in=named_by) | Q(
+    return Q(
         id__in=recorded_with(_joined(held.part) & Q(organization_id=organization_id))
     )
 
@@ -627,51 +578,3 @@ def part_setups(named_by: Q, taken: datetime | None, organization_id: int) -> se
 
 
 # ---- What else was seen in a changer ----
-
-
-def alternatives(
-    instrument: models.Instrument, changer: Changer
-) -> list[tuple[Changer, int]]:
-    """What the same changer had in the beam in other images, and in how many.
-
-    The same one: the same id or its own unit, on a body with the same unit identifier.
-    Seen, not installed: nobody recorded the slots that were never used.
-    """
-    bodies = [
-        part.alias_id or part.pk  # pyright: ignore[reportAttributeAccessIssue]
-        for part in instrument.parts.filter(kind="BODY", scope=PartScope.UNIT.value)  # pyright: ignore[reportAttributeAccessIssue]
-    ]
-    if not bodies:
-        return []
-    seen: dict[str, tuple[Changer, int]] = {}
-    others = models.Instrument.objects.filter(
-        Q(parts__in=bodies) | Q(parts__alias__in=bodies),
-        organization_id=instrument.organization_id,
-    ).distinct()
-    counts = dict(
-        models.OptikitState.objects.filter(
-            anchor__organization_id=instrument.organization_id,
-            state__instrument__in=list(others.values_list("ref", flat=True)),
-        )
-        .values_list("state__instrument")
-        .annotate(Count("anchor__dataset", distinct=True))
-    )
-    for other in others.order_by("pk"):
-        path = read_path(other)
-        for element in path.walk() if path else ():
-            if not isinstance(element, Changer) or element.id != changer.id:
-                continue
-            if element.active is None and not element.empty:
-                continue
-            key = f"{element.slot}:{_same(element)}"
-            held, count = seen.get(key, (element, 0))
-            seen[key] = (held, count + counts.get(other.ref, 0))
-    return sorted(seen.values(), key=lambda row: (row[0].slot or "", -row[1]))
-
-
-def _same(changer: Changer) -> str:
-    active = changer.active
-    if active is None:
-        return ""
-    ids = sorted(f"{i.app}:{i.scope.value}:{i.value}" for i in active.identifiers)
-    return "|".join(ids) or active.label or active.id

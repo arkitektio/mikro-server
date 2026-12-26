@@ -8314,22 +8314,6 @@
         ],
         "./tests/test_acquisition_window.py": [
             {
-                "code": "reportAttributeAccessIssue",
-                "range": {
-                    "startColumn": 30,
-                    "endColumn": 32,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 22,
-                    "lineCount": 1
-                }
-            },
-            {
                 "code": "reportOptionalSubscript",
                 "range": {
                     "startColumn": 11,
@@ -8342,14 +8326,6 @@
                 "range": {
                     "startColumn": 41,
                     "endColumn": 52,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 41,
-                    "endColumn": 53,
                     "lineCount": 1
                 }
             },
@@ -8496,32 +8472,6 @@
                 "range": {
                     "startColumn": 31,
                     "endColumn": 41,
-                    "lineCount": 1
-                }
-            }
-        ],
-        "./tests/test_anchor_spokes.py": [
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 27,
-                    "endColumn": 38,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 11,
-                    "endColumn": 22,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportOptionalSubscript",
-                "range": {
-                    "startColumn": 21,
-                    "endColumn": 30,
                     "lineCount": 1
                 }
             }
@@ -15398,16 +15348,6 @@
                 }
             }
         ],
-        "./tests/test_optikit_settings.py": [
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 36,
-                    "endColumn": 49,
-                    "lineCount": 1
-                }
-            }
-        ],
         "./tests/test_org_scoping.py": [
             {
                 "code": "reportAttributeAccessIssue",
@@ -15614,30 +15554,6 @@
                 "range": {
                     "startColumn": 42,
                     "endColumn": 46,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 27,
-                    "endColumn": 35,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 19,
-                    "endColumn": 31,
-                    "lineCount": 1
-                }
-            },
-            {
-                "code": "reportArgumentType",
-                "range": {
-                    "startColumn": 24,
-                    "endColumn": 32,
                     "lineCount": 1
                 }
             },

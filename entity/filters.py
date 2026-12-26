@@ -70,7 +70,7 @@ class ChannelInput:
     )
     evidence: list[enums.ChannelEvidence] | None = strawberry.field(
         default=None,
-        description="Only facts from these: DERIVED from the records, ASSERTED, NAME, SPECTRUM",
+        description="Only facts from these: DERIVED from the records, ASSERTED, NAME",
     )
 
 

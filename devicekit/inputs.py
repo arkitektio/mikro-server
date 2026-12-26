@@ -49,24 +49,6 @@ class BasisInput:
 
 
 @pydantic.input(
-    models.DeviceStateModel,
-    description="One hardware device's recorded state: its identity in the setup plus its settings at this coordinate",
-)
-class DeviceStateInput:
-    label: str = strawberry.field(
-        description="The device's identity in the setup, e.g. 'filter-wheel-1'"
-    )
-    kind: str | None = strawberry.field(
-        default=None,
-        description="A free-form device kind, e.g. 'laser', 'amplifier', 'coil'",
-    )
-    settings: list[SettingInput] = strawberry.field(
-        default_factory=list,
-        description="The device's named settings, one value slot each",
-    )
-
-
-@pydantic.input(
     models.ComponentModel,
     name="DeviceComponentInput",
     description="One part of an instrument that is not a light path: a scanner, a coil, an amplifier, a headstage. Its identity and nominal specs, never how it was set",
@@ -120,39 +102,4 @@ class ComponentGroupInput:
     name: str = strawberry.field(description="The group's name, e.g. 'receive coils'")
     components: list[strawberry.ID] = strawberry.field(
         description="The ids of its components"
-    )
-
-
-@pydantic.input(
-    models.DeviceGraphModel,
-    description="An instrument that is not a light path: its components, their wiring and its groups. Stored once by its content",
-)
-class DeviceGraphInput:
-    components: list[ComponentInput] = strawberry.field(
-        description="Every component, alternatives included"
-    )
-    connections: list[ConnectionInput] = strawberry.field(
-        default_factory=list, description="The wires between them"
-    )
-    groups: list[ComponentGroupInput] = strawberry.field(
-        default_factory=list,
-        description="Groups of which at most one component is engaged",
-    )
-
-
-@pydantic.input(
-    models.ComponentStateModel,
-    name="DeviceComponentStateInput",
-    description="How one component of the instrument was set",
-)
-class ComponentStateInput:
-    component: strawberry.ID = strawberry.field(
-        description="The component's id in the instrument"
-    )
-    engaged: bool | None = strawberry.field(
-        default=None,
-        description="Whether it was in use: the coil that received, the headstage that recorded",
-    )
-    settings: list[SettingInput] = strawberry.field(
-        default_factory=list, description="Its named settings at this coordinate"
     )

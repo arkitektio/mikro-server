@@ -1,16 +1,14 @@
-"""GraphQL output types for a recorded electron microscope state."""
+"""GraphQL output types for the hardware of an electron microscope."""
 
 import strawberry
 from strawberry.experimental import pydantic
 
 from devicekit.types import (
     ComponentGroup,
-    ComponentState,
     Connection,
-    DeviceState,
     Setting,
 )
-from emkit import hardware, models
+from emkit import hardware
 from emkit.hardware import (
     Aberration,
     DetectorType,
@@ -18,7 +16,6 @@ from emkit.hardware import (
     HardwareKind,
     LensRole,
 )
-from emkit.models import Mode, RemovalMethod, Signal
 from kanne_server import scalars as kanne_scalars
 
 
@@ -222,166 +219,4 @@ class EmHardware:
     )
     groups: list[ComponentGroup] = strawberry.field(
         description="Groups of which at most one part is engaged"
-    )
-
-
-@pydantic.type(
-    models.StagePoseModel,
-    name="EmStagePose",
-    description="Where the stage held the specimen",
-)
-class StagePose:
-    x: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="As the stage read it"
-    )
-    y: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="As the stage read it"
-    )
-    z: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="As the stage read it"
-    )
-    tilt: kanne_scalars.Angle | None = strawberry.field(
-        default=None, description="The tilt about the holder's axis (alpha)"
-    )
-    second_tilt: kanne_scalars.Angle | None = strawberry.field(
-        default=None, description="The tilt about the axis across it (beta)"
-    )
-    rotation: kanne_scalars.Angle | None = strawberry.field(
-        default=None, description="The turn in the stage's own plane"
-    )
-
-
-@pydantic.type(
-    models.DetectionModel,
-    name="EmDetection",
-    description="What was detected, by which detector, between which angles",
-)
-class Detection:
-    signal: Signal | None = strawberry.field(
-        default=None, description="What the detector heard"
-    )
-    component: str | None = strawberry.field(
-        default=None, description="The detector that heard it, by id"
-    )
-    inner_angle: kanne_scalars.Angle | None = strawberry.field(
-        default=None, description="The smallest scattering angle collected, half-angle"
-    )
-    outer_angle: kanne_scalars.Angle | None = strawberry.field(
-        default=None, description="The largest scattering angle collected, half-angle"
-    )
-    counting: bool | None = strawberry.field(
-        default=None,
-        description="Whether it counted single electrons. Null: not stated",
-    )
-
-
-@pydantic.type(
-    models.EnergyWindowModel,
-    name="EmEnergyWindow",
-    description="The energy loss an energy filter let through",
-)
-class EnergyWindow:
-    component: str | None = strawberry.field(
-        default=None, description="The energy filter, by id"
-    )
-    loss: kanne_scalars.GenericQuantity | None = strawberry.field(
-        default=None, description="The loss the window is centred on"
-    )
-    width: kanne_scalars.GenericQuantity | None = strawberry.field(
-        default=None, description="The slit's width"
-    )
-
-
-@pydantic.type(
-    models.RemovalModel,
-    name="EmRemoval",
-    description="What was taken off between one section of a volume and the next",
-)
-class Removal:
-    method: RemovalMethod = strawberry.field(description="How it was taken off")
-    thickness: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="The nominal thickness"
-    )
-    component: str | None = strawberry.field(
-        default=None, description="The part of the instrument that did it, by id"
-    )
-
-
-@pydantic.type(
-    models.EmStateModel,
-    description="The recorded electron microscope state: the hardware truth at the moment of acquisition",
-)
-class EmStateGraph:
-    instrument: str | None = strawberry.field(
-        default=None, description="The ref of the instrument it was taken on"
-    )
-    components: list[ComponentState] = strawberry.field(
-        default_factory=list, description="How the instrument's components were set"
-    )
-    mode: Mode | None = strawberry.field(
-        default=None, description="How the beam met the specimen"
-    )
-    acceleration_voltage: kanne_scalars.ElectricPotential | None = strawberry.field(
-        default=None, description="What the source accelerated through"
-    )
-    stage_bias: kanne_scalars.ElectricPotential | None = strawberry.field(
-        default=None,
-        description="The specimen's own voltage, negative where it slows the beam",
-    )
-    beam_current: kanne_scalars.ElectricCurrent | None = strawberry.field(
-        default=None, description="The current that reached the specimen"
-    )
-    convergence_angle: kanne_scalars.Angle | None = strawberry.field(
-        default=None, description="The half-angle of the beam's cone at the specimen"
-    )
-    defocus: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="The defocus set, positive for underfocus"
-    )
-    magnification: float | None = strawberry.field(
-        default=None, description="The nominal magnification"
-    )
-    camera_length: kanne_scalars.Length | None = strawberry.field(
-        default=None,
-        description="The effective distance from the specimen to the detector",
-    )
-    working_distance: kanne_scalars.Length | None = strawberry.field(
-        default=None, description="The distance from the last lens to the focus"
-    )
-    dose: kanne_scalars.GenericQuantity | None = strawberry.field(
-        default=None,
-        description="The charge per area one image put on the specimen, all its frames together",
-    )
-    dose_rate: kanne_scalars.GenericQuantity | None = strawberry.field(
-        default=None, description="The charge per area and time, at the specimen"
-    )
-    dwell_time: kanne_scalars.Duration | None = strawberry.field(
-        default=None, description="How long the probe stayed on a pixel"
-    )
-    exposure_time: kanne_scalars.Duration | None = strawberry.field(
-        default=None, description="How long one image took, all its frames together"
-    )
-    frames: int | None = strawberry.field(
-        default=None,
-        description="How many frames were summed or averaged into one image",
-    )
-    chamber_pressure: kanne_scalars.GenericQuantity | None = strawberry.field(
-        default=None, description="The pressure at the specimen"
-    )
-    temperature: kanne_scalars.Temperature | None = strawberry.field(
-        default=None, description="The specimen's temperature"
-    )
-    stage: StagePose | None = strawberry.field(
-        default=None, description="Where the stage held the specimen"
-    )
-    detection: Detection | None = strawberry.field(
-        default=None, description="What was detected"
-    )
-    energy_window: EnergyWindow | None = strawberry.field(
-        default=None, description="The energy loss an energy filter let through"
-    )
-    removal: Removal | None = strawberry.field(
-        default=None, description="What was taken off between sections"
-    )
-    devices: list[DeviceState] = strawberry.field(
-        default_factory=list, description="The recorded per-device states"
     )

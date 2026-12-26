@@ -6,14 +6,13 @@ import hashlib
 import json
 from collections.abc import Iterable
 from enum import Enum
-from typing import Annotated, Any, Self
+from typing import Any
 
 import strawberry
 from pydantic import (
     BaseModel,
     BeforeValidator,
     Field,
-    StringConstraints,
     model_validator,
 )
 
@@ -90,26 +89,6 @@ class SettingModel(BaseModel):
         if not filled:
             raise ValueError(
                 f"Setting {self.name!r} fills no value slot; a setting holds exactly one of quantity, number, text or flag, so a setting with nothing to say is not recorded -- leave it out."
-            )
-        return self
-
-
-class DeviceStateModel(BaseModel):
-    """One hardware device's recorded state: identity plus its settings."""
-
-    label: str = Field(
-        description="The device's identity in the setup, e.g. 'filter-wheel-1'"
-    )
-    kind: str | None = Field(
-        None, description="A free-form device kind, e.g. 'laser', 'amplifier', 'coil'"
-    )
-    settings: list[SettingModel] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def _says_something(self) -> DeviceStateModel:
-        if not self.settings:
-            raise ValueError(
-                f"Device {self.label!r} records no settings; a device state asserts a device was involved and then says nothing about it, so leave it out instead."
             )
         return self
 
@@ -240,66 +219,3 @@ def device_instrument_ref(modality: str, graph: DeviceGraphModel) -> str:
     data["modality"] = modality
     payload = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
-
-
-class ComponentStateModel(BaseModel):
-    """How one component of the instrument was set."""
-
-    component: str
-    engaged: bool | None = None  # in use: the coil received, the headstage recorded
-    settings: list[SettingModel] = Field(default_factory=list)
-
-
-class InstrumentStateModel(BaseModel):
-    """A state that may name its instrument and say how its components were set."""
-
-    instrument: (
-        Annotated[str, StringConstraints(pattern=r"^sha256:[0-9a-f]{64}$")] | None
-    ) = None
-    components: list[ComponentStateModel] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def _components_name_an_instrument(self) -> InstrumentStateModel:
-        if (
-            self.components
-            and self.instrument is None
-            and getattr(self, "instrument_graph", None) is None
-            and getattr(self, "hardware", None) is None
-        ):
-            raise ValueError(
-                "`components` name parts of an instrument, so the state must name it: set `instrument` or `instrumentGraph`."
-            )
-        return self
-
-    def against(self, graph: DeviceGraphModel) -> Self:
-        """This state checked against its instrument."""
-        for entry in self.components:
-            if graph.component(entry.component) is None:
-                raise ValueError(
-                    f"The state sets component {entry.component!r}, which instrument {self.instrument} does not have."
-                )
-        engaged = {entry.component for entry in self.components if entry.engaged}
-        for group in graph.groups:
-            both = sorted(engaged.intersection(group.components))
-            if len(both) > 1:
-                raise ValueError(
-                    f"{both} are all engaged, but group {group.name!r} engages one at a time."
-                )
-        return self
-
-
-class InstrumentStateInputMixin(BaseModel):
-    """A state as sent: it may carry its instrument inline instead of by ref."""
-
-    instrument_graph: DeviceGraphModel | None = None
-
-    @model_validator(mode="after")
-    def _instrument_named_once(self) -> InstrumentStateInputMixin:
-        if (
-            getattr(self, "instrument", None) is not None
-            and self.instrument_graph is not None
-        ):
-            raise ValueError(
-                "Name the instrument once: `instrument` (its ref) or `instrumentGraph`, not both."
-            )
-        return self

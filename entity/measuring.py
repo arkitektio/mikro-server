@@ -16,6 +16,7 @@ from kante.types import Info
 from core import models as core_models
 from core.creation import CreationContext
 from core.logic import graph as graph_logic
+from core.logic import recording as recording_logic
 from entity import ancestry, blinding, enums, features, models
 
 MEASURES = enums.InstanceVerbChoices.MEASURES.value
@@ -113,17 +114,10 @@ Span = tuple[datetime.datetime | None, datetime.datetime | None]
 
 
 def window(name: str, fields: dict) -> Span:
-    """When data was acquired, as its metadata says: the anchor's window, else its dataset's; unknown otherwise."""
+    """When data was acquired, as its recording says; unknown otherwise."""
     if name != "anchor":
         return None, None
-    anchor: core_models.CoordinateAnchor = fields["anchor"]
-    spoke = getattr(anchor, "acquisition_window", None)
-    if spoke is not None:
-        return spoke.start, spoke.end
-    dataset = anchor.dataset
-    if dataset is not None and dataset.acquisition_start is not None:
-        return dataset.acquisition_start, dataset.acquisition_end
-    return None, None
+    return recording_logic.span_at(fields["anchor"])
 
 
 def envelope(spans: list[Span]) -> Span:

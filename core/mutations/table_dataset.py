@@ -275,9 +275,9 @@ class CreateTableDatasetInput:
     anchors: list[CoordinateAnchorInput] | None = strawberry.field(
         default=None,
         description=(
-            "Optional coordinate anchors pinning metadata spokes -- a microscope state, OME metadata, a value histogram, a channel label, a light path -- to values of the table's "
+            "Optional coordinate anchors saying what values are -- a label, a histogram -- at values of the table's "
             "coordinate columns: each `axisAnchors` entry names an axis-typed column and the (integer) value along it, and an empty `axisAnchors` list is an anchor global over the "
-            "whole table. The same hub an array dataset uses, so a measurement table carries the acquisition facts of the image it was segmented out of. Phasor spokes are array-only"
+            "whole table. The same hub an array dataset uses, though some spokes are array-only"
         ),
     )
     recorded_with: RecordedWithInput | None = strawberry.field(
@@ -334,9 +334,9 @@ class CreateDerivedTableDatasetInput:
     anchors: list[CoordinateAnchorInput] | None = strawberry.field(
         default=None,
         description=(
-            "Optional coordinate anchors pinning metadata spokes -- a microscope state, OME metadata, a value histogram, a channel label, a light path -- to values of the table's "
+            "Optional coordinate anchors saying what values are -- a label, a histogram -- at values of the table's "
             "coordinate columns: each `axisAnchors` entry names an axis-typed column and the (integer) value along it, and an empty `axisAnchors` list is an anchor global over the "
-            "whole table. The same hub an array dataset uses, so a measurement table carries the acquisition facts of the image it was segmented out of. Phasor spokes are array-only"
+            "whole table. The same hub an array dataset uses, though some spokes are array-only"
         ),
     )
 

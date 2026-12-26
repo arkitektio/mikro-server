@@ -212,7 +212,7 @@ in another format and they stay verifiable.
 
 A dataset is its level-0 bytes and how it was made. A pyramid level is a node made from it
 (its bytes, with the method and the map on the step), and so is an anchor (its coordinates and
-recorded facts: instrument states, metadata, label, segmentation, acquisition window). Either
+what the values there are: label, meaning, segmentation). Either
 can be left out or made again without the dataset's digest, or that of anything made from it,
 changing. Histograms and display are computed or chosen, so they are not signed.
 

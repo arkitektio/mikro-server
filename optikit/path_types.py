@@ -525,17 +525,6 @@ class Imaging:
     )
 
 
-@strawberry.type(
-    description="What a changer had in the beam in other images of the same microscope. Seen, not installed: slots nobody used are unknown"
-)
-class SeenSlot:
-    slot: str | None = strawberry.field(description="The slot")
-    active: LightPathElement | None = strawberry.field(
-        description="What it had in the beam; null for an empty slot"
-    )
-    dataset_count: int = strawberry.field(description="In how many array datasets")
-
-
 @strawberry.type(description="One point of a measured curve")
 class CurvePoint:
     wavelength: kanne_scalars.Length = strawberry.field(description="Where")

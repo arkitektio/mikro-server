@@ -252,9 +252,7 @@ async def test_a_reporter_each_mouse_bears_of_its_own_shows_in_its_slices_channe
     c0 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=stack, organization=org, coordinates={"c": 0}
     )
-    await core_models.OptikitState.objects.acreate(
-        anchor=c0, state={"channel": {"excitation": 514_000, "emission": 527_000}}
-    )
+    await core_models.ChannelLabel.objects.acreate(anchor=c0, label="YFP")
     measured = {
         "verb": "MEASURES",
         "entity": slice_id,
@@ -277,7 +275,7 @@ async def test_a_reporter_each_mouse_bears_of_its_own_shows_in_its_slices_channe
     channel = (await run(ctx, LABELLING, {"d": str(stack.pk)}))["channelLabelling"][
         "channels"
     ][0]
-    assert channel["fluorophores"] == []
+    assert channel["shows"] == [], "still named YFP, but nothing here bears it"
 
 
 async def test_the_implicit_role_applies_any_kind(

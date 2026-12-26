@@ -132,9 +132,9 @@ class CreateSparseDatasetInput:
     anchors: list[CoordinateAnchorInput] | None = strawberry.field(
         default=None,
         description=(
-            "Optional coordinate anchors pinning metadata spokes to positions along the matrix's enumerated axes: each `axisAnchors` entry names one of its axes and a position "
-            "along it, and an empty `axisAnchors` list is an anchor global over the whole matrix. The same hub an array dataset uses, so a per-object matrix carries the "
-            "acquisition facts of the recording it was computed from. Array-only spokes are refused"
+            "Optional coordinate anchors saying what values are at positions along the matrix's enumerated axes: each `axisAnchors` entry names one of its axes and a position "
+            "along it, and an empty `axisAnchors` list is an anchor global over the whole matrix. The same hub an array dataset uses. "
+            "Array-only spokes are refused"
         ),
     )
 
@@ -176,9 +176,9 @@ class CreateDerivedSparseDatasetInput:
     anchors: list[CoordinateAnchorInput] | None = strawberry.field(
         default=None,
         description=(
-            "Optional coordinate anchors pinning metadata spokes to positions along the matrix's enumerated axes: each `axisAnchors` entry names one of its axes and a position "
-            "along it, and an empty `axisAnchors` list is an anchor global over the whole matrix. The same hub an array dataset uses, so a per-object matrix carries the "
-            "acquisition facts of the recording it was computed from. Array-only spokes are refused"
+            "Optional coordinate anchors saying what values are at positions along the matrix's enumerated axes: each `axisAnchors` entry names one of its axes and a position "
+            "along it, and an empty `axisAnchors` list is an anchor global over the whole matrix. The same hub an array dataset uses. "
+            "Array-only spokes are refused"
         ),
     )
 

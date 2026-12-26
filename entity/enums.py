@@ -236,12 +236,11 @@ class ClassVerb(str, Enum):
 
 
 @strawberry.enum(
-    description="Where a channel fact comes from: ASSERTED (a stored mention), NAME (its label), SPECTRUM (its wavelengths against the sample's fluorophores), TRANSMITTED (a transmitted-light channel: the stains on the sample), DERIVED (the reagents that carried its fluorophore)"
+    description="Where a channel fact comes from: ASSERTED (a stored mention), NAME (its label), TRANSMITTED (a transmitted-light channel: the stains on the sample), DERIVED (the reagents that carried its fluorophore)"
 )
 class ChannelEvidence(str, Enum):
     ASSERTED = "ASSERTED"
     NAME = "NAME"
-    SPECTRUM = "SPECTRUM"
     TRANSMITTED = "TRANSMITTED"
     DERIVED = "DERIVED"
 

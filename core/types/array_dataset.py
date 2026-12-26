@@ -76,32 +76,23 @@ from core.types.coords import (
     VoxelSize,
 )
 from core.types.visualization import Visualization
-from ctkit.models import CtStateModel
-from ctkit.types import CtStateGraph
 from devicekit.models import DeviceGraphModel
 from devicekit.types import DeviceGraph
 from embeddings.strawberry import Embedding, embedding_of
 from emkit.hardware import EmHardwareModel
 from emkit.hardware import device_graph as em_device_graph
-from emkit.models import EmStateModel
-from emkit.types import EmHardware, EmStateGraph
+from emkit.types import EmHardware
 from kanne_server import scalars as kanne_scalars
 from lightpath.objects.models import LightpathGraphModel, Pose3DModel
 from lightpath.objects.types import LightpathGraph, Pose3D
 from mrkit.hardware import MrHardwareModel, device_graph
-from mrkit.models import MrStateModel
-from mrkit.types import MrHardware, MrStateGraph
+from mrkit.types import MrHardware
 from optikit import path_types
-from optikit.flat import flat_state
-from optikit.models import OptikitStateModel, engaged_path
 from optikit.path import (
-    Changer,
-    LightPathModel,
     OpticsModel,
     PartScope,
 )
-from optikit.path_types import Imaging, LightPath, Nominal, PartOptics, SeenSlot
-from optikit.types import OptikitStateGraph
+from optikit.path_types import LightPath, Nominal, PartOptics
 from recordkit.instrument import is_stored
 from recordkit.parts import NOMINAL_BY_PART_KIND
 from recordkit.types import (
@@ -110,8 +101,6 @@ from recordkit.types import (
     instrument_edges,
     instrument_elements,
 )
-from rigkit.models import RigStateModel
-from rigkit.types import RigStateGraph
 
 if TYPE_CHECKING:
     # The picker, sparse and table types below are lazy annotations for the same reason.
@@ -370,7 +359,7 @@ class ArrayDataset(OrgScoped):
         description="The task this dataset was created through, if any"
     )
     anchors: list["CoordinateAnchor"] = kante.django_field(
-        description="The coordinate anchors of this dataset, each pinning metadata spokes -- a microscope state, OME metadata, a value histogram, a channel label -- to some of its level-0 coordinates"
+        description="The coordinate anchors of this dataset, each saying what the values at some of its level-0 coordinates are: a label, a meaning, a histogram"
     )
 
     @kante.django_field(
@@ -725,238 +714,6 @@ class DataArray(OrgScoped):
             )
             factors.append(AxisScaleFactor(axis=name, factor=factor))
         return factors
-
-
-def _named_instrument(
-    spoke: models.OptikitState
-    | models.RigState
-    | models.MrState
-    | models.CtState
-    | models.EmState,
-    info: Info,
-    modality: enums.InstrumentModality,
-) -> models.Instrument | None:
-    """The instrument of this modality a state spoke names by ref."""
-    ref = (spoke.state or {}).get("instrument")
-    if ref is None:
-        return None
-    return (
-        for_org(models.Instrument, info)
-        .filter(ref=ref, modality=modality.value)
-        .first()
-    )
-
-
-def _path_of(spoke: models.OptikitState) -> LightPathModel | None:
-    """The light path a state was recorded as, read once per spoke. Null: an instrument graph."""
-    state = OptikitStateModel(**(spoke.state or {}))
-    if state.path_config is None or state.instrument is None:
-        return None
-    if not hasattr(spoke, "_light_path_cache"):
-        instrument = models.Instrument.objects.filter(
-            organization_id=spoke.anchor.organization_id, ref=state.instrument
-        ).first()
-        path = instrument and light_path_logic.read_path(instrument, state)
-        spoke._light_path_cache = path  # pyright: ignore[reportAttributeAccessIssue]
-    return spoke._light_path_cache  # pyright: ignore[reportAttributeAccessIssue]
-
-
-@kante.django_type(
-    models.OptikitState,
-    pagination=True,
-    description="The hardware truth: the recorded microscope (Optikit) state pinned to a coordinate anchor",
-)
-class OptikitState:
-    """The hardware truth: the recorded microscope (Optikit) state pinned to a coordinate anchor"""
-
-    id: auto
-
-    @kante.django_field(
-        description="The recorded microscope state: the instrument's ref, how its elements were set, stage, focus and environment",
-        graphql_type=OptikitStateGraph,
-    )
-    def state(self, root: models.OptikitState, info: Info) -> OptikitStateModel:
-        """The recorded microscope state."""
-        state = OptikitStateModel(**root.state)
-        path = _path_of(root)
-        return state if path is None else flat_state(path, state)
-
-    @kante.django_field(
-        description="The instrument the state names, null when it names none",
-        graphql_type=Optional["Instrument"],
-    )
-    def instrument(
-        self, root: models.OptikitState, info: Info
-    ) -> models.Instrument | None:
-        return _named_instrument(root, info, enums.InstrumentModality.OPTICAL)
-
-    @kante.django_field(
-        description="The light path at this coordinate: the instrument's part this state engaged. An element drops out when disengaged, or when another of its group is engaged",
-        graphql_type=LightpathGraph | None,
-    )
-    def path(self, root: models.OptikitState, info: Info) -> LightpathGraphModel | None:
-        instrument = _named_instrument(root, info, enums.InstrumentModality.OPTICAL)
-        if instrument is None:
-            return None
-        path = _path_of(root)
-        if path is not None:
-            return light_path_logic.graph_of(instrument, path)
-        return engaged_path(
-            LightpathGraphModel(**instrument.graph), OptikitStateModel(**root.state)
-        )
-
-    @kante.django_field(
-        description="What the light went through, and how each piece was set, complete with what its parts are sold as. Null for a state on an instrument graph: `path` and `state` hold that one",
-        graphql_type=LightPath | None,
-    )
-    def light_path(self, root: models.OptikitState, info: Info) -> LightPath | None:
-        path = _path_of(root)
-        return None if path is None else path_types.light_path(path)
-
-    @kante.django_field(
-        description="What each detector saw -- magnification, pixel at the sample, resolution -- calculated from the light path, the machine's statements and the image's own scale. Empty without a `lightPath`",
-        graphql_type=list[Imaging],
-    )
-    def imaging(self, root: models.OptikitState, info: Info) -> list[Imaging]:
-        path = _path_of(root)
-        if path is None:
-            return []
-        results = light_path_logic.imaged(root.anchor.dataset, path)
-        return [path_types.imaging(result) for result in results]
-
-    @kante.django_field(
-        description="What this changer had in the beam in other images of the same microscope, which its path must name by a UNIT identifier. Seen, not installed",
-        graphql_type=list[SeenSlot],
-    )
-    def alternatives(
-        self, root: models.OptikitState, info: Info, changer: strawberry.ID
-    ) -> list[SeenSlot]:
-        path = _path_of(root)
-        instrument = _named_instrument(root, info, enums.InstrumentModality.OPTICAL)
-        if path is None or instrument is None:
-            return []
-        here = next((e for e in path.walk() if e.id == changer), None)
-        if not isinstance(here, Changer):
-            raise ValueError(f"The light path has no changer {changer!r}")
-        return [
-            SeenSlot(
-                slot=seen.slot,
-                active=path_types.element(seen.active) if seen.active else None,
-                dataset_count=count,
-            )
-            for seen, count in light_path_logic.alternatives(instrument, here)
-        ]
-
-
-@kante.django_type(
-    models.RigState,
-    pagination=True,
-    description="The hardware truth: the recorded electrophysiology rig state pinned to a coordinate anchor",
-)
-class RigState:
-    """The hardware truth: the recorded electrophysiology rig state pinned to a coordinate anchor"""
-
-    id: auto
-
-    @kante.django_field(
-        description="The recorded rig state: clamp mode, holding level and the amplifier's measurements as quantities, everything else as per-device named settings",
-        graphql_type=RigStateGraph,
-    )
-    def state(self, root: models.RigState, info: Info) -> RigStateModel:
-        """The recorded rig state."""
-        return RigStateModel(**root.state)
-
-    @kante.django_field(
-        description="The instrument the state names, null when it names none",
-        graphql_type=Optional["Instrument"],
-    )
-    def instrument(self, root: models.RigState, info: Info) -> models.Instrument | None:
-        return _named_instrument(root, info, enums.InstrumentModality.RIG)
-
-
-@kante.django_type(
-    models.MrState,
-    pagination=True,
-    description="The hardware truth: the recorded MRI scanner state pinned to a coordinate anchor",
-)
-class MrState:
-    """The hardware truth: the recorded MRI scanner state pinned to a coordinate anchor"""
-
-    id: auto
-
-    @kante.django_field(
-        description="The recorded scanner state: field, sequence timing and encoding as quantities, everything else as per-device named settings",
-        graphql_type=MrStateGraph,
-    )
-    def state(self, root: models.MrState, info: Info) -> MrStateModel:
-        """The recorded scanner state."""
-        return MrStateModel(**root.state)
-
-    @kante.django_field(
-        description="The instrument the state names, null when it names none",
-        graphql_type=Optional["Instrument"],
-    )
-    def instrument(self, root: models.MrState, info: Info) -> models.Instrument | None:
-        return _named_instrument(root, info, enums.InstrumentModality.MR)
-
-
-@kante.django_type(
-    models.CtState,
-    pagination=True,
-    description="The hardware truth: the recorded CT scanner state pinned to a coordinate anchor",
-)
-class CtState:
-    """The hardware truth: the recorded CT scanner state pinned to a coordinate anchor"""
-
-    id: auto
-
-    @kante.django_field(
-        description="The recorded scanner state: tube, exposure and reconstruction as quantities, everything else as per-device named settings",
-        graphql_type=CtStateGraph,
-    )
-    def state(self, root: models.CtState, info: Info) -> CtStateModel:
-        """The recorded scanner state."""
-        return CtStateModel(**root.state)
-
-    @kante.django_field(
-        description="The instrument the state names, null when it names none",
-        graphql_type=Optional["Instrument"],
-    )
-    def instrument(self, root: models.CtState, info: Info) -> models.Instrument | None:
-        return _named_instrument(root, info, enums.InstrumentModality.CT)
-
-
-@kante.django_type(
-    models.EmState,
-    pagination=True,
-    description="The hardware truth: the recorded electron microscope state pinned to a coordinate anchor",
-)
-class EmState:
-    """The hardware truth: the recorded electron microscope state pinned to a coordinate anchor"""
-
-    id: auto
-
-    @kante.django_field(
-        description="The recorded microscope state: voltage, dose, lenses, detection and stage as quantities, everything else as per-device named settings",
-        graphql_type=EmStateGraph,
-    )
-    def state(self, root: models.EmState, info: Info) -> EmStateModel:
-        """The recorded microscope state."""
-        return EmStateModel(**root.state)
-
-    @kante.django_field(
-        description="The electrons' wavelength at the specimen, calculated from the voltages. Null when none is stated",
-        graphql_type=kanne_scalars.GenericQuantity | None,
-    )
-    def wavelength(self, root: models.EmState, info: Info) -> str | None:
-        return EmStateModel(**root.state).wavelength()
-
-    @kante.django_field(
-        description="The instrument the state names, null when it names none",
-        graphql_type=Optional["Instrument"],
-    )
-    def instrument(self, root: models.EmState, info: Info) -> models.Instrument | None:
-        return _named_instrument(root, info, enums.InstrumentModality.EM)
 
 
 @kante.django_type(
@@ -1459,23 +1216,6 @@ class Setup(OrgScoped):
 
 
 @kante.django_type(
-    models.AcquisitionWindow,
-    pagination=True,
-    description="The time truth: when the data at a coordinate anchor's coordinates was acquired, from the first of it to the last",
-)
-class AcquisitionWindow:
-    """When the data at a coordinate anchor's coordinates was acquired."""
-
-    id: auto
-    start: datetime.datetime = kante.django_field(
-        description="When the first of the data at these coordinates was acquired"
-    )
-    end: datetime.datetime = kante.django_field(
-        description="When the last of it was acquired. Equal to start for one instant"
-    )
-
-
-@kante.django_type(
     models.DerivationConflict,
     description="Anchors of a dataset that cannot all be true, found deriving one of its columns: an anchor contradicting one it holds over. The column is left null",
 )
@@ -1653,22 +1393,6 @@ class CoordinateAnchor:
     ) = kante.django_field(
         description="The sparse dataset this anchor pins into, or null otherwise"
     )
-    # The reverse accessor from OptikitState.anchor is `microscope`, not `optikit_state`.
-    microscope: OptikitState | None = kante.django_field(
-        description="The microscope state recorded at this coordinate"
-    )
-    rig: RigState | None = kante.django_field(
-        description="The electrophysiology rig state recorded at this coordinate"
-    )
-    mr: MrState | None = kante.django_field(
-        description="The MRI scanner state recorded at this coordinate"
-    )
-    ct: CtState | None = kante.django_field(
-        description="The CT scanner state recorded at this coordinate"
-    )
-    em: EmState | None = kante.django_field(
-        description="The electron microscope state recorded at this coordinate"
-    )
     value_histogram: ValueHistogram | None
     channel_label: ChannelLabel | None = kante.django_field(
         description="The channel label ingest recorded at this coordinate"
@@ -1684,17 +1408,6 @@ class CoordinateAnchor:
     )
     position_label: PositionLabel | None = kante.django_field(
         description="What a person calls the data at this coordinate (`setPositionLabel`): read before `channelLabel` when a lens is named"
-    )
-    acquisition_window: AcquisitionWindow | None = kante.django_field(
-        description="When the data at these coordinates was acquired"
-    )
-    # Declared below this type, hence the forward reference.
-    ome_metadata: Optional["OmeMetadata"] = kante.django_field(
-        description="The OME image metadata recorded at this coordinate",
-        deprecation_reason="Read `acquisitionMetadata` for what the source said, and `microscope` for the microscope",
-    )
-    acquisition_metadata: Optional["AcquisitionMetadata"] = kante.django_field(
-        description="What the source format said at this coordinate (a DICOM header, a BIDS sidecar, an ABF header), as it said it"
     )
     # Lists, not single spokes: one anchor may carry a phasor at several harmonics, and over
     # several axes -- neither of which the anchor's coordinates can pin.
@@ -1722,44 +1435,6 @@ class CoordinateAnchor:
     ) -> QuerySet[models.CoordinateAnchor]:
         """Scope the list to the request's organization, through the anchor's own denormalised column."""
         return build_prescoped_queryset(info, queryset)
-
-
-@kante.django_type(
-    models.OmeMetadata,
-    pagination=True,
-    description="The image truth: OME image metadata pinned to a coordinate anchor",
-)
-class OmeMetadata:
-    """The image truth: OME image metadata pinned to a coordinate anchor"""
-
-    id: auto
-
-    @kante.django_field(description="The OME image metadata")
-    def metadata(self, info: Info) -> scalars.Any:
-        """The OME image metadata."""
-        return self.metadata
-
-
-@kante.django_type(
-    models.AcquisitionMetadata,
-    pagination=True,
-    description="The file truth: what the source format said, pinned to a coordinate anchor and kept as it said it",
-)
-class AcquisitionMetadata:
-    """The file truth: acquisition metadata pinned to a coordinate anchor"""
-
-    id: auto
-
-    @kante.django_field(description="The acquisition metadata, as a JSON object")
-    def metadata(self, info: Info) -> scalars.Any:
-        """The acquisition metadata."""
-        return self.metadata
-
-    format: str | None = kante.django_field(
-        description="The format it was read from, e.g. 'leica-lif'"
-    )
-    app: str | None = kante.django_field(description="The app that read it")
-    release: str | None = kante.django_field(description="That app's release")
 
 
 @kante.django_type(
@@ -2758,38 +2433,9 @@ def _scaled_quantity(quantity: str | None, factor: int) -> str | None:
 
 
 def _resolve_laser_frequency(dataset: "models.ArrayDataset") -> int | None:
-    """The pulsed source's repetition rate: what the recording says.
-
-    A dataset without a recording may have it on a microscope state, where a tunable
-    source's own rate wins over the one its instrument states.
-    """
+    """The pulsed source's repetition rate, as the recording says."""
     recording = recording_logic.recording_of(dataset)
-    if recording is not None:
-        rate = recording_logic.pulse_rate(recording)
-        if rate is not None:
-            return rate
-    for spoke in models.OptikitState.objects.filter(anchor__dataset=dataset):
-        state = spoke.state or {}
-        instrument = (
-            models.Instrument.objects.filter(
-                organization_id=dataset.organization_id, ref=state["instrument"]
-            ).first()
-            if state.get("instrument")
-            else None
-        )
-        path = light_path_logic.read_path(instrument) if instrument else None
-        configs = state.get("path_config") or {}
-        if path is not None:
-            set_to = [configs.get(name) or {} for name in path.sources()]
-        else:
-            set_to = state.get("elements", [])
-        rates = [{"repetition_rate": e.get("repetition_rate")} for e in set_to]
-        frequency = phasor_logic.laser_frequency({"elements": rates})
-        if frequency is None and instrument is not None:
-            frequency = phasor_logic.laser_frequency(instrument.graph)
-        if frequency is not None:
-            return frequency
-    return None
+    return None if recording is None else recording_logic.pulse_rate(recording)
 
 
 @kante.django_interface(

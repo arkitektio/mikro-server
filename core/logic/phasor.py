@@ -81,29 +81,3 @@ def quantity(magnitude: float, unit: str) -> str:
     dimension (``core.logic.coords.assert_unit_matches_type``).
     """
     return f"{magnitude} {unit}"
-
-
-def laser_frequency(graph: dict) -> int | None:
-    """The repetition rate of the pulsed source in a lightpath graph, in its canonical unit.
-
-    A FLIM phasor's angular frequency is the laser's: the arrival-time axis is a sampling of
-    one excitation period. That rate is already modelled -- ``LaserElementModel`` carries a
-    ``repetition_rate`` -- so it is read from there rather than copied onto the render node,
-    where two layers over one dataset would be free to disagree about it.
-
-    None when the lightpath has no laser, or the laser has no stated rate: an uncalibrated
-    phasor still renders, its hue is just not traceable to an absolute lifetime.
-    """
-    for element in graph.get("elements", []) or []:
-        rate = element.get("repetition_rate")
-        if rate is None:
-            continue
-        # Quantities are stored as the {canonical, given, unit} dual struct, but a graph
-        # written before the struct existed (or by hand) may hold the bare canonical int.
-        if isinstance(rate, dict):
-            canonical = rate.get("canonical")
-            if canonical is not None:
-                return int(canonical)
-        elif isinstance(rate, int):
-            return rate
-    return None

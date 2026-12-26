@@ -4,8 +4,6 @@ import json
 from typing import Any
 
 import pytest
-from asgiref.sync import sync_to_async
-from django.core.management import call_command
 from kante.context import HttpContext
 from strawberry.types import ExecutionResult
 
@@ -103,42 +101,3 @@ async def test_only_of_ones_own_organization_and_only_an_object(
     for nothing in ([1], {}):
         assert (await _set(authenticated_context, file, nothing)).errors
     assert not await models.FileMetadata.objects.aexists()
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
-async def test_headers_kept_at_datasets_are_copied_to_their_files(
-    db: None, authenticated_context: HttpContext
-) -> None:
-    ctx = authenticated_context
-    folder = await create_folder(ctx, "F")
-    file = await create_file(ctx, "slide.czi", folder)
-    other = await create_file(ctx, "other.czi", folder)
-    for name, v, sources in (
-        ("old", 1, [file]),
-        ("new", 2, [file]),
-        ("fused", 3, [file, other]),
-        ("made up", 4, []),
-    ):
-        dataset = await create_array_dataset(ctx, name)
-        for source in sources:
-            await models.FileLink.objects.acreate(
-                file=source,
-                dataset=dataset,
-                direction="SOURCE",
-                series_identifier="1",
-                organization=ctx.request.organization,
-            )
-        anchor = await models.CoordinateAnchor.objects.acreate(
-            dataset=dataset, coordinates={}, organization=ctx.request.organization
-        )
-        await models.OmeMetadata.objects.acreate(anchor=anchor, metadata={"v": v})
-
-    await sync_to_async(call_command)("metadata_to_files")
-    assert not await models.FileMetadata.objects.aexists()
-    for _ in range(2):
-        await sync_to_async(call_command)("metadata_to_files", "--write")
-        row = await models.FileMetadata.objects.aget()
-        assert (row.file_id, row.series_identifier) == (file.pk, "1")
-        assert row.metadata == {"v": 2} and row.format == "ome"
-    assert await models.OmeMetadata.objects.acount() == 4

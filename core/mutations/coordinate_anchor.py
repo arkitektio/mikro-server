@@ -1,7 +1,7 @@
-"""Attach metadata to an array dataset or a table dataset after ingest.
+"""Say what values are, of an array dataset or a table dataset after ingest.
 
 `createArrayDataset` and `createTableDataset` take their anchors inline, which serves a
-converter that knows the microscope state as it writes the pixels. It does not serve the
+converter that knows the channels as it writes the pixels. It does not serve the
 task that computes a histogram a week later, or the user who labels a channel of a table
 someone else uploaded. This is the one mutation for that: name the container, the
 coordinates, and the spokes, and they land on the one anchor at those coordinates --

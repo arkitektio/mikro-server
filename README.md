@@ -12,13 +12,14 @@ client, [`mikro`](https://github.com/arkitektio/mikro).
 | --- | --- |
 | `ArrayDataset`, `DataArray`, `Lens` | An n-dimensional array in a zarr store (an image, a label mask), its pyramid levels, and an immutable selection over it. |
 | `TableDataset`, `SparseDataset` | Rows in a parquet store, and a sparse matrix. |
-| `CoordinateSystem`, `Transformation`, `CoordinateAnchor` | A space is a node and a map between two spaces is an edge: pixel size, stage position, a registration. Data lives in exactly one space, and an anchor pins outside facts onto it. |
+| `CoordinateSystem`, `Transformation`, `CoordinateAnchor` | A space is a node and a map between two spaces is an edge: pixel size, stage position, a registration. Data lives in exactly one space, and an anchor says what the values at some coordinates are. |
 | `Scene`, `Layer`, `SceneSnapshot`, `Animation` | A view over a space. Each layer reads one piece of data as an image, labels, a volume, points, tracks, a mesh and so on. A scene names data by id and owns none of it. |
 | `AnnotationCollection`, `MeshCollection`, `NetworkCollection` | Hand-drawn marks, meshes and networks, each in a space of its own. |
 | `File`, `Folder` | Uploaded files and the folders data is put in. |
-| `Instrument` | A microscope's optics, stored once by content: every element, alternatives included. An `OptikitState` names it and says how it was set. |
-| `OmeMetadata`, `ChannelLabel` | How an image was acquired. |
-| `OptikitState`, `RigState`, `MrState`, `CtState`, `EmState`, `AcquisitionMetadata` | The instrument's recorded state (microscope, ephys rig, MRI or CT scanner, electron microscope) and the source file's own header. |
+| `Instrument` | A microscope's optics, stored once by content: every element, alternatives included. A scanner's or a rig's parts likewise. |
+| `Recording` | How a dataset was made on an instrument: what was held, repeated and read, and when. |
+| `FileMetadata` | What a file says of itself: its header. |
+| `ChannelLabel`, `ValueMeaning`, `Segmentation` | What the values at an anchor are: a name, a quantity and unit, ids of objects or classes. |
 
 Everything belongs to an organization, and every read is scoped to the caller's. Folders,
 array datasets and table datasets are embedded for semantic search.

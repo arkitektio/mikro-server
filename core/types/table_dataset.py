@@ -400,9 +400,8 @@ class TableDataset(OrgScoped):
         Annotated["CoordinateAnchor", strawberry.lazy("core.types.array_dataset")]
     ] = kante.django_field(
         description=(
-            "The coordinate anchors of this table, each pinning metadata spokes -- a microscope state, OME metadata, a channel label -- to values of its coordinate columns "
-            "keyed by column name, or to the whole table when its coordinates are empty. The same hub an array dataset uses, so a measurement table carries the acquisition facts of "
-            "the image it was segmented out of"
+            "The coordinate anchors of this table, each saying what is at some values of its coordinate columns -- a label, a histogram -- "
+            "keyed by column name, or to the whole table when its coordinates are empty. The same hub an array dataset uses"
         )
     )
     created_through_by: User | None = kante.django_field(

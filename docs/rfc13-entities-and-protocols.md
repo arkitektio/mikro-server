@@ -270,18 +270,18 @@ keeps its entities.
 - **Behaviours** of kinds (`KindBehaviour`): a kind FLUORESCES (excitation, emission; several for a tandem dye), BINDS another by affinity (anti-MAP2 → MAP2, goat anti-mouse → MouseIgG, DAPI → DNA, streptavidin → biotin) or BEARS it covalently (a conjugate its dye, an antibody the IgG of the species it was raised in, a reporter line its fluorescent protein). The types are fixed in code, each with its rule in the walk; labs add rows, not types. What labelling never reads is an attribute.
 - **Staining event**: which reagents touched the sample.
 - **MEASURES**: which entity the data is about.
-- **Channel**: what it detected, as `OptikitState.channel` (excitation, emission, detection band) on its `{c: i}` anchor, or `ChannelLabel`.
+- **Channel**: its name, a `ChannelLabel` on its `{c: i}` anchor. How it was lit and read is the dataset's `Recording`.
 
 `channelLabelling(dataset:)` reads them per `c` index:
 
 1. Candidates: events on the measured entities and their ancestors, started before acquisition. Unknown time counts every event, and says so. The sample's own kinds count too (a reporter line), and what its entities and the applied ones carry (CARRIES).
 2. The walk is directed: fluorophore → each applied reagent bearing it → what that reagent binds → the next applied reagent bearing *that* → … until a kind no applied reagent bears, which is shown. Two secondaries both bearing GoatIgG never pass through it, since nothing binds it. A dye's own binds count without an event (DAPI → DNA); a sample kind bearing the fluorophore shows itself (a Thy1-YFP mouse). `path` lists the chain.
-3. Channel → fluorophore: an asserted `DETECTS`; else the name (sample's fluorophores, then any in the org); else the spectrum, 25 nm tolerance, kept only if the pairing is one-to-one. Otherwise the candidates are listed for a `DETECTS`.
+3. Channel → fluorophore: an asserted `DETECTS`; else the name (sample's fluorophores, then any in the org); never by wavelength, which is an app's to suggest. Otherwise the candidates are listed for a `DETECTS`.
 4. Shows = where the walks from that fluorophore end.
 
 `LABELS` is the fallback where nothing derives. When the records derive something else, a conflict is reported, never resolved. `DETECTS` takes only a kind that fluoresces, so a conjugate cannot be "detected".
 
-Bleed-through and unmixing are analysis apps writing derived datasets; no photophysics here. Not yet: lineage reach (a derived dataset reads nothing), MetaMorph/OME spectra.
+Bleed-through and unmixing are analysis apps writing derived datasets; no photophysics here. Not yet: lineage reach (a derived dataset reads nothing).
 
 ### Structure and database entries
 
@@ -304,7 +304,7 @@ kind already naming an entry.
 - `EntityKind.mentions(verb)`: every channel stained for MAP2, every shape classified as Nucleus.
 - From data: `instanceMentions` / `classMentions(filters: {verb, entity|kind, dataset, tableDataset, sparseDataset, anchor, annotation, annotationCollection, scalar, underwent})`.
   Core never imports `entity/`, so data-side queries live on the mentions, not on the datasets.
-- `InstanceMention.acquiredAt` (the anchor's acquisition window, else its dataset's). Days
+- `InstanceMention.acquiredAt` (when its recording says the anchor was read). Days
   post-injection at imaging is the client's to compute from it and the event's `start`.
 - `events(filters: {category, protocol (whole family), entity, after, before})`.
 

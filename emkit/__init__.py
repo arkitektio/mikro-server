@@ -1,1 +1,1 @@
-"""Typed models for a recorded electron microscope state; names follow OSC-EM and NeXus NXem."""
+"""The hardware of an electron microscope; names follow OSC-EM and NeXus NXem."""

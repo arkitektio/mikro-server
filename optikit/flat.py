@@ -8,7 +8,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from devicekit.models import SettingModel
 from lightpath.enums import ElementKind, ObjectiveImmersion, PortRole
 from lightpath.objects.models import (
     ELEMENT_MODEL_BY_KIND,
@@ -16,27 +15,14 @@ from lightpath.objects.models import (
     LightpathGraphModel,
     LightPortModel,
 )
-from optikit.models import (
-    SLOTS_BY_KIND,
-    ElementStateModel,
-    OptikitStateModel,
-    ScanStateModel,
-    StageStateModel,
-)
 from optikit.path import (
     IdentifierModel,
     LightPathModel,
-    Objective,
-    Sample,
-    Scanner,
-    Stage,
     held_by,
 )
 
 #: What a part adds to a flat element: its maker, model, serial number and 3D model.
 PartFacts = Callable[[list[IdentifierModel]], dict[str, Any]]
-
-_SLOT = {"transmission": "transmittance"}
 
 
 def _innermost(element: Any) -> Any:  # noqa: ANN401 -- any member of `optikit.path.Element`
@@ -143,43 +129,3 @@ def flat_graph(path: LightPathModel, facts: PartFacts) -> LightpathGraphModel:
             )
         )
     return LightpathGraphModel(elements=elements, edges=edges)
-
-
-def _element_state(element: Any) -> ElementStateModel:  # noqa: ANN401 -- as above
-    kind, _ = _kind(element)
-    slots: dict[str, Any] = {}
-    settings: list[SettingModel] = []
-    config = getattr(element, "config", None)
-    for name, value in config or ():
-        if value is None:
-            continue
-        slot = _SLOT.get(name, name)
-        if name == "settings":
-            settings += value
-        elif slot in SLOTS_BY_KIND[kind]:
-            slots[slot] = value
-        elif isinstance(value, float):  # a laser's percentage
-            settings.append(SettingModel(name=name, number=value))
-    return ElementStateModel(
-        element=element.id, kind=kind, engaged=True, settings=settings, **slots
-    )
-
-
-def flat_state(path: LightPathModel, state: OptikitStateModel) -> OptikitStateModel:
-    """The settings of a path where a state kept them: per element, and stage, scan, focus."""
-    flat: dict[str, Any] = {
-        "elements": [_element_state(_innermost(top)) for top in path.elements]
-    }
-    for element in path.walk():
-        config = getattr(element, "config", None)
-        if config is None:
-            continue
-        if isinstance(element, Stage) and config.position:
-            flat["stage"] = StageStateModel(**dict(config.position))
-        elif isinstance(element, Scanner):
-            flat["scan"] = ScanStateModel(**dict(config))
-        elif isinstance(element, Sample):
-            flat |= dict(config)
-        elif isinstance(element, Objective) and config.focus is not None:
-            flat["focus"] = config.focus
-    return state.model_copy(update=flat)

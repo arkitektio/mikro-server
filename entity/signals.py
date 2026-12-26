@@ -126,8 +126,7 @@ def _kind(instance: Model) -> list[int]:
 
 for _model, _reach in (
     (core_models.ChannelLabel, _spoke),
-    (core_models.OptikitState, _spoke),
-    (core_models.AcquisitionWindow, _spoke),
+    (core_models.Recording, _anchor),
     (models.InstanceMention, _spoke),
     (models.ClassMention, _spoke),
     (models.Participant, _participation),

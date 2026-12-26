@@ -15,7 +15,6 @@ from typing import Annotated, Any, Literal, get_args
 import strawberry
 from pydantic import (
     BaseModel,
-    BeforeValidator,
     ConfigDict,
     Field,
     PrivateAttr,
@@ -704,10 +703,6 @@ def said(value: Any) -> Any:  # noqa: ANN401 -- a JSON-like tree
     if isinstance(value, list):
         return [said(item) for item in value]
     return value
-
-
-#: A light path as sent: a flat GraphQL input, read into the strict members.
-LightPathSent = Annotated[LightPathModel, BeforeValidator(said)]
 
 
 # ---- Stored once by content, its settings beside it ----

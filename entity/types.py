@@ -59,7 +59,6 @@ from entity.inputs import (
     path_of,
 )
 from kanne_server import scalars as kanne_scalars
-from optikit.types import ChannelSpectrum
 
 if TYPE_CHECKING:
     from entity import subjects
@@ -1123,7 +1122,7 @@ class InstanceMention(OrgScoped):
         return cast("Event | None", await sync_to_async(lambda: mention.event)())
 
     @kante.django_field(
-        description="When the data was taken: (MEASURES) its measurement, else the anchor's acquisition window, else its dataset's start; (MARKS) the same for the data under it, the latest when several"
+        description="When the data was taken: (MEASURES) its measurement, else when its recording says the anchor was read; (MARKS) the same for the data under it, the latest when several"
     )
     async def acquired_at(self, info: Info) -> datetime.datetime | None:
         mention = cast(models.InstanceMention, self)
@@ -3050,9 +3049,6 @@ class ChannelReading:
         description="Its anchor, once anything was said about it"
     )
     name: str | None = strawberry.field(description="Its recorded label")
-    spectrum: ChannelSpectrum | None = strawberry.field(
-        description="What it excited and detected, as recorded"
-    )
     transmitted: bool = strawberry.field(
         description="Transmitted light (named brightfield, DIC, ..., or a component of the dataset's RGB picture): it detects stains, not fluorophores"
     )

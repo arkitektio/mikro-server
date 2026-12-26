@@ -421,8 +421,6 @@ class _Import:
             raise vouch.NotImportable(
                 "What it describes was already here: its metadata is left as it is"
             )
-        if any(parent.digest not in self.local for parent in node.parents):
-            raise vouch.NotImportable("An instrument it names is not here")
 
         fields = dict(node.fields)
         coordinates = fields.pop("coordinates", None) or {}
@@ -444,12 +442,6 @@ class _Import:
             )
         except ValueError as error:
             raise vouch.NotImportable(f"It cannot be made here: {error}") from error
-        for name in vouch.STATES:
-            if name in fields:
-                # Checked above, kept as signed: a state from an older release lacks the
-                # fields this one would fill in.
-                rows = vouch.SPOKES[name][0]._default_manager.filter(anchor=anchor)
-                rows.update(state=fields[name])
         self._took(vouch.ANCHOR, anchor.pk, digest, node)
 
     def _recording(self, digest: str, node: spec.Node) -> None:

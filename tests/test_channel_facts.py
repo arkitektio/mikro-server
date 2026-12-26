@@ -118,9 +118,7 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     m_c0 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=measured, organization=org, coordinates={"c": 0}
     )
-    await core_models.OptikitState.objects.acreate(
-        anchor=m_c0, state={"channel": {"excitation": 488_000, "emission": 520_000}}
-    )
+    await core_models.ChannelLabel.objects.acreate(anchor=m_c0, label="AF488")
     record = {
         "category": "MEASUREMENT",
         "start": "2026-12-01T09:00:00Z",
@@ -133,18 +131,15 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     await oracle.holds("a measurement moved in time")
     assert (0, "SHOWS", "MAP2") not in await shown(measured)
 
-    # An acquisition window on the anchor the slice is measured at does the same.
-    whole = await core_models.CoordinateAnchor.objects.aget(
-        dataset=stack, coordinates={}
-    )
+    # So does a recording that says when it was.
     taken = datetime.datetime(2026, 10, 1, tzinfo=datetime.UTC)
-    window = await core_models.AcquisitionWindow.objects.acreate(
-        anchor=whole, start=taken, end=taken
+    recording = await core_models.Recording.objects.acreate(
+        dataset=stack, started_at=taken, ended_at=taken
     )
-    await oracle.holds("an acquisition window")
+    await oracle.holds("a recording")
     assert (0, "SHOWS", "MAP2") not in await shown(stack)
-    await window.adelete()
-    await oracle.holds("the window removed")
+    await recording.adelete()
+    await oracle.holds("the recording removed")
     assert (0, "SHOWS", "MAP2") in await shown(stack)
 
     # Said of a channel: c1 detects AF488 too.
@@ -168,11 +163,11 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     await oracle.holds("a kind's behaviours")
     assert (0, "SHOWS", "MAP2") not in await shown(stack)
 
-    # The staining deleted: AF488 is no longer in the sample, so c0's spectrum finds nothing.
+    # The staining deleted: nothing put AF488 on the sample any more, though c0 is still named so.
     staining = await models.Event.objects.aget(category="PROCEDURE")
     await run(ctx, DELETE_EVENT, {"id": str(staining.pk)})
     await oracle.holds("a deleted event")
-    assert (0, "FLUOROPHORE", "AF488") not in await shown(stack)
+    assert not {f for f in await shown(stack) if f[:2] == (0, "SHOWS")}
 
     # Named like a kind: a kind's label, and a kind that starts to fluoresce.
     other = await _channel_dataset(ctx, "unlinked", ["Nuclear stain", "mCherry"])
@@ -199,9 +194,7 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     r_c0 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=reporter, organization=org, coordinates={"c": 0}
     )
-    spectrum = await core_models.OptikitState.objects.acreate(
-        anchor=r_c0, state={"channel": {"excitation": 514_000, "emission": 527_000}}
-    )
+    label = await core_models.ChannelLabel.objects.acreate(anchor=r_c0, label="YFP")
     mention = (
         await run(
             ctx,
@@ -224,32 +217,30 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     assert (0, "FLUOROPHORE", "YFP") in await shown(reporter)
     assert (0, "SHOWS", "Mouse") in await shown(reporter)
 
-    # Its spectrum moved off YFP, and back.
-    spectrum.state = {"channel": {"excitation": 650_000, "emission": 670_000}}
-    await spectrum.asave()
-    await oracle.holds("a spectrum")
+    # Its channel called something else, and back.
+    label.label = "one"
+    await label.asave()
+    await oracle.holds("a channel's label")
     assert (0, "FLUOROPHORE", "YFP") not in await shown(reporter)
-    spectrum.state = {"channel": {"excitation": 514_000, "emission": 527_000}}
-    await spectrum.asave()
-    await oracle.holds("the spectrum back")
+    label.label = "YFP"
+    await label.asave()
+    await oracle.holds("the label back")
 
-    # A slice measured before anyone said what it was cut from: put under the mouse, it shows YFP.
+    # A slice measured before anyone said what it was cut from: put under the mouse, it shows the mouse.
     loose = {"kindKey": "Slice", "name": "Slice 10"}
     late_slice = (await run(ctx, ENTITY, {"input": loose}))["createEntity"]["id"]
     late = await seed.create_array_dataset(ctx, "late reporter", shapes=[[1, 8, 8]])
     l_c0 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=late, organization=org, coordinates={"c": 0}
     )
-    await core_models.OptikitState.objects.acreate(
-        anchor=l_c0, state={"channel": {"excitation": 514_000, "emission": 527_000}}
-    )
+    await core_models.ChannelLabel.objects.acreate(anchor=l_c0, label="YFP")
     measures = {"entity": late_slice, "source": {"anchor": str(l_c0.pk)}}
     await run(ctx, INSTANCE, {"input": {"verb": "MEASURES", **measures}})
     await oracle.holds("a slice of nothing measured")
-    assert (0, "FLUOROPHORE", "YFP") not in await shown(late)
+    assert (0, "SHOWS", "Mouse") not in await shown(late)
     await run(ctx, SET_PART_OF, {"input": {"entity": late_slice, "partOf": mouse}})
     await oracle.holds("the slice put under the mouse")
-    assert (0, "FLUOROPHORE", "YFP") in await shown(late)
+    assert (0, "SHOWS", "Mouse") in await shown(late)
 
     # Who sees what: blind to the mouse's column, the reporter channel is not found for you.
     design = {
@@ -266,7 +257,7 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     # The measurement gone, nothing labels the reporter.
     await run(ctx, DELETE_INSTANCE, {"id": mention})
     await oracle.holds("a deleted mention")
-    assert (0, "FLUOROPHORE", "YFP") not in await shown(reporter)
+    assert (0, "SHOWS", "Mouse") not in await shown(reporter)
 
     # A dataset deleted takes its facts with it.
     await run(
@@ -296,9 +287,7 @@ async def test_a_column_you_are_blind_to_hides_what_rests_on_it(
     c0 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=reporter, organization=ctx.request.organization, coordinates={"c": 0}
     )
-    await core_models.OptikitState.objects.acreate(
-        anchor=c0, state={"channel": {"excitation": 514_000, "emission": 527_000}}
-    )
+    await core_models.ChannelLabel.objects.acreate(anchor=c0, label="YFP")
     measures = {"verb": "MEASURES", "entity": slice_, "source": {"anchor": str(c0.pk)}}
     await run(ctx, INSTANCE, {"input": measures})
     design = {

@@ -1,1 +1,1 @@
-"""Typed models for a recorded MRI scanner state; field names follow the BIDS sidecar."""
+"""The hardware of an MRI scanner; names follow the BIDS sidecar."""

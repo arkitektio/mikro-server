@@ -78,7 +78,7 @@ async def _store(
 
 
 async def _source_and_mask(ctx: HttpContext, *, final: bool) -> tuple[int, int]:
-    """A source whose level has hashed bytes, and a mask derived from it: two levels, and a channel with a label and a scanner."""
+    """A source whose level has hashed bytes, and a mask derived from it: two levels, and a channel with a label."""
     source = await seed.create_array_dataset(ctx, "Source")
     store = await _store(ctx, "source", final=True)
     await models.DataArray.objects.filter(dataset=source).aupdate(store=store)
@@ -100,12 +100,6 @@ async def _source_and_mask(ctx: HttpContext, *, final: bool) -> tuple[int, int]:
                         {
                             "axisAnchors": [{"axis": "c", "value": 0}],
                             "label": {"label": "DAPI"},
-                            "mr": {
-                                "instrumentGraph": {
-                                    "components": [{"id": "coil", "kind": "coil"}]
-                                },
-                                "components": [{"component": "coil", "engaged": True}],
-                            },
                         }
                     ],
                     "axes": [
@@ -370,15 +364,10 @@ async def test_the_same_bytes_of_another_step_are_not_held(
 ) -> None:
     """An empty mask of one image is not that of another, nor is a level shared by two pyramids one level.
 
-    The source held here rests on data never hashed, and the scanner's state was stored by a
-    release that knew fewer fields: neither may stop the import.
+    The source held here rests on data never hashed: that may not stop the import.
     """
     ctx = authenticated_context
     source, mask = await _source_and_mask(ctx, final=True)
-    state = await models.MrState.objects.aget(anchor__dataset_id=mask)
-    older = {k: v for k, v in state.state.items() if v is not None}
-    assert older != state.state
-    await models.MrState.objects.filter(pk=state.pk).aupdate(state=older)
     envelope = await _export(ctx, mask)
 
     level = await models.DataArray.objects.aget(dataset_id=mask, level=1)
@@ -409,13 +398,10 @@ async def test_the_same_bytes_of_another_step_are_not_held(
         "dataset": "CREATED",
         "level": "CREATED",
         "anchor": "CREATED",
-        "instrument": "HELD",
     }, done
     made = {entry["node"] for entry in done.values()}
     assert f"dataset:{source}" in made
     assert f"dataset:{twin}" not in made
-    remade = await models.MrState.objects.exclude(anchor__dataset_id=None).alatest("pk")
-    assert remade.state == older
 
 
 @pytest.mark.django_db(transaction=True)
@@ -423,9 +409,7 @@ async def test_the_same_bytes_of_another_step_are_not_held(
 async def test_a_result_of_two_sources_is_filed_by_the_one_that_was_first(
     authenticated_context: HttpContext,
 ) -> None:
-    """Parents are signed in digest order. Two results that state the same are one entry, and
-    a scanner an undisclosed ancestor shares stays disclosed.
-    """
+    """Parents are signed in digest order. Two results that state the same are one entry."""
     ctx = authenticated_context
     source, mask = await _source_and_mask(ctx, final=True)
     both = await _store(ctx, "both", final=True)
@@ -442,18 +426,6 @@ async def test_a_result_of_two_sources_is_filed_by_the_one_that_was_first(
         first = await sync_to_async(folder_logic.derivation_parent)(dataset)
         assert first is not None
         assert first.pk == orders[int(dataset.key[-1])][0]
-
-    anchor = await models.CoordinateAnchor.objects.acreate(
-        dataset_id=source, organization=ctx.request.organization, coordinates={}
-    )
-    scanner = await models.MrState.objects.aget(anchor__dataset_id=mask)
-    await models.MrState.objects.acreate(anchor=anchor, state=scanner.state)
-    cut = await _export(ctx, mask, up=0)
-    planned = await _run(
-        ctx, PLAN, {"envelope": cut.model_dump(mode="json", by_alias=True)}
-    )
-    kinds = {entry["kind"] for entry in planned["planImport"]["entries"]}
-    assert "INSTRUMENT" in kinds
 
 
 async def _recorded(ctx: HttpContext) -> tuple[int, int]:

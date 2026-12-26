@@ -19,10 +19,8 @@ from strawberry.types import ExecutionResult
 
 from core import enums, models
 from core.logic import coords as coords_logic
-from core.logic import instrument as instrument_logic
 from core.logic import phasor as phasor_logic
 from core.types import array_dataset as array_types
-from lightpath.objects import models as lightpath_models
 from mikro_server.schema import schema
 from tests import seed
 
@@ -102,56 +100,14 @@ def test_axis_scale_is_none_for_a_non_affine_edge() -> None:
     assert phasor_logic.axis_scale([("FIELD", {})], 1, 4) is None
 
 
-def test_laser_frequency_reads_the_dual_struct() -> None:
-    graph = {
-        "elements": [
-            {"kind": "DETECTOR"},
-            {
-                "kind": "LASER",
-                "repetition_rate": {
-                    "canonical": 80_000_000_000_000_000,
-                    "given": "80 MHz",
-                    "unit": "nanohertz",
-                },
-            },
-        ]
-    }
-    assert phasor_logic.laser_frequency(graph) == 80_000_000_000_000_000
-
-
-def test_laser_frequency_is_none_without_a_pulsed_source() -> None:
-    assert phasor_logic.laser_frequency({"elements": [{"kind": "DETECTOR"}]}) is None
-    assert phasor_logic.laser_frequency({}) is None
-
-
 # ---------------------------------------------------------------------------
 # Seeding a fully-described FLIM dataset
 # ---------------------------------------------------------------------------
 
 
-def _laser_graph() -> dict:
-    """An instrument whose source is a mode-locked 80 MHz laser: the clock a FLIM phasor runs on."""
-    laser = lightpath_models.LaserElementModel(
-        id="ti-sapphire",
-        label="Ti:Sapphire",
-        nominal_wavelength="800 nm",
-        pulse_kind="ModeLocked",
-        repetition_rate="80 MHz",
-    )
-    return lightpath_models.LightpathGraphModel(elements=[laser], edges=[]).model_dump(
-        mode="json"
-    )
-
-
-def _attach_lightpath(dataset: models.ArrayDataset) -> None:
-    anchor = models.CoordinateAnchor.objects.create(
-        dataset=dataset, coordinates={"c": 0}
-    )
-    graph = lightpath_models.LightpathGraphModel(**_laser_graph())
-    instrument = instrument_logic.ensure_instrument(anchor.organization, graph)
-    models.OptikitState.objects.create(
-        anchor=anchor, state={"instrument": instrument.ref}
-    )
+_STATE = (
+    "mutation S($input: StateRecordingInput!) { stateRecording(input: $input) { id } }"
+)
 
 
 async def _seed_flim(
@@ -165,7 +121,17 @@ async def _seed_flim(
             ctx, dataset, axes=_FLIM_CALIBRATED_AXES, scale=_FLIM_SCALE
         )
     if lightpath:
-        await sync_to_async(_attach_lightpath)(dataset)
+        stated = await schema.execute(
+            _STATE,
+            context_value=ctx,
+            variable_values={
+                "input": {
+                    "dataset": str(dataset.pk),
+                    "recordedWith": _confocal({"id": "a", "nominal": _SOLD_AS_80}),
+                }
+            },
+        )
+        assert not stated.errors, stated.errors
     return await seed.create_lens(ctx, dataset)
 
 
@@ -237,7 +203,7 @@ _PHASOR_CONTEXT = """
 async def test_phasor_context_derives_the_instrument(
     db: None, authenticated_context: HttpContext
 ) -> None:
-    """Bin width from the calibration, laser rate from the lightpath. Neither is copied onto a node."""
+    """Bin width from the calibration, laser rate from the recording. Neither is copied onto a node."""
     lens = await _seed_flim(authenticated_context)
 
     result = await schema.execute(
@@ -304,7 +270,7 @@ async def test_the_recording_says_how_often_the_laser_pulsed(
     )
     lens = await seed.create_lens(authenticated_context, dataset)
     stated = await schema.execute(
-        "mutation S($input: StateRecordingInput!) { stateRecording(input: $input) { id } }",
+        _STATE,
         context_value=authenticated_context,
         variable_values={
             "input": {

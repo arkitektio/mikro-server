@@ -10,7 +10,6 @@ from django.contrib.auth import get_user_model
 from django.contrib.postgres.indexes import GinIndex
 from django.db import models
 from django.db.models import Q
-from django.db.models.fields.json import KeyTransform
 from django.db.models.fields.related_descriptors import ForwardManyToOneDescriptor
 from django.db.models.query import ModelIterable
 from django_choices_field import TextChoicesField
@@ -426,16 +425,15 @@ class DataArray(models.Model):
 class CoordinateAnchor(Described):
     """The Axis-Agnostic Hub: what the values at some coordinates are.
 
-    How they came to be is the :class:`Recording`'s to say; the states of a microscope or a
-    scanner that hang off an anchor are from before there was one.
+    How they came to be is the :class:`Recording`'s to say, and what the file said of itself is
+    the :class:`FileMetadata`'s.
 
     An anchor belongs to exactly one container: an :class:`ArrayDataset`, whose coordinates
     are level-0 pixel indices keyed by axis name; a :class:`TableDataset`, whose
     coordinates are values of its coordinate columns keyed by column name; or a
     :class:`SparseDataset`, whose coordinates are positions along its enumerated axes. Either
     way an omitted axis means "global along it", and the spokes hanging off the anchor are the
-    same models -- a measurement table taken on a microscope carries the same acquisition
-    facts as the image it was segmented out of.
+    same models: the values of a table's column mean something as an image's do.
 
     ``organization`` is denormalised on purpose. Tenant scoping (:mod:`core.scoping`) walks
     only non-nullable foreign keys to find the organization, and with two nullable
@@ -520,114 +518,6 @@ class CoordinateAnchor(Described):
         super().save(*args, **kwargs)
 
 
-class OptikitState(models.Model):
-    """1:1 Spoke (Hardware Truth)"""
-
-    anchor = models.OneToOneField(
-        CoordinateAnchor, related_name="microscope", on_delete=models.CASCADE
-    )
-    state = models.JSONField(default=dict)
-
-    class Meta:
-        # `Instrument.datasets` and `ArrayDatasetFilter.instrument` look states up by ref.
-        indexes = [
-            models.Index(
-                KeyTransform("instrument", "state"), name="optikit_state_instrument"
-            )
-        ]
-
-
-class RigState(models.Model):
-    """1:1 Spoke (Hardware Truth): the electrophysiology rig -- see :mod:`rigkit`."""
-
-    anchor = models.OneToOneField(
-        CoordinateAnchor, related_name="rig", on_delete=models.CASCADE
-    )
-    state = models.JSONField(default=dict)
-
-    class Meta:
-        indexes = [
-            models.Index(
-                KeyTransform("instrument", "state"), name="rig_state_instrument"
-            )
-        ]
-
-
-class MrState(models.Model):
-    """1:1 Spoke (Hardware Truth): the MRI scanner -- see :mod:`mrkit`."""
-
-    anchor = models.OneToOneField(
-        CoordinateAnchor, related_name="mr", on_delete=models.CASCADE
-    )
-    state = models.JSONField(default=dict)
-
-    class Meta:
-        indexes = [
-            models.Index(
-                KeyTransform("instrument", "state"), name="mr_state_instrument"
-            )
-        ]
-
-
-class CtState(models.Model):
-    """1:1 Spoke (Hardware Truth): the CT scanner -- see :mod:`ctkit`."""
-
-    anchor = models.OneToOneField(
-        CoordinateAnchor, related_name="ct", on_delete=models.CASCADE
-    )
-    state = models.JSONField(default=dict)
-
-    class Meta:
-        indexes = [
-            models.Index(
-                KeyTransform("instrument", "state"), name="ct_state_instrument"
-            )
-        ]
-
-
-class EmState(models.Model):
-    """1:1 Spoke (Hardware Truth): the electron microscope -- see :mod:`emkit`."""
-
-    anchor = models.OneToOneField(
-        CoordinateAnchor, related_name="em", on_delete=models.CASCADE
-    )
-    state = models.JSONField(default=dict)
-
-    class Meta:
-        indexes = [
-            models.Index(
-                KeyTransform("instrument", "state"), name="em_state_instrument"
-            )
-        ]
-
-
-class AcquisitionMetadata(models.Model):
-    """1:1 Spoke (File Truth): what the source format said (DICOM, BIDS, ABF), kept as it said it."""
-
-    anchor = models.OneToOneField(
-        CoordinateAnchor, related_name="acquisition_metadata", on_delete=models.CASCADE
-    )
-    metadata = models.JSONField(default=dict)
-    format = models.CharField(
-        max_length=200, null=True, blank=True, help_text="e.g. 'leica-lif', 'dicom'"
-    )
-    app = models.CharField(
-        max_length=1000, null=True, blank=True, help_text="The app that read it"
-    )
-    release = models.CharField(
-        max_length=200, null=True, blank=True, help_text="Its release"
-    )
-
-
-class OmeMetadata(models.Model):
-    """N:1 Spoke (Image Truth)"""
-
-    anchor = models.OneToOneField(
-        CoordinateAnchor, related_name="ome_metadata", on_delete=models.CASCADE
-    )
-    metadata = models.JSONField(default=dict)
-
-
 class ValueHistogram(models.Model):
     """N:1 Spoke (Pixel Value Distribution)"""
 
@@ -652,33 +542,6 @@ class ValueHistogram(models.Model):
     p99 = models.FloatField(
         help_text="The 99th percentile of the pixel values", null=True, blank=True
     )
-
-
-class AcquisitionWindow(models.Model):
-    """1:1 Spoke (Time Truth): when the data at this anchor's coordinates was acquired.
-
-    A span, so an anchor holding over many frames can say when the first and the last were
-    taken; one instant is a span with ``start == end``. What ``ArrayDataset.acquisition_start``
-    and ``acquisition_end`` are derived from.
-    """
-
-    anchor = models.OneToOneField(
-        CoordinateAnchor, related_name="acquisition_window", on_delete=models.CASCADE
-    )
-    start = models.DateTimeField(
-        help_text="When the first of the data at these coordinates was acquired"
-    )
-    end = models.DateTimeField(
-        help_text="When the last of the data at these coordinates was acquired. Equal to start for one instant"
-    )
-
-    class Meta:
-        constraints = [
-            models.CheckConstraint(
-                condition=Q(start__lte=models.F("end")),
-                name="acquisition_window_starts_before_it_ends",
-            )
-        ]
 
 
 class DerivationConflict(models.Model):
@@ -1919,10 +1782,8 @@ class WindowedLens(models.Model):
         self, anchors: "models.QuerySet[CoordinateAnchor]"
     ) -> "models.QuerySet[CoordinateAnchor]":
         """Narrow a container's anchors to the ones inside every window: global along an axis, or in its range."""
-        return (
-            anchors_in_windows(anchors, self.windows_list)
-            .select_related("microscope", "rig", "mr", "ct", "em")
-            .prefetch_related("ome_metadata", "value_histogram")
+        return anchors_in_windows(anchors, self.windows_list).prefetch_related(
+            "value_histogram"
         )
 
 
@@ -2091,10 +1952,8 @@ class ArrayLens(Lens):
             # The anchor must either be global for this axis, OR fall inside the slice limits
             qs = qs.filter(axis_is_global | axis_in_range)
 
-        # OPTIMIZATION: prefetch/select the spokes to prevent N+1 database death
-        return qs.select_related(
-            "microscope", "rig", "mr", "ct", "em"
-        ).prefetch_related("ome_metadata", "value_histogram")
+        # OPTIMIZATION: prefetch the spokes to prevent N+1 database death
+        return qs.prefetch_related("value_histogram")
 
 
 class LensCut(models.Model):

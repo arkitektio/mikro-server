@@ -1785,14 +1785,6 @@ class LayerFilter(CreatedWithAppFilterMixin, IdsFilterMixin, SharingFilterMixin)
 
 #: The model behind each spoke; FK spokes (phasor) included, hence ids, not joins.
 ANCHOR_SPOKE_MODELS: dict[enums.AnchorSpoke, type[Model]] = {
-    enums.AnchorSpoke.MICROSCOPE: models.OptikitState,
-    enums.AnchorSpoke.RIG: models.RigState,
-    enums.AnchorSpoke.MR: models.MrState,
-    enums.AnchorSpoke.CT: models.CtState,
-    enums.AnchorSpoke.EM: models.EmState,
-    enums.AnchorSpoke.ACQUISITION_WINDOW: models.AcquisitionWindow,
-    enums.AnchorSpoke.ACQUISITION_METADATA: models.AcquisitionMetadata,
-    enums.AnchorSpoke.OME_METADATA: models.OmeMetadata,
     enums.AnchorSpoke.VALUE_HISTOGRAM: models.ValueHistogram,
     enums.AnchorSpoke.CHANNEL_LABEL: models.ChannelLabel,
     enums.AnchorSpoke.POSITION_LABEL: models.PositionLabel,

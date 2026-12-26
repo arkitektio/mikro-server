@@ -1714,14 +1714,6 @@ class InstrumentModality(str, Enum):
 class AnchorSpoke(str, Enum):
     """A spoke an anchor can carry."""
 
-    MICROSCOPE = "MICROSCOPE"
-    RIG = "RIG"
-    MR = "MR"
-    CT = "CT"
-    EM = "EM"
-    ACQUISITION_WINDOW = "ACQUISITION_WINDOW"
-    ACQUISITION_METADATA = "ACQUISITION_METADATA"
-    OME_METADATA = "OME_METADATA"
     VALUE_HISTOGRAM = "VALUE_HISTOGRAM"
     CHANNEL_LABEL = "CHANNEL_LABEL"
     POSITION_LABEL = "POSITION_LABEL"

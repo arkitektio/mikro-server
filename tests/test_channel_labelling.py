@@ -26,6 +26,7 @@ query R($d: ID!) {
       index
       fluorophores { kind { key } source }
       shows { kind { key } source via { key } path { key } asserted }
+      candidates { key }
       conflict
     }
   }
@@ -63,7 +64,7 @@ async def kind(
 
 
 async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, dict]:
-    """Slice 3, stained chicken anti-MAP2 then goat anti-chicken AF488, imaged in c0 (488/520) and c1 ('DAPI')."""
+    """Slice 3, stained chicken anti-MAP2 then goat anti-chicken AF488, imaged in c0 ('AF488'), c1 ('DAPI') and c2, which nobody named."""
     af488 = await kind(ctx, "AF488", "REAGENT", glows=("495 nm", "519 nm"))
     dna = await kind(ctx, "DNA", "STRUCTURE")
     await kind(ctx, "DAPI", "REAGENT", glows=("358 nm", "461 nm"), binds=(dna,))
@@ -122,7 +123,7 @@ async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, di
         },
     )
 
-    stack = await seed.create_array_dataset(ctx, "stained", shapes=[[2, 8, 8]])
+    stack = await seed.create_array_dataset(ctx, "stained", shapes=[[3, 8, 8]])
     org = ctx.request.organization
     whole = await core_models.CoordinateAnchor.objects.acreate(
         dataset=stack, organization=org, coordinates={}
@@ -133,9 +134,7 @@ async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, di
     c1 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=stack, organization=org, coordinates={"c": 1}
     )
-    await core_models.OptikitState.objects.acreate(
-        anchor=c0, state={"channel": {"excitation": 488_000, "emission": 520_000}}
-    )
+    await core_models.ChannelLabel.objects.acreate(anchor=c0, label="AF488")
     await core_models.ChannelLabel.objects.acreate(anchor=c1, label="DAPI")
     await run(
         ctx,
@@ -165,9 +164,7 @@ async def test_a_channel_shows_what_its_stain_binds(
         "channels"
     ]
 
-    assert channels[0]["fluorophores"] == [
-        {"kind": {"key": "AF488"}, "source": "SPECTRUM"}
-    ]
+    assert channels[0]["fluorophores"] == [{"kind": {"key": "AF488"}, "source": "NAME"}]
     assert channels[0]["shows"] == [
         {
             "kind": {"key": "MAP2"},
@@ -184,6 +181,10 @@ async def test_a_channel_shows_what_its_stain_binds(
     assert channels[1]["fluorophores"] == [{"kind": {"key": "DAPI"}, "source": "NAME"}]
     assert channels[1]["shows"] == [], (
         "nothing applied DAPI to the slice: named, but it shows nothing"
+    )
+    assert channels[2]["fluorophores"] == []
+    assert channels[2]["candidates"] == [{"key": "AF488"}], (
+        "nobody said which it is: what glows on the sample is offered"
     )
 
 

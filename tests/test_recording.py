@@ -778,7 +778,7 @@ async def test_a_recording_is_found_by_its_parts(
         )
         assert [d.pk for d in by_setup] == [stack]
         setups = instrument_logic.setups_of_datasets([stack], laser.organization_id)
-        return [row["id"] for row in by_part], setups, setup.pk
+        return [row["dataset_id"] for row in by_part], setups, setup.pk
 
     by_part, setups, setup = await sync_to_async(found)()
     assert by_part == [stack]
@@ -842,27 +842,6 @@ async def test_an_upload_says_it_all_or_makes_nothing(
 
     await models.ArrayDataset.objects.filter(pk=uploaded).aupdate(key="mask")
     assert "computed from" in await _refusal(ctx, uploaded, recording=read("left"))
-
-
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.asyncio
-async def test_an_anchor_takes_no_slots(
-    db: None, authenticated_context: HttpContext
-) -> None:
-    """The per-anchor form says what one image had in the beam, not what there was."""
-    ctx = authenticated_context
-    wheel = {"kind": "CHANGER", "id": "wheel", "slots": [{"name": "open"}]}
-    path = {"elements": [wheel]}
-    result = await schema.execute(
-        """mutation Anchor($dataset: ID!, $path: LightPathInput!) {
-            createCoordinateAnchor(input: { dataset: $dataset, anchor: {
-                axisAnchors: [], microscope: { lightPath: $path }
-            }}) { id }
-        }""",
-        variable_values={"dataset": await _stack(ctx), "path": path},
-        context_value=ctx,
-    )
-    assert result.errors and "`recordedWith`" in result.errors[0].message
 
 
 @pytest.mark.django_db(transaction=True)

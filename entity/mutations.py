@@ -978,7 +978,7 @@ class CreateInstanceMentionInput:
     )
     measurement: strawberry.ID | None = strawberry.field(
         default=None,
-        description="(MEASURES) The measurement that acquired the data (default: its other data's, else a new one over its acquisition window)",
+        description="(MEASURES) The measurement that acquired the data (default: its other data's, else a new one over the time it was recorded in)",
     )
     feature: str = strawberry.field(
         default="general",
@@ -2318,7 +2318,7 @@ class RecordEventInput:
     )
     start: datetime.datetime | None = strawberry.field(
         default=None,
-        description="When it began; left out, a measurement spans its data's acquisition windows, anything else is unknown",
+        description="When it began; left out, a measurement spans when its data was recorded, anything else is unknown",
     )
     end: datetime.datetime | None = strawberry.UNSET
     parameters: strawberry.scalars.JSON | None = None

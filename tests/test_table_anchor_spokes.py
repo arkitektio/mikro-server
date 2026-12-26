@@ -1,7 +1,7 @@
 """Coordinate anchors on a table dataset.
 
-A table's rows are scientific records, but the facts about how they were measured -- the
-microscope state, the OME block, a channel's label -- are the same facts an image carries,
+A table's rows are scientific records, but what the values at some of them are -- a label,
+a histogram -- is said as it is of an image's,
 and they live in the same place: a ``CoordinateAnchor``, pinned to values of the table's
 coordinate columns rather than to pixel indices. One hub, one set of spokes, two kinds of
 container; the anchor's check constraint keeps it exactly one of the two.
@@ -32,7 +32,7 @@ query Anchors($id: ID!) {
       table { id }
       dataset { id }
       channelLabel { label }
-      microscope { state { stage { x } } }
+      valueHistogram { histogram bins }
     }
   }
 }
@@ -46,7 +46,7 @@ query List($table: ID!) {
 
 CREATE_ANCHOR = """
 mutation Attach($input: CreateCoordinateAnchorInput!) {
-  createCoordinateAnchor(input: $input) { id coordinates table { id } channelLabel { label } omeMetadata { id } }
+  createCoordinateAnchor(input: $input) { id coordinates table { id } channelLabel { label } valueHistogram { id } }
 }
 """
 
@@ -66,11 +66,7 @@ MEASUREMENTS = [
     {"name": "area", "dtype": "DOUBLE", "role": "ATTRIBUTE"},
 ]
 
-MICROSCOPE = {
-    "stage": {"x": "100.5 um", "y": "-3.25 um"},
-    "temperature": "37 degC",
-    "devices": [],
-}
+HISTOGRAM = {"histogram": [3.0, 1.0], "bins": [0.0, 1.0]}
 
 
 async def _create(
@@ -98,11 +94,11 @@ async def test_a_table_anchor_pins_spokes_to_its_coordinate_columns(
             {
                 "axisAnchors": [{"axis": "x", "value": 3}],
                 "label": {"label": "GFP"},
-                "microscope": MICROSCOPE,
+                "valueHistogram": HISTOGRAM,
             },
             {
                 "axisAnchors": [],
-                "omeMetadata": {"metadataString": '{"Instrument": "confocal"}'},
+                "label": {"label": "all of it"},
             },
         ],
     )
@@ -122,14 +118,12 @@ async def test_a_table_anchor_pins_spokes_to_its_coordinate_columns(
         for anchor in anchors
     )
 
-    label = await models.ChannelLabel.objects.aget(anchor__table_id=table_id)
-    assert label.label == "GFP"
+    labels = models.ChannelLabel.objects.filter(anchor__table_id=table_id)
+    assert {label.label async for label in labels} == {"GFP", "all of it"}
     assert (
-        await models.OptikitState.objects.filter(anchor__table_id=table_id).acount()
+        await models.ValueHistogram.objects.filter(anchor__table_id=table_id).acount()
         == 1
     )
-    ome = await models.OmeMetadata.objects.aget(anchor__table_id=table_id)
-    assert ome.metadata == {"Instrument": "confocal"}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -146,7 +140,7 @@ async def test_a_table_reads_its_anchors_back(
             {
                 "axisAnchors": [{"axis": "y", "value": 1}],
                 "label": {"label": "DAPI"},
-                "microscope": MICROSCOPE,
+                "valueHistogram": HISTOGRAM,
             }
         ],
     )
@@ -164,7 +158,7 @@ async def test_a_table_reads_its_anchors_back(
     assert anchor["table"] == {"id": table_id}
     assert anchor["dataset"] is None
     assert anchor["channelLabel"] == {"label": "DAPI"}
-    assert anchor["microscope"]["state"]["stage"]["x"] is not None
+    assert anchor["valueHistogram"] == HISTOGRAM
 
     listed = await schema.execute(
         LIST_ANCHORS,
@@ -296,7 +290,7 @@ async def test_metadata_is_attached_to_an_existing_table_on_one_anchor(
                 "anchor": {
                     "axisAnchors": [{"axis": "x", "value": 3}],
                     "label": {"label": "second"},
-                    "omeMetadata": {"metadataString": "{}"},
+                    "valueHistogram": HISTOGRAM,
                 },
             }
         },
@@ -312,7 +306,8 @@ async def test_metadata_is_attached_to_an_existing_table_on_one_anchor(
     label = await models.ChannelLabel.objects.aget(anchor__table_id=table_id)
     assert label.label == "second"
     assert (
-        await models.OmeMetadata.objects.filter(anchor__table_id=table_id).acount() == 1
+        await models.ValueHistogram.objects.filter(anchor__table_id=table_id).acount()
+        == 1
     )
 
     unknown = await schema.execute(

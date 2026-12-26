@@ -41,19 +41,6 @@ class Basis:
 
 
 @pydantic.type(
-    models.DeviceStateModel, description="One hardware device's recorded state"
-)
-class DeviceState:
-    label: str = strawberry.field(description="The device's identity in the setup")
-    kind: str | None = strawberry.field(
-        default=None, description="A free-form device kind"
-    )
-    settings: list[Setting] = strawberry.field(
-        default_factory=list, description="The device's named settings"
-    )
-
-
-@pydantic.type(
     models.ComponentModel,
     name="DeviceComponent",
     description="One part of an instrument that is not a light path: a scanner, a coil, an amplifier, a headstage",
@@ -112,21 +99,4 @@ class DeviceGraph:
     connections: list[Connection] = strawberry.field(description="The wires")
     groups: list[ComponentGroup] = strawberry.field(
         description="Groups of which at most one component is engaged"
-    )
-
-
-@pydantic.type(
-    models.ComponentStateModel,
-    name="DeviceComponentState",
-    description="How one component of the instrument was set",
-)
-class ComponentState:
-    component: strawberry.ID = strawberry.field(
-        description="The component's id in the instrument"
-    )
-    engaged: bool | None = strawberry.field(
-        default=None, description="Whether it was in use"
-    )
-    settings: list[Setting] = strawberry.field(
-        default_factory=list, description="Its named settings"
     )

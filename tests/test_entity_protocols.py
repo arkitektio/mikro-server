@@ -194,7 +194,7 @@ async def refusal(ctx: HttpContext, query: str, variables: dict) -> str:
 async def test_only_acquired_data_measures_and_only_a_specimen(
     authenticated_context: HttpContext,
 ) -> None:
-    """Measured data is filed under a measurement over its acquisition window; a structure is only marked, and analysis output measures nothing."""
+    """Measured data is filed under a measurement over the time it was recorded in; a structure is only marked, and analysis output measures nothing."""
     ctx = authenticated_context
     org = ctx.request.organization
     raw = await seed.create_array_dataset(
@@ -204,8 +204,8 @@ async def test_only_acquired_data_measures_and_only_a_specimen(
         dataset=raw, organization=org, coordinates={}
     )
     taken = datetime.datetime(2026, 11, 4, 10, tzinfo=datetime.UTC)
-    await core_models.AcquisitionWindow.objects.acreate(
-        anchor=anchor, start=taken, end=taken
+    await core_models.Recording.objects.acreate(
+        dataset=raw, started_at=taken, ended_at=taken
     )
     mouse = (await run(ctx, ENTITY, {"input": {**ANIMAL, "name": "Mouse 7"}}))[
         "createEntity"

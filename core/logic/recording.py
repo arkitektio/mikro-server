@@ -323,6 +323,33 @@ def readouts_at(
     )
 
 
+def span_at(
+    anchor: models.CoordinateAnchor,
+) -> tuple[datetime.datetime | None, datetime.datetime | None]:
+    """When what an anchor pins was recorded: its own reads' span where that is known, else the whole recording's."""
+    dataset = anchor.container
+    recording = getattr(dataset, "recording", None)
+    if recording is None or recording.started_at is None:
+        return None, None
+    started = recording.started_at
+    if not isinstance(dataset, models.ArrayDataset):
+        return started, recording.ended_at
+    whole = dataset.acquisition_start or started, dataset.acquisition_end
+    if not anchor.coordinates:
+        return whole
+    try:
+        _, reads = readouts_at(recording, anchor.coordinates)
+    except ValueError:
+        return whole  # a position the recording does not know of
+    if not reads or any(read.start is None for read in reads):
+        return whole  # it did not say when, or an axis left open decides it
+    ends = [read.start if read.end is None else read.end for read in reads]
+    return (
+        started + datetime.timedelta(seconds=min(read.start for read in reads)),  # pyright: ignore[reportArgumentType]
+        started + datetime.timedelta(seconds=max(ends)),  # pyright: ignore[reportArgumentType]
+    )
+
+
 #: The kind of part an element of a light path is.
 _KIND = {
     PathElementKind(path_kind(kind)): kind

@@ -29,31 +29,19 @@ from core.logic import derivation_key
 from core.logic import file_link as file_link_logic
 from core.logic import folder as folder_logic
 from core.logic import graph as graph_logic
-from core.logic import instrument as instrument_logic
-from core.logic import light_path as light_path_logic
 from core.logic import recording as recording_logic
 from core.logic import scene as scene_logic
 from core.mutations._generic import (
     assert_app_may_judge,
     assert_can_delete,
     make_delete,
-    parse_json_object,
     self_owner,
 )
 from core.scoping import get_for_org
-from ctkit.inputs import CtStateInput
-from ctkit.models import CtStateInputModel, CtStateModel
-from emkit.inputs import EmStateInput
-from emkit.models import EmStateInputModel, EmStateModel
-from mrkit.inputs import MrStateInput
-from mrkit.models import MrStateInputModel, MrStateModel
-from optikit.inputs import OptikitStateInput, OptikitStateInputModel
 from recordkit.blocks import BlockSent
 from recordkit.claims import ClaimSent
 from recordkit.inputs import ClaimInput, RecordedWithInput, RecordingBlockInput
 from recordkit.instrument import RecordedWith
-from rigkit.inputs import RigStateInput
-from rigkit.models import RigStateInputModel, RigStateModel
 
 logger = logging.getLogger(__name__)
 
@@ -73,38 +61,6 @@ class AxisAnchorInput:
     )
     value: int = strawberry.field(
         description="The position to anchor the axis to, e.g. 0 for the first position along that axis"
-    )
-
-
-class OmeMetadataInputModel(BaseModel):
-    metadata_string: str = Field(..., description="The OME metadata as a JSON string")
-
-
-@kante.pydantic_input(OmeMetadataInputModel, description="Input type for OME metadata")
-class OmeMetadataInput:
-    metadata_string: str = strawberry.field(
-        description="The OME metadata as a JSON string"
-    )
-
-
-class AcquisitionMetadataInputModel(BaseModel):
-    metadata_string: str = Field(
-        ..., description="The acquisition metadata as a JSON string"
-    )
-    format: str | None = None
-
-
-@kante.pydantic_input(
-    AcquisitionMetadataInputModel,
-    description="Input type for acquisition metadata: what the source format said (a DICOM header, a BIDS sidecar, an ABF header), kept as a JSON object",
-)
-class AcquisitionMetadataInput:
-    metadata_string: str = strawberry.field(
-        description="The acquisition metadata as a JSON string. Must be a JSON object"
-    )
-    format: str | None = strawberry.field(
-        default=None,
-        description="The format it was read from, e.g. 'leica-lif', 'nikon-nd2', 'dicom'",
     )
 
 
@@ -363,54 +319,8 @@ class SegmentationInput:
     )
 
 
-class AcquisitionWindowInputModel(BaseModel):
-    start: datetime.datetime = Field(
-        ..., description="When the first of the data at these coordinates was acquired"
-    )
-    end: datetime.datetime | None = Field(
-        None,
-        description="When the last of it was acquired. Defaults to start: one instant",
-    )
-
-    @model_validator(mode="after")
-    def _a_window_is_a_span_of_known_moments(self) -> "AcquisitionWindowInputModel":
-        # A naive time is a moment in no particular place: stored, it would be read as the
-        # server's zone and compared with everyone else's as if it were.
-        for name, moment in (("start", self.start), ("end", self.end)):
-            if moment is not None and moment.utcoffset() is None:
-                raise ValueError(
-                    f"The acquisition window's {name} ({moment.isoformat()}) has no time zone. State it with an offset, e.g. {moment.isoformat()}+00:00 for UTC."
-                )
-        if self.end is not None and self.end < self.start:
-            raise ValueError(
-                f"The acquisition window ends ({self.end.isoformat()}) before it starts ({self.start.isoformat()})."
-            )
-        return self
-
-
-@kante.pydantic_input(
-    AcquisitionWindowInputModel,
-    description="Input type for an acquisition window: when the data at an anchor's coordinates was acquired, from the first of it to the last",
-)
-class AcquisitionWindowInput:
-    start: datetime.datetime = strawberry.field(
-        description="When the first of the data at these coordinates was acquired, with a time zone"
-    )
-    end: datetime.datetime | None = strawberry.field(
-        default=None,
-        description="When the last of it was acquired, with a time zone. Defaults to start: one instant",
-    )
-
-
 class CoordinateAnchorInputModel(BaseModel):
     axis_anchors: list[AxisAnchorInputModel]
-    microscope: OptikitStateInputModel | None = None
-    rig: RigStateInputModel | None = None
-    mr: MrStateInputModel | None = None
-    ct: CtStateInputModel | None = None
-    em: EmStateInputModel | None = None
-    ome_metadata: OmeMetadataInputModel | None = None
-    acquisition_metadata: AcquisitionMetadataInputModel | None = None
     value_histogram: ValueHistogramInputModel | None = None
     label: LabelInputModel | None = None
     meaning: ValueMeaningInputModel | None = None
@@ -418,11 +328,7 @@ class CoordinateAnchorInputModel(BaseModel):
     default_display: DefaultDisplayInputModel | None = None
     phasor_histogram: PhasorHistogramInputModel | None = None
     phasor_calibration: PhasorCalibrationInputModel | None = None
-    acquisition_window: AcquisitionWindowInputModel | None = None
     column_summaries: list[ColumnSummaryInputModel] | None = None
-
-
-_OF_THE_RECORDING = "Deprecated: what happened while the data was recorded is said by its `recording` (`stateRecording`)"
 
 
 @kante.pydantic_input(
@@ -432,34 +338,6 @@ _OF_THE_RECORDING = "Deprecated: what happened while the data was recorded is sa
 class CoordinateAnchorInput:
     axis_anchors: list[AxisAnchorInput] = strawberry.field(
         description="A list of dimension anchors to anchor to, e.g. [{'axis': 'z', 'value': 0}, {'axis': 't', 'value': 5}] to anchor to the first position along the z dimension and the sixth position along the t dimension"
-    )
-    microscope: OptikitStateInput | None = strawberry.field(
-        default=None,
-        description=_OF_THE_RECORDING,
-    )
-    rig: RigStateInput | None = strawberry.field(
-        default=None,
-        description=_OF_THE_RECORDING,
-    )
-    mr: MrStateInput | None = strawberry.field(
-        default=None,
-        description=_OF_THE_RECORDING,
-    )
-    ct: CtStateInput | None = strawberry.field(
-        default=None,
-        description=_OF_THE_RECORDING,
-    )
-    em: EmStateInput | None = strawberry.field(
-        default=None,
-        description=_OF_THE_RECORDING,
-    )
-    acquisition_metadata: AcquisitionMetadataInput | None = strawberry.field(
-        default=None,
-        description="Deprecated: what a file says is kept with the file (`setFileMetadata`), whatever is made of it",
-    )
-    ome_metadata: OmeMetadataInput | None = strawberry.field(
-        default=None,
-        description="Deprecated: what a file says is kept with the file (`setFileMetadata`), whatever is made of it",
     )
     value_histogram: ValueHistogramInput | None = strawberry.field(
         default=None,
@@ -488,10 +366,6 @@ class CoordinateAnchorInput:
     phasor_calibration: PhasorCalibrationInput | None = strawberry.field(
         default=None,
         description="Optional instrument-response correction to associate with the coordinate anchor, taking a raw phasor at this coordinate to a calibrated one",
-    )
-    acquisition_window: AcquisitionWindowInput | None = strawberry.field(
-        default=None,
-        description=_OF_THE_RECORDING,
     )
     column_summaries: list[ColumnSummaryInput] | None = strawberry.field(
         default=None,
@@ -633,7 +507,7 @@ class CreateArrayDatasetInput:
     )
     anchors: list[CoordinateAnchorInput] | None = strawberry.field(
         default=None,
-        description="Optional list of coordinate anchors to associate with the dataset, each pinning metadata spokes (OME metadata, histograms, labels) to specific positions along certain axes",
+        description="Optional list of coordinate anchors to associate with the dataset, each saying what the values at some positions are (a label, a meaning, a histogram)",
     )
     source_files: list[SourceFileInput] | None = strawberry.field(
         default=None,
@@ -1233,84 +1107,6 @@ def _write_anchor_spokes(
                 f"{', '.join(repr(name) for name in offending)} {'is an array-only spoke' if len(offending) == 1 else 'are array-only spokes'} and cannot be attached to a table or sparse anchor."
             )
 
-    if input.microscope:
-        # The typed model's dump IS the stored JSON, so the column never grows a shape the
-        # types cannot express; the instrument is stored first, and the state checked on it.
-        state = instrument_logic.resolve_state(anchor.organization, input.microscope)
-        models.OptikitState.objects.update_or_create(
-            anchor=anchor, defaults={"state": state.model_dump()}
-        )
-
-    if input.rig:
-        rig = instrument_logic.resolve_device_state(
-            anchor.organization, enums.InstrumentModality.RIG, input.rig, RigStateModel
-        )
-        models.RigState.objects.update_or_create(
-            anchor=anchor, defaults={"state": rig.model_dump()}
-        )
-
-    if input.mr:
-        # An encoding axis is read back by name; on an array it must be one of its axes.
-        axis_names = [spec.name for spec in axis_specs or []]
-        for role in ("phase_encoding", "slice_encoding"):
-            encoding = getattr(input.mr, role)
-            if axis_names and encoding is not None and encoding.axis not in axis_names:
-                raise ValueError(
-                    f"An MR {role.replace('_', ' ')} names an axis of its dataset, but {encoding.axis!r} is not among {axis_names}."
-                )
-        mr = instrument_logic.resolve_device_state(
-            anchor.organization, enums.InstrumentModality.MR, input.mr, MrStateModel
-        )
-        models.MrState.objects.update_or_create(
-            anchor=anchor, defaults={"state": mr.model_dump()}
-        )
-
-    if input.ct:
-        ct = instrument_logic.resolve_device_state(
-            anchor.organization, enums.InstrumentModality.CT, input.ct, CtStateModel
-        )
-        models.CtState.objects.update_or_create(
-            anchor=anchor, defaults={"state": ct.model_dump()}
-        )
-
-    if input.em:
-        em = instrument_logic.resolve_device_state(
-            anchor.organization, enums.InstrumentModality.EM, input.em, EmStateModel
-        )
-        models.EmState.objects.update_or_create(
-            anchor=anchor, defaults={"state": em.model_dump()}
-        )
-
-    if input.acquisition_metadata:
-        app, release = (None, None) if imported else light_path_logic.caller()
-        models.AcquisitionMetadata.objects.update_or_create(
-            anchor=anchor,
-            defaults={
-                "metadata": parse_json_object(
-                    input.acquisition_metadata.metadata_string,
-                    "anchor.acquisitionMetadata.metadataString",
-                ),
-                "format": input.acquisition_metadata.format,
-                "app": app or None,
-                "release": release,
-            },
-        )
-
-    if input.ome_metadata:
-        logger.debug(
-            "Creating OME metadata for coordinate anchor with coordinates %s",
-            anchor.coordinates,
-        )
-        models.OmeMetadata.objects.update_or_create(
-            anchor=anchor,
-            defaults={
-                "metadata": parse_json_object(
-                    input.ome_metadata.metadata_string,
-                    "anchor.omeMetadata.metadataString",
-                )
-            },
-        )
-
     if input.value_histogram:
         models.ValueHistogram.objects.update_or_create(
             anchor=anchor,
@@ -1354,14 +1150,6 @@ def _write_anchor_spokes(
         # A table's or a sparse dataset's anchor has no dataset, and no array lens to colour.
         if anchor.dataset_id is not None:
             scene_logic.refresh_display_colors([anchor.dataset_id])
-
-    if input.acquisition_window:
-        # Saving it derives the container's acquisition columns again (core/signals.py).
-        window = input.acquisition_window
-        models.AcquisitionWindow.objects.update_or_create(
-            anchor=anchor,
-            defaults={"start": window.start, "end": window.end or window.start},
-        )
 
     if input.phasor_histogram:
         _write_phasor_histogram(anchor, input.phasor_histogram, axis_specs or [])

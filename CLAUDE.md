@@ -265,18 +265,16 @@ breaking release; `core/0001` carries the `cube` and `vector` extensions by hand
 
 **What a file says of itself is the file's** (`FileMetadata`, `setFileMetadata`): one row per part
 of it, under the `seriesIdentifier` its `FileLink`s name, so a dataset reads its header through
-its link and ten datasets of one file keep one. Reading a part again writes the same row. The
-anchor spokes `omeMetadata` and `acquisitionMetadata` said it once per dataset and are
-deprecated; `metadata_to_files` copies what they hold.
+its link and ten datasets of one file keep one. Reading a part again writes the same row.
 
 **A recording says what happened, an anchor describes the values.** What data was made of and
 with -- light, settings, order, times -- is the dataset's `Recording`; what it was computed from is
 `derivedFrom`; a `CoordinateAnchor` only says what the numbers at some coordinates *are*: stated by
 who made them (`label`, `meaning`, `segmentation`) or counted from them (histograms). What was
 counted over a table's column is the column's (`setColumnSummary`). An app writing three maps into
-one array labels each position and says its `meaning` (`DISTANCE`, 'µm'). The scanner states, the
-acquisition window and the column summaries on an anchor are deprecated
-inputs; never add a spoke for something that happened, or for how something looks.
+one array labels each position and says its `meaning` (`DISTANCE`, 'µm'). The column summaries on an
+anchor are a deprecated input; never add a spoke for something that happened, or for how
+something looks. When an anchor's values were recorded is `recording.span_at(anchor)`.
 
 ## Migrations and jobs
 

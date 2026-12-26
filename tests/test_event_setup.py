@@ -37,7 +37,7 @@ async def test_a_measurement_takes_its_datas_setup_and_refuses_another(
     vibratome = (
         await run(ctx, SETUP, {"input": {"name": "VT1200S", "category": "vibratome"}})
     )["createSetup"]
-    await core_models.Instrument.objects.acreate(
+    instrument = await core_models.Instrument.objects.acreate(
         organization=org, ref="sha256:lsm", setup_id=confocal["id"], graph={}
     )
 
@@ -55,9 +55,7 @@ async def test_a_measurement_takes_its_datas_setup_and_refuses_another(
     anchor = await core_models.CoordinateAnchor.objects.acreate(
         dataset=image, organization=org, coordinates={}
     )
-    await core_models.OptikitState.objects.acreate(
-        anchor=anchor, state={"instrument": "sha256:lsm"}
-    )
+    await core_models.Recording.objects.acreate(dataset=image, instrument=instrument)
     measured = [{"source": {"anchor": str(anchor.pk)}, "entity": slice_}]
     taken = {
         "category": "MEASUREMENT",

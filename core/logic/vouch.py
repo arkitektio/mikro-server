@@ -17,7 +17,6 @@ phasor calibrations. Drawing collections and shapes grow, so they wait for pinne
 
 import dataclasses
 import datetime
-import json
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -85,23 +84,8 @@ def _as_given(value: object) -> object:
     return value
 
 
-#: The anchor spokes that are recorded facts: (model, what its row states, that as a create input).
+#: The anchor spokes that are facts: (model, what its row states, that as a create input).
 SPOKES: dict[str, tuple[type["Model"], Callable[[Any], Any], Callable[[Any], Any]]] = {
-    "microscope": (models.OptikitState, lambda row: row.state, _as_given),
-    "rig": (models.RigState, lambda row: row.state, _as_given),
-    "mr": (models.MrState, lambda row: row.state, _as_given),
-    "ct": (models.CtState, lambda row: row.state, _as_given),
-    "em": (models.EmState, lambda row: row.state, _as_given),
-    "acquisition_metadata": (
-        models.AcquisitionMetadata,
-        lambda row: row.metadata,
-        lambda said: {"metadata_string": json.dumps(said)},
-    ),
-    "ome_metadata": (
-        models.OmeMetadata,
-        lambda row: row.metadata,
-        lambda said: {"metadata_string": json.dumps(said)},
-    ),
     "label": (models.ChannelLabel, lambda row: row.label, lambda said: {"label": said}),
     "meaning": (
         models.ValueMeaning,
@@ -113,15 +97,7 @@ SPOKES: dict[str, tuple[type["Model"], Callable[[Any], Any], Callable[[Any], Any
         lambda row: row.kind,
         lambda said: {"kind": said},
     ),
-    "acquisition_window": (
-        models.AcquisitionWindow,
-        lambda row: {"start": row.start.isoformat(), "end": row.end.isoformat()},
-        _as_given,
-    ),
 }
-
-#: The spokes whose state may name an instrument by ref.
-STATES = ("microscope", "rig", "mr", "ct", "em")
 
 #: Kinds whose bytes hang off child rows: (child model, its FK to the node, what names a child).
 PARTS: dict[str, tuple[type["Model"], str, str]] = {
@@ -253,7 +229,7 @@ def manifest(
             entry.problems.append(str(error))
     return Manifest(
         roots=[f"{kind}:{pk}" for kind, pk in roots],
-        nodes=[*out.values(), *_extras(out, organization)],
+        nodes=[*out.values(), *_extras(out)],
     )
 
 
@@ -286,13 +262,10 @@ def _state(
     return entry
 
 
-def _extras(
-    out: dict[tuple[str, int], ManifestNode], organization: "Organization"
-) -> list[ManifestNode]:
+def _extras(out: dict[tuple[str, int], ManifestNode]) -> list[ManifestNode]:
     """The levels, anchors and recordings of the containers listed, and the instruments those name."""
-    instruments, anchors = _anchors(out, organization)
-    recordings = _recordings(out, instruments)
-    return [*_levels(out), *instruments.values(), *anchors, *recordings]
+    instruments, recordings = _recordings(out)
+    return [*_levels(out), *instruments, *_anchors(out), *recordings]
 
 
 def _levels(out: dict[tuple[str, int], ManifestNode]) -> list[ManifestNode]:
@@ -344,10 +317,8 @@ def _levels(out: dict[tuple[str, int], ManifestNode]) -> list[ManifestNode]:
     return added
 
 
-def _anchors(
-    out: dict[tuple[str, int], ManifestNode], organization: "Organization"
-) -> tuple[dict[str, ManifestNode], list[ManifestNode]]:
-    """The instruments recorded facts name, by ref, and every anchor holding such a fact, under its container."""
+def _anchors(out: dict[tuple[str, int], ManifestNode]) -> list[ManifestNode]:
+    """Every anchor saying what values are, under its container."""
     owners: dict[int, ManifestNode] = {}
     for kind, column in ANCHORED.items():
         pks = [pk for (held, pk) in out if held == kind]
@@ -360,31 +331,6 @@ def _anchors(
         rows: Any = model._default_manager.filter(anchor_id__in=owners)
         for row in rows:
             said.setdefault(row.anchor_id, {})[name] = read(row)
-
-    refs = {
-        spokes[name]["instrument"]
-        for spokes in said.values()
-        for name in STATES
-        if isinstance(spokes.get(name), dict) and spokes[name].get("instrument")
-    }
-    instruments: dict[str, ManifestNode] = {}
-    for instrument in models.Instrument.objects.filter(
-        organization=organization, ref__in=refs
-    ):
-        instruments[instrument.ref] = _instrument(
-            instrument,
-            # As near as the nearest thing recorded on it, or a cut would hide it from that.
-            depth=max(
-                owners[pk].depth
-                for pk, spokes in said.items()
-                if any(
-                    isinstance(state := spokes.get(name), dict)
-                    and state.get("instrument") == instrument.ref
-                    for name in STATES
-                )
-            ),
-            by_key=any(owner.by_key for owner in owners.values()),
-        )
 
     coordinates = dict(
         models.CoordinateAnchor.objects.filter(pk__in=said).values_list(
@@ -403,25 +349,12 @@ def _anchors(
             by_key=owner.by_key,
         )
         anchors.append(entry)
-        over: list[tuple[ManifestNode, dict[str, Any]]] = [(owner, {"kind": "ANCHOR"})]
-        for name in STATES:
-            state = said[pk].get(name)
-            ref = state.get("instrument") if isinstance(state, dict) else None
-            if not ref:
-                continue
-            if ref not in instruments:
-                entry.problems.append(f"Its instrument {ref} is not stored")
-                continue
-            named = instruments[ref]
-            entry.parents.append((INSTRUMENT, named.pk))
-            over.append((named, {"kind": "INSTRUMENT", "spoke": name}))
-        if not entry.problems:
-            _state(
-                entry,
-                fields={"coordinates": coordinates.get(pk) or {}, **said[pk]},
-                parents=over,
-            )
-    return instruments, anchors
+        _state(
+            entry,
+            fields={"coordinates": coordinates.get(pk) or {}, **said[pk]},
+            parents=[(owner, {"kind": "ANCHOR"})],
+        )
+    return anchors
 
 
 def _instrument(
@@ -449,9 +382,10 @@ def _instrument(
 
 
 def _recordings(
-    out: dict[tuple[str, int], ManifestNode], instruments: dict[str, ManifestNode]
-) -> list[ManifestNode]:
-    """How each container listed was recorded. An instrument not there yet is put with the others."""
+    out: dict[tuple[str, int], ManifestNode],
+) -> tuple[list[ManifestNode], list[ManifestNode]]:
+    """The instruments the containers listed were recorded with, and how each was recorded."""
+    instruments: dict[str, ManifestNode] = {}
     found: list[ManifestNode] = []
     for row in _of_recordings(models.Recording.objects, "", out).select_related(
         "instrument"
@@ -507,7 +441,7 @@ def _recordings(
                 fields={said: value for said, value in fields.items() if value},
                 parents=over,
             )
-    return found
+    return list(instruments.values()), found
 
 
 def _moment(moment: datetime.datetime | None) -> str | None:

@@ -1,7 +1,7 @@
 """What each channel of a dataset shows, computed from the records (RFC-13 labelling).
 
 Nothing here is stored. A channel's fluorophore comes from an asserted DETECTS, else its
-name, else its spectrum against the fluorophores the sample's events put there. A
+name; one with neither stays undecided among the fluorophores the sample's events put there. A
 transmitted-light channel detects stains instead: the one it is named after, else every one on the sample. What it shows
 is where the kinds' behaviours lead: from the fluorophore to the reagents bearing it, along what each
 binds, on to the next applied reagent bearing that, until a kind no applied reagent bears.
@@ -17,22 +17,16 @@ from collections.abc import Callable
 
 from django.db.models import Q
 from kante.types import Info
-from pydantic import ValidationError
 
 from core import models as core_models
 from core.logic.channels import is_transmitted, normalize, rgb_components
 from core.logic.scene import declared_rgb
 from core.scoping import get_for_org
 from entity import blinding, enums, logic, models
-from optikit.models import ChannelSpectrumModel, OptikitStateModel
 
-#: How far a recorded wavelength may sit from a peak (pm): the Imaris converter's 25 nm.
-TOLERANCE = 25_000
-
-ASSERTED, NAME, SPECTRUM, TRANSMITTED, DERIVED = (
+ASSERTED, NAME, TRANSMITTED, DERIVED = (
     enums.ChannelEvidence.ASSERTED,
     enums.ChannelEvidence.NAME,
-    enums.ChannelEvidence.SPECTRUM,
     enums.ChannelEvidence.TRANSMITTED,
     enums.ChannelEvidence.DERIVED,
 )
@@ -63,7 +57,6 @@ class Channel:
     index: int | None
     anchor: core_models.CoordinateAnchor | None
     name: str | None
-    spectrum: ChannelSpectrumModel | None
     transmitted: bool = False
     fluorophores: list[Detected] = dataclasses.field(default_factory=list)
     candidates: list[models.EntityKind] = dataclasses.field(default_factory=list)
@@ -209,26 +202,6 @@ def reaches(
     return found
 
 
-def _fits(
-    peaks: list[tuple[int | None, int]], spectrum: ChannelSpectrumModel | None
-) -> bool:
-    """Every recorded wavelength agrees with one of the fluorophore's fluorescences; at least one is recorded."""
-    if spectrum is None:
-        return False
-    for excitation, emission in peaks:
-        checks = []
-        if spectrum.excitation is not None and excitation is not None:
-            checks.append(abs(spectrum.excitation - excitation) <= TOLERANCE)
-        if spectrum.emission is not None:
-            checks.append(abs(spectrum.emission - emission) <= TOLERANCE)
-        if spectrum.detection is not None:
-            band = spectrum.detection
-            checks.append(band.min <= emission <= band.max)
-        if checks and all(checks):
-            return True
-    return False
-
-
 def _named(kind: models.EntityKind, name: str | None) -> str | None:
     """The key or label of ``kind`` a channel's name spells, on whole words: "Leica/ECFP" spells ECFP, not "A"."""
     words = re.findall(r"[a-z0-9]+", (name or "").lower())
@@ -243,25 +216,11 @@ def _named(kind: models.EntityKind, name: str | None) -> str | None:
     return None
 
 
-def _spectrum(
-    anchor: core_models.CoordinateAnchor | None,
-) -> ChannelSpectrumModel | None:
-    spoke = getattr(anchor, "microscope", None) if anchor is not None else None
-    if spoke is None:
-        return None
-    try:
-        return OptikitStateModel(**spoke.state).channel
-    except ValidationError:
-        return (
-            None  # a state written before the model changed says nothing about spectra
-        )
-
-
 def _channels(dataset: core_models.ArrayDataset) -> list[Channel]:
     """One per index of the `c` axis (anchors exist only once something was said), or the whole dataset."""
     anchors = core_models.CoordinateAnchor.objects.filter(
         dataset=dataset
-    ).select_related("channel_label", "microscope")
+    ).select_related("channel_label")
     by_coordinates = {
         tuple(sorted(a.coordinates.items())): a
         for a in anchors
@@ -277,9 +236,7 @@ def _channels(dataset: core_models.ArrayDataset) -> list[Channel]:
         anchor = by_coordinates.get(key)
         label = getattr(anchor, "channel_label", None) if anchor is not None else None
         name = label.label if label else None
-        channels.append(
-            Channel(index, anchor, name, _spectrum(anchor), is_transmitted(name))
-        )
+        channels.append(Channel(index, anchor, name, is_transmitted(name)))
     # The components of a colour picture (a brightfield slide) are transmitted light too:
     # its declared RGB display, else channels named red, green and blue.
     declared = declared_rgb(dataset) if count is not None else None
@@ -297,7 +254,7 @@ def _assign(
     known: list[models.EntityKind],
     peaks: dict[int, list[tuple[int | None, int]]],
 ) -> None:
-    """Name first (the sample's fluorophores, else any ``known`` one), then spectrum; a spectral match counts only one-to-one.
+    """Name first (the sample's fluorophores, else any ``known`` one), then nothing: what glows and no channel has stays a candidate.
 
     ``candidates`` and ``known`` hold stains too: a deconvolved channel named Hematoxylin detects it by name.
     """
@@ -309,19 +266,9 @@ def _assign(
         if len(named) == 1:
             kind, word = named[0]
             channel.fluorophores.append(Detected(kind, NAME, word, on_sample))
-    taken = {d.kind.pk for c in channels for d in c.fluorophores}
-    undecided = [c for c in channels if not c.fluorophores]
     glowing = [k for pk, k in candidates.items() if pk in peaks]
-    free = [k for k in glowing if k.pk not in taken]
-    fits = {
-        id(c): [k for k in free if _fits(peaks[k.pk], c.spectrum)] for c in undecided
-    }
-    for channel in undecided:
-        mine = fits[id(channel)]
-        if len(mine) == 1 and sum(mine[0] in fits[id(c)] for c in undecided) == 1:
-            channel.fluorophores.append(Detected(mine[0], SPECTRUM))
-        else:
-            channel.candidates = mine or glowing
+    for channel in [c for c in channels if not c.fluorophores]:
+        channel.candidates = glowing
 
 
 def channel_labelling(info: Info, dataset_id: str) -> Labelling:

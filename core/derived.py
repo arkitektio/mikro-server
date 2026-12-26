@@ -23,6 +23,9 @@ cannot all be true" all leave the column null, but they are not the same thing:
 covers ``{"t": 3}``, which covers ``{"t": 3, "c": 0}``. :func:`envelope` and :func:`agreement`
 apply that one rule to ranges and to single values, so a deriver is a few lines.
 
+A deriver may also read something else of the container, as ``core.logic.acquisition`` does its
+recording: it names no sources, and whoever writes that calls :func:`request`.
+
 The columns follow the anchors on their own: every spoke model a deriver names as a source
 re-derives its container when saved or deleted (``core/signals.py``). A writer stating many
 anchors at once wraps them in :func:`deferred`, so the container is derived once rather than once
@@ -290,7 +293,7 @@ class DerivedField:
         self.deriver = deriver
         kwargs.setdefault(
             "help_text",
-            f"Derived from the coordinate anchors by {deriver.path}: {deriver.summary} Null when no anchor states it, or when they disagree",
+            f"Derived from the {'coordinate anchors' if deriver.sources else 'recording'} by {deriver.path}: {deriver.summary} Null when nobody said",
         )
         kwargs.update(null=True, blank=True, editable=False)
         super().__init__(*args, **kwargs)

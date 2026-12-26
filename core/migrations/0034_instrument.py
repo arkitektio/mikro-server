@@ -102,7 +102,6 @@ def convert(old: dict) -> tuple[dict, list[dict], list[dict]]:
 
 def forward(apps, schema_editor) -> None:  # noqa: ANN001 -- the migration signature
     from lightpath.objects.models import LightpathGraphModel, instrument_ref
-    from optikit.models import OptikitStateModel
 
     LightPath = apps.get_model("core", "LightPath")
     OptikitState = apps.get_model("core", "OptikitState")
@@ -125,7 +124,7 @@ def forward(apps, schema_editor) -> None:  # noqa: ANN001 -- the migration signa
             "elements": states,
             "beams": beams,
         }
-        spoke.state = OptikitStateModel(**state).against(model).model_dump()
+        spoke.state = state
         spoke.save(update_fields=["state"])
 
 

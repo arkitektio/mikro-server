@@ -20,6 +20,7 @@ from core import models as core_models
 from core.creation import CreationContext
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import frame_relation
+from core.logic import recording as recording_logic
 from core.scoping import for_org, get_for_org
 from entity import (
     ancestry,
@@ -1754,7 +1755,7 @@ def record_event(
 ) -> models.Event:
     """One event, and its participants (OUT entities named by kind are made with it) or, a measurement, its data.
 
-    Without ``start`` a measurement spans its data's acquisition windows; else no one knows when.
+    Without ``start`` a measurement spans when its data was recorded; else no one knows when.
     The channel facts of what it reaches are refreshed once, after the last participant.
     """
     from entity import channel_facts
@@ -2706,17 +2707,11 @@ def mention_labels(
 
 
 def acquired_at(mention: models.InstanceMention) -> datetime.datetime | None:
-    """When the measured data was taken: its measurement, else the anchor's window, else its dataset's start."""
+    """When the measured data was taken: as its measurement says, else its recording."""
     if mention.event is not None and mention.event.start is not None:
         return mention.event.start
     anchor = mention.anchor
-    if anchor is None:
-        return None
-    window = getattr(anchor, "acquisition_window", None)
-    if window is not None:
-        return window.start
-    dataset = anchor.dataset
-    return dataset.acquisition_start if dataset is not None else None
+    return None if anchor is None else recording_logic.span_at(anchor)[0]
 
 
 def scalar_ids_about(entity_ids: Iterable[int], org: int) -> set[int]:

@@ -2,9 +2,8 @@
 
 The third container after the array and the table. A matrix's axes are enumerations, so an
 anchor's coordinates are positions along them -- ``{"feature": 12}`` is the twelfth feature,
-``{}`` the whole matrix -- and the spokes are the ones every container shares: a per-object
-expression matrix carries the microscope state of the recording it was computed from
-exactly as the image does. Array-only spokes (the phasors) are refused here as on a table.
+``{}`` the whole matrix -- and the spokes are the ones every container shares: what the values
+of a matrix are is said as it is of an image's. Array-only spokes (the phasors, a meaning) are refused here as on a table.
 """
 
 import pytest
@@ -33,7 +32,7 @@ query Anchors($id: ID!) {
       dataset { id }
       table { id }
       channelLabel { label }
-      microscope { state { stage { x } } }
+      valueHistogram { histogram bins }
     }
   }
 }
@@ -47,7 +46,7 @@ query List($sparse: ID!) {
 
 CREATE_ANCHOR = """
 mutation Attach($input: CreateCoordinateAnchorInput!) {
-  createCoordinateAnchor(input: $input) { id coordinates sparse { id } channelLabel { label } omeMetadata { id } }
+  createCoordinateAnchor(input: $input) { id coordinates sparse { id } channelLabel { label } valueHistogram { id } }
 }
 """
 
@@ -56,11 +55,7 @@ mutation Delete($input: DeleteSparseDatasetInput!) { deleteSparseDataset(input: 
 """
 
 SHAPE = [40, 12]
-MICROSCOPE = {
-    "stage": {"x": "100.5 um", "y": "-3.25 um"},
-    "temperature": "37 degC",
-    "devices": [],
-}
+HISTOGRAM = {"histogram": [3.0, 1.0], "bins": [0.0, 1.0]}
 
 
 async def _index_table(ctx: HttpContext, name: str, key: str) -> str:
@@ -126,11 +121,11 @@ async def test_a_sparse_anchor_pins_spokes_to_its_axes(
             {
                 "axisAnchors": [{"axis": "feature", "value": 12}],
                 "label": {"label": "GAD1"},
-                "microscope": MICROSCOPE,
+                "valueHistogram": HISTOGRAM,
             },
             {
                 "axisAnchors": [],
-                "omeMetadata": {"metadataString": '{"Instrument": "confocal"}'},
+                "label": {"label": "all of it"},
             },
         ],
     )
@@ -152,14 +147,12 @@ async def test_a_sparse_anchor_pins_spokes_to_its_axes(
         for anchor in anchors
     )
 
-    label = await models.ChannelLabel.objects.aget(anchor__sparse_id=sparse_id)
-    assert label.label == "GAD1"
+    labels = models.ChannelLabel.objects.filter(anchor__sparse_id=sparse_id)
+    assert {label.label async for label in labels} == {"GAD1", "all of it"}
     assert (
-        await models.OptikitState.objects.filter(anchor__sparse_id=sparse_id).acount()
+        await models.ValueHistogram.objects.filter(anchor__sparse_id=sparse_id).acount()
         == 1
     )
-    ome = await models.OmeMetadata.objects.aget(anchor__sparse_id=sparse_id)
-    assert ome.metadata == {"Instrument": "confocal"}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -175,7 +168,7 @@ async def test_a_sparse_dataset_reads_its_anchors_back(
             {
                 "axisAnchors": [{"axis": "object", "value": 7}],
                 "label": {"label": "cell 7"},
-                "microscope": MICROSCOPE,
+                "valueHistogram": HISTOGRAM,
             }
         ],
     )
@@ -193,7 +186,7 @@ async def test_a_sparse_dataset_reads_its_anchors_back(
     assert anchor["sparse"] == {"id": sparse_id}
     assert anchor["dataset"] is None and anchor["table"] is None
     assert anchor["channelLabel"] == {"label": "cell 7"}
-    assert anchor["microscope"]["state"]["stage"]["x"] is not None
+    assert anchor["valueHistogram"] == HISTOGRAM
 
     listed = await schema.execute(
         LIST_ANCHORS,
@@ -291,7 +284,7 @@ async def test_metadata_is_attached_to_an_existing_matrix_on_one_anchor(
                 "anchor": {
                     "axisAnchors": [{"axis": "feature", "value": 3}],
                     "label": {"label": "second"},
-                    "omeMetadata": {"metadataString": "{}"},
+                    "valueHistogram": HISTOGRAM,
                 },
             }
         },
@@ -309,7 +302,7 @@ async def test_metadata_is_attached_to_an_existing_matrix_on_one_anchor(
     label = await models.ChannelLabel.objects.aget(anchor__sparse_id=sparse_id)
     assert label.label == "second"
     assert (
-        await models.OmeMetadata.objects.filter(anchor__sparse_id=sparse_id).acount()
+        await models.ValueHistogram.objects.filter(anchor__sparse_id=sparse_id).acount()
         == 1
     )
 

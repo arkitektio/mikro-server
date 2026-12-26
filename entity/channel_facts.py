@@ -9,8 +9,7 @@ which hides a fact resting on a column its viewer is blind to (`ChannelFact.reli
 
 Who an input reaches:
 
-* an anchor, its label, its spectrum or its acquisition window, a mention on an anchor: that
-  anchor's dataset;
+* an anchor, its label, a mention on an anchor, a recording: that one's dataset;
 * an entity, an event or a participation: the datasets measuring anything in or below the
   entities those events took part with (`about`);
 * a kind's behaviours or its label: the datasets whose labelling went through it
@@ -233,7 +232,7 @@ def of_kinds(kind_ids: Iterable[int | str | None], *, named: bool = True) -> lis
 
 
 def candidates() -> set[int]:
-    """The datasets something could label: an anchor with a label, a spectrum or a mention."""
+    """The datasets something could label: an anchor with a label or a mention."""
     anchors = core_models.CoordinateAnchor.objects.filter(dataset__isnull=False)
     mentioned = models.InstanceMention.objects.filter(anchor__isnull=False).values(
         "anchor_id"
@@ -243,9 +242,6 @@ def candidates() -> set[int]:
     )
     return set(
         anchors.filter(
-            Q(channel_label__isnull=False)
-            | Q(microscope__isnull=False)
-            | Q(pk__in=mentioned)
-            | Q(pk__in=classed)
+            Q(channel_label__isnull=False) | Q(pk__in=mentioned) | Q(pk__in=classed)
         ).values_list("dataset_id", flat=True)
     )
