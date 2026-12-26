@@ -187,6 +187,18 @@ class Task(OrgScoped):
     args_hash_algorithm: str = kante.django_field(
         description="The args canonicalization algorithm/version"
     )
+    args: JSON | None = kante.django_field(
+        description="The args the task ran with, as rekuest signed them, by port key: the settings of whatever it made. Null when they are not known: it ran before rekuest sent them, or they were too large to send"
+    )
+    action_id: str | None = kante.django_field(
+        description="The id of the action that ran, on the issuing rekuest, if known"
+    )
+    action_hash: str | None = kante.django_field(
+        description="The hash of the action that ran: the same function on any rekuest, if known"
+    )
+    action_name: str | None = kante.django_field(
+        description="The name of the action that ran, when the task was assigned, if known"
+    )
     organization: Organization = kante.django_field(
         description="The organization the task ran in"
     )

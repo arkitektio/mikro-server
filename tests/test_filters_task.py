@@ -6,6 +6,7 @@ import pytest
 from kante.context import HttpContext
 from koherent.models import Task
 
+from core import models
 from mikro_server.schema import schema
 
 QUERY = """
@@ -121,3 +122,72 @@ async def test_tasks_search_matches_task_id_or_agent_client_id(
         await _query_task_ids(authenticated_context, {"search": "no-such-thing"})
         == set()
     )
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_filter_by_what_was_called(
+    db: None, authenticated_context: HttpContext
+) -> None:
+    """Tasks, and what they made, are found by the action and the args it ran with."""
+    calls: dict[str, tuple[str, dict[str, object] | None]] = {
+        "low": ("Segment Cells", {"flow": 0.2, "a__b": "x"}),
+        "high": ("Segment Cells", {"flow": 0.8, "contains": [1, 2]}),
+        "empty": ("Segment Cells", {"flow": None}),
+        "missing": ("Segment Cells", {}),
+        "switch": ("Segment Cells", {"flow": True}),
+        "text": ("Segment Cells", {"flow": "0.2"}),
+        "unknown": ("Segment Cells", None),
+        "other": ("Blur", {"flow": 0.2}),
+    }
+    for name, (action, args) in calls.items():
+        task = await _seed_task(
+            authenticated_context,
+            name,
+            action_name=action,
+            action_hash=f"sha-{action}",
+            args=args,
+        )
+        await models.Folder.objects.acreate(
+            name=name,
+            organization=authenticated_context.request.organization,
+            creator=authenticated_context.request.user,
+            membership=authenticated_context.request.membership,
+            created_through=task,
+        )
+
+    async def found(**call: object) -> set[str]:
+        tasks = await _query_task_ids(authenticated_context, {"call": call})
+        result = await schema.execute(
+            """
+            query Made($filters: FolderFilter) {
+                folders(filters: $filters) { name createdThrough { args actionName } }
+            }
+            """,
+            context_value=authenticated_context,
+            variable_values={"filters": {"madeBy": call}},
+        )
+        assert not result.errors, result.errors
+        assert result.data
+        folders = result.data["folders"]
+        assert {f["name"] for f in folders} == tasks
+        for folder in folders:
+            action, args = calls[folder["name"]]
+            assert folder["createdThrough"] == {"args": args, "actionName": action}
+        return tasks
+
+    async def with_arg(key: str, **condition: object) -> set[str]:
+        return await found(action="Segment Cells", args=[{"key": key, **condition}])
+
+    assert await found(action="Blur") == {"other"}
+    assert await found(actionHash="sha-Segment Cells") == set(calls) - {"other"}
+    assert await with_arg("flow", equals=0.2) == {"low"}
+    assert await with_arg("flow", equals="0.2") == {"text"}
+    assert await with_arg("flow", equals=True) == {"switch"}
+    assert await with_arg("flow", equals=None) == {"empty", "missing"}
+    assert await with_arg("flow", max=0.4) == {"low"}
+    assert await with_arg("flow", min=0.4) == {"high"}
+    assert await with_arg("flow", min=0.1, max=0.9) == {"low", "high"}
+    # Keys that would mean something else in a Django path.
+    assert await with_arg("a__b", equals="x") == {"low"}
+    assert await with_arg("contains", equals=[1, 2]) == {"high"}

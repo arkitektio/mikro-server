@@ -50,6 +50,7 @@ from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce
 from kante.types import Info
 from koherent.models import Task as KoherentTask
+from koherent.strawberry import TaskCallFilter, task_call_q
 from pydantic import ValidationError
 from strawberry import auto
 from strawberry_django.filters import FilterLookup
@@ -424,6 +425,13 @@ class CreatedThroughFilterMixin:
     def created_through(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
         """Match items created through the task with this database ID."""
         return Q(**{f"{prefix}created_through_id": value})
+
+    @kante.filter_field(
+        description="Filter by what was called to make the item: the action, and the args it ran with"
+    )
+    def made_by(self, info: Info, value: TaskCallFilter, prefix: str) -> Q:
+        """Match items whose creating task ran this action with these args."""
+        return task_call_q(value, f"{prefix}created_through__")
 
     @kante.filter_field(
         description="Filter by the sub of the user that assigned the creating task"
@@ -1841,6 +1849,13 @@ class TaskFilter(IdsFilterMixin, CreatedAtFilterMixin):
     root_task_id: FilterLookup[str] | None
     agent_client_id: FilterLookup[str] | None
     issuer: FilterLookup[str] | None
+
+    @kante.filter_field(
+        description="Filter by what was called: the action, and the args it ran with"
+    )
+    def call(self, info: Info, value: TaskCallFilter, prefix: str) -> Q:
+        """Match tasks that ran this action with these args."""
+        return task_call_q(value, prefix)
 
     @kante.filter_field(description="Filter by the assigner's subject ID")
     def assigner(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
