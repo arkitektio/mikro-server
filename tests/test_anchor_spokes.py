@@ -7,6 +7,8 @@ from arkitekt_datalayer.models import ZarrStore
 from kante.context import HttpContext
 from strawberry.types import ExecutionResult
 
+from core.enums import ValueQuantity
+from core.mutations.array_dataset import ValueMeaningInputModel
 from mikro_server.schema import schema
 
 CREATE = """
@@ -81,3 +83,17 @@ async def test_an_anchor_says_what_its_values_are_of(
             "meaning": {"quantity": "PHASE", "unit": "rad"},
         }
     ]
+
+
+def test_a_unit_measures_what_the_values_are_of() -> None:
+    def said(quantity: ValueQuantity, unit: str) -> str | None:
+        return ValueMeaningInputModel(quantity=quantity, unit=unit).unit
+
+    assert said(ValueQuantity.ATTENUATION, "HU") == "HU"
+    assert said(ValueQuantity.FIELD_MAP, "rad/s") == "rad/s"
+    for quantity, unit in (
+        (ValueQuantity.VELOCITY, "HU"),
+        (ValueQuantity.VELOCITY, "cm/scond"),
+    ):
+        with pytest.raises(ValueError):
+            said(quantity, unit)

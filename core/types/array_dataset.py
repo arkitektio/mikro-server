@@ -1257,8 +1257,8 @@ class ValueMeaning:
 
     id: auto
     quantity: enums.ValueQuantity = kante.django_field(description="What they are of")
-    unit: str | None = kante.django_field(
-        description="Their unit, as the source spells it, e.g. 'cm/s' or 'HU'. Null: they have none, or nobody said"
+    unit: kanne_scalars.Unit | None = kante.django_field(
+        description="Their unit, e.g. 'cm/s' or 'HU'. Null: they have none, or nobody said"
     )
 
 

@@ -38,6 +38,7 @@ from core.mutations._generic import (
     self_owner,
 )
 from core.scoping import get_for_org
+from kanne_server import scalars as kanne_scalars
 from recordkit.blocks import BlockSent
 from recordkit.claims import ClaimSent
 from recordkit.inputs import ClaimInput, RecordedWithInput, RecordingBlockInput
@@ -288,9 +289,34 @@ class LabelInput:
     )
 
 
+#: What a quantity is measured in: a unit of the dimension of one of these. Any, for one not listed.
+_MEASURED_IN: dict[enums.ValueQuantity, tuple[str, ...]] = {
+    enums.ValueQuantity.PHASE: ("rad",),
+    enums.ValueQuantity.FIELD_MAP: ("Hz", "T"),
+    enums.ValueQuantity.VELOCITY: ("cm/s",),
+    enums.ValueQuantity.ATTENUATION: ("HU", "1/cm"),
+    enums.ValueQuantity.DISTANCE: ("µm", "pixel"),
+}
+
+
 class ValueMeaningInputModel(BaseModel):
     quantity: enums.ValueQuantity
     unit: str | None = Field(None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def _of_its_quantity(self) -> "ValueMeaningInputModel":
+        if self.unit is None:
+            return self
+        self.unit = kanne_scalars.parse_unit(self.unit)
+        units = _MEASURED_IN.get(self.quantity)
+        if units is None or kanne_scalars.is_arbitrary_unit(self.unit):
+            return self
+        dimension = kanne_scalars.parse_dimension(self.unit)
+        if dimension not in {kanne_scalars.parse_dimension(unit) for unit in units}:
+            raise ValueError(
+                f"{self.quantity.value} is not measured in {self.unit}, but in a unit like {' or '.join(units)}"
+            )
+        return self
 
 
 @kante.pydantic_input(
@@ -299,9 +325,9 @@ class ValueMeaningInputModel(BaseModel):
 )
 class ValueMeaningInput:
     quantity: enums.ValueQuantity = strawberry.field(description="What they are of")
-    unit: str | None = strawberry.field(
+    unit: kanne_scalars.Unit | None = strawberry.field(
         default=None,
-        description="Their unit, as the source spells it, e.g. 'rad', 'cm/s' or 'HU'",
+        description="Their unit, one that measures the quantity: 'rad', 'cm/s', 'HU'; 'a.u.' where it is arbitrary. Leave it out where nobody said",
     )
 
 

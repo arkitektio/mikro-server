@@ -46,6 +46,9 @@ ALLOWED_HOSTS: list[str] = list(conf.django.hosts)
 
 # Application definition
 
+# A CT's numbers: a scale with its nothing at water's, which converts to no other unit. As in kanne.
+KANNE = {"definitions": ["hounsfield_unit = [hounsfield] = HU = hounsfield"]}
+
 INSTALLED_APPS = [
     "daphne",
     "django.contrib.admin",
