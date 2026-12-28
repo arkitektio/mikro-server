@@ -56,6 +56,7 @@ REVIEWED = {
     "Query.events": GUARDED,
     "ReadoutCandidate.event": GUARDED,
     "Relation.event": GAP,
+    "SampleDye.events": GUARDED,
     "ScheduleStep.parameters": GAP,
     "ShownKind.events": GAP,
     "SpecimenFrame.event": GAP,
