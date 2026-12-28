@@ -233,16 +233,16 @@ asks the same through `measuredRoots(filters: MeasuredRootFilter)` -- `roots`' f
 `about` and `channel`, in `entity/roots.py`: the entity app hands core's `roots` the matching
 datasets as a lazy queryset (`RootFilter.datasets`), spliced into its cached SQL after the
 cache, and a file answers by one of its series, like `spec` (`tests/test_measured_roots.py`).
-**Channel facts are stored** (`ChannelFact`, `DatasetLabelling`, internal: no structure): what
+**What a channel shows is stored on its anchor** (`InferredLabel`, `DatasetLabelling`, internal: no structure): what
 `entity.labelling.compute` says each channel detects and shows, for nobody in particular, so
 `measuredArrayDatasets(filters: {channel: {shows, fluorophore}})` reads SQL. Their inputs
 change, so every writer refreshes the datasets it reaches in the same transaction
-(`entity/channel_facts.py`, receivers in `entity/signals.py`; `batched()` folds a multi-row
+(`entity/inferred_labels.py`, which makes the anchor of a channel nobody described; receivers in `entity/signals.py`; `batched()` folds a multi-row
 write into one refresh); a kind's behaviours reach the datasets listing it in
 `DatasetLabelling.kinds`, an instrument's part those recorded with it that measure an entity. A new input of labelling needs
-a receiver, and a step in `tests/test_channel_facts.py`'s oracle, which fails for a forgotten
+a receiver, and a step in `tests/test_inferred_labels.py`'s oracle, which fails for a forgotten
 one. Which fluorophore a channel detects is decided by its recorded light against the spectra of those
-on the sample (`entity/spectra.py`, `entity/channel_light.py`), never by its name. `channelLabelling` still computes live, per viewer; the filter hides a fact whose
+on the sample (`entity/spectra.py`, `entity/channel_light.py`), never by its name. `channelLabelling` still computes live, per viewer; the filter hides a label whose
 `relied_on` entities have a column the viewer is blind to.
 
 **Storage is not an entity** (`entity/storage.py`): a `Storage` tree (room › freezer › rack ›
@@ -308,8 +308,8 @@ What this service declares:
 
 - Setup, in order: `ensureadmin`, `restore_descriptors`, `merge_duplicate_lenses`,
   `repair_entity_tables` (the ancestry from `part_of`, participants' directions: what a rollback
-  to a build without them left out), `relabel_datasets` (the channel facts of datasets never
-  labelled; `--all`, as an operator job, recomputes every one and repairs drift -- facts can
+  to a build without them left out), `relabel_datasets` (the inferred labels of datasets never
+  labelled; `--all`, as an operator job, recomputes every one and repairs drift -- they can
   drift after a rollback until it runs). The second
   stores the descriptors of every row that misses a declared key (rows from before the key
   existed), announcing nothing; `--all` describes every row again after a describer changed what

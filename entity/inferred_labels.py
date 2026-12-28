@@ -1,11 +1,12 @@
-"""What each channel carries and shows, stored (`ChannelFact`) so a dataset filter reads it in SQL.
+"""What each channel detects and shows, stored on its anchor (`InferredLabel`) so a dataset filter reads it in SQL.
 
 `entity.labelling.compute` decides; this keeps its answer, for nobody in particular, beside the
 dataset. Its inputs change, so whoever writes one refreshes the datasets it reaches **in the
-same transaction** (the receivers in `entity/signals.py`): the facts commit with what they were
+same transaction** (the receivers in `entity/signals.py`): the labels commit with what they were
 read from. `relabel_datasets` (setup) fills what was never computed and, with `--all`, repairs
-drift. `channelLabelling` keeps computing live, per viewer; the stored facts serve the filter,
-which hides a fact resting on a column its viewer is blind to (`ChannelFact.relied_on`).
+drift. `channelLabelling` keeps computing live, per viewer; the stored labels serve the filter,
+which hides one resting on a column its viewer is blind to (`InferredLabel.relied_on`).
+A channel nobody said anything about is given its anchor here.
 
 Who an input reaches:
 
@@ -28,24 +29,35 @@ from core import models as core_models
 from core.logic.instrument import part_dataset_ids
 from entity import ancestry, enums, labelling, models
 
-#: (channel, role, kind, evidence, relied_on): one stored fact, as compared.
-Fact = tuple[int | None, str, int, str, tuple[int, ...]]
+#: (channel, role, kind, state, evidence, relied_on): one label, as compared.
+Label = tuple[int | None, str, int, str | None, str, tuple[int, ...]]
 
-_pending: contextvars.ContextVar[set[int] | None] = contextvars.ContextVar(
-    "channel_facts_pending", default=None
+#: The dataset being refreshed: an anchor made for its labels is no news to it.
+_refreshing: contextvars.ContextVar[int | None] = contextvars.ContextVar(
+    "inferred_labels_refreshing", default=None
 )
 
-_FLUOROPHORE = enums.ChannelFactRoleChoices.FLUOROPHORE.value
-_SHOWS = enums.ChannelFactRoleChoices.SHOWS.value
+_pending: contextvars.ContextVar[set[int] | None] = contextvars.ContextVar(
+    "inferred_labels_pending", default=None
+)
+
+_FLUOROPHORE = enums.InferredLabelRoleChoices.FLUOROPHORE.value
+_SHOWS = enums.InferredLabelRoleChoices.SHOWS.value
 
 
 def _relied(own: list[labelling.Own], kinds: set[int]) -> tuple[int, ...]:
-    """The entities whose own values name one of the fact's kinds: what a blind viewer cannot be shown it from."""
+    """The entities whose own values name one of the label's kinds: what a blind viewer cannot be shown it from."""
     return tuple(sorted({o.entity for o in own if o.names() & kinds}))
 
 
-def facts_of(computed: labelling.Computed) -> list[Fact]:
-    found: set[Fact] = set()
+def _in_order(found: Iterable[Label]) -> list[Label]:
+    return sorted(
+        found, key=lambda f: (f[0] is None, f[0] or 0, *f[1:3], f[3] or "", *f[4:])
+    )
+
+
+def labels_of(computed: labelling.Computed) -> list[Label]:
+    found: set[Label] = set()
     for channel in computed.labelling.channels:
         for detected in channel.fluorophores:
             kinds = {detected.kind.pk}
@@ -54,6 +66,7 @@ def facts_of(computed: labelling.Computed) -> list[Fact]:
                     channel.index,
                     _FLUOROPHORE,
                     detected.kind.pk,
+                    detected.state.key if detected.state else None,
                     detected.source.value,
                     _relied(computed.own, kinds),
                 )
@@ -67,23 +80,47 @@ def facts_of(computed: labelling.Computed) -> list[Fact]:
                     channel.index,
                     _SHOWS,
                     shown.kind.pk,
+                    None,
                     shown.source.value,
                     _relied(computed.own, kinds),
                 )
             )
-    return sorted(found, key=lambda f: (f[0] is None, f[0] or 0, *f[1:]))
+    return _in_order(found)
 
 
-def stored(dataset_id: int) -> list[Fact]:
-    rows = models.ChannelFact.objects.filter(dataset_id=dataset_id).values_list(
-        "channel", "role", "kind_id", "evidence", "relied_on"
+def stored(dataset_id: int) -> list[Label]:
+    rows = models.InferredLabel.objects.filter(
+        labelling__dataset_id=dataset_id
+    ).values_list(
+        "anchor__coordinates", "role", "kind_id", "state", "evidence", "relied_on"
     )
-    found = {(c, r, k, e, tuple(sorted(rel))) for c, r, k, e, rel in rows}
-    return sorted(found, key=lambda f: (f[0] is None, f[0] or 0, *f[1:]))
+    return _in_order(
+        {(at.get("c"), r, k, s, e, tuple(sorted(rel))) for at, r, k, s, e, rel in rows}
+    )
+
+
+def _anchors(
+    dataset: core_models.ArrayDataset,
+    computed: labelling.Computed,
+    channels: set[int | None],
+) -> dict[int | None, core_models.CoordinateAnchor]:
+    """The anchor of each of these channels, made where nobody said anything about it yet."""
+    token = _refreshing.set(dataset.pk)
+    try:
+        return {
+            c.index: c.anchor
+            or core_models.CoordinateAnchor.objects.create(
+                dataset=dataset, coordinates={} if c.index is None else {"c": c.index}
+            )
+            for c in computed.labelling.channels
+            if c.index in channels
+        }
+    finally:
+        _refreshing.reset(token)
 
 
 def refresh(dataset_ids: Iterable[int]) -> int:
-    """Compute and store the facts of these datasets; how many changed.
+    """Compute and store the labels of these datasets; how many changed.
 
     Each under its dataset's row lock, in pk order: two writers refreshing one dataset take
     turns, and the second reads what the first committed.
@@ -99,10 +136,14 @@ def refresh(dataset_ids: Iterable[int]) -> int:
             if dataset is None:
                 continue
             computed = labelling.compute(dataset)
-            facts = facts_of(computed)
+            labels = labels_of(computed)
             kinds = sorted(computed.kinds)
             held = models.DatasetLabelling.objects.filter(dataset=dataset).first()
-            if held is not None and sorted(held.kinds) == kinds and stored(pk) == facts:
+            if (
+                held is not None
+                and sorted(held.kinds) == kinds
+                and stored(pk) == labels
+            ):
                 continue
             if held is None:
                 held = models.DatasetLabelling.objects.create(
@@ -113,18 +154,19 @@ def refresh(dataset_ids: Iterable[int]) -> int:
             else:
                 held.kinds = kinds
                 held.save(update_fields=["kinds", "computed_at"])
-                models.ChannelFact.objects.filter(labelling=held).delete()
-            models.ChannelFact.objects.bulk_create(
-                models.ChannelFact(
+                models.InferredLabel.objects.filter(labelling=held).delete()
+            anchors = _anchors(dataset, computed, {label[0] for label in labels})
+            models.InferredLabel.objects.bulk_create(
+                models.InferredLabel(
                     labelling=held,
-                    dataset=dataset,
-                    channel=channel,
+                    anchor=anchors[channel],
                     role=role,
                     kind_id=kind,
+                    state=state,
                     evidence=evidence,
                     relied_on=list(relied),
                 )
-                for channel, role, kind, evidence, relied in facts
+                for channel, role, kind, state, evidence, relied in labels
             )
             changed += 1
     return changed
@@ -147,7 +189,7 @@ def batched() -> Iterator[None]:
 
 def touch(dataset_ids: Iterable[int | None]) -> None:
     """These datasets' inputs changed: refresh them now, or at the end of the batch."""
-    ids = {int(pk) for pk in dataset_ids if pk is not None}
+    ids = {int(pk) for pk in dataset_ids if pk is not None} - {_refreshing.get()}
     if not ids:
         return
     pending = _pending.get()

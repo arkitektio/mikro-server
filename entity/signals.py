@@ -1,10 +1,10 @@
 """What keeps the entity app's derived tables in step with their writers.
 
 * `EntityAncestry`: written as an entity is made; `setPartOf` adds its rows itself, before the
-  save whose receiver refreshes the channel facts of what is measured in or below it.
-* `ChannelFact`: every input of a dataset's labelling refreshes the datasets it reaches, in the
-  same transaction (`entity.channel_facts`). Not on the way out of a dataset, a kind or an
-  organization: what would be refreshed is going too, and a fact written then would outlive
+  save whose receiver refreshes the labels of what is measured in or below it.
+* `InferredLabel`: every input of a dataset's labelling refreshes the datasets it reaches, in the
+  same transaction (`entity.inferred_labels`). Not on the way out of a dataset, an anchor, a kind or an
+  organization: what would be refreshed is going too, and a label written then would outlive
   the collector that already chose what to delete.
 """
 
@@ -17,7 +17,7 @@ from django.dispatch import receiver
 
 from core import models as core_models
 from core.logic import frame_relation
-from entity import ancestry, channel_facts, models
+from entity import ancestry, inferred_labels, models
 
 #: The datasets a written or deleted row of one model reaches.
 Reach = Callable[[Model], list[int]]
@@ -35,18 +35,20 @@ def entity_saved(
         ancestry.write(instance.pk)
     elif not raw:
         # Its own columns (what a lot bears) count for every sample it was put on.
-        channel_facts.touch(channel_facts.about([instance.pk]))
+        inferred_labels.touch(inferred_labels.about([instance.pk]))
 
 
 _GOING: tuple[type[Model], ...] = (
     core_models.ArrayDataset,
+    # Its spokes go first, and it is still there to be labelled: its own delete refreshes.
+    core_models.CoordinateAnchor,
     models.EntityKind,
     Organization,
 )
 
 
 def _going(origin: object, keep: type[Model] | None = None) -> bool:
-    """Whether a delete cascades from a dataset, a kind or an organization being deleted."""
+    """Whether a delete cascades from a dataset, an anchor, a kind or an organization being deleted."""
     if origin is None:
         return False
     model = origin.model if isinstance(origin, QuerySet) else type(origin)
@@ -68,28 +70,28 @@ def _connect(
         **kw: object,
     ) -> None:
         if not raw and (on_create or not created):
-            channel_facts.touch(reached(instance))
+            inferred_labels.touch(reached(instance))
 
     def deleted(
         sender: type[Model], instance: Model, origin: object = None, **kw: object
     ) -> None:
         if not _going(origin, keep):
-            channel_facts.touch(reached(instance))
+            inferred_labels.touch(reached(instance))
 
     # weak=False: the receivers are closures, and nothing else holds on to them.
     post_save.connect(
-        saved, sender=model, weak=False, dispatch_uid=f"facts-saved-{model.__name__}"
+        saved, sender=model, weak=False, dispatch_uid=f"labels-saved-{model.__name__}"
     )
     post_delete.connect(
         deleted,
         sender=model,
         weak=False,
-        dispatch_uid=f"facts-deleted-{model.__name__}",
+        dispatch_uid=f"labels-deleted-{model.__name__}",
     )
 
 
 def _spoke(instance: Model) -> list[int]:
-    return channel_facts.of_anchors([instance.anchor_id])  # pyright: ignore[reportAttributeAccessIssue]
+    return inferred_labels.of_anchors([instance.anchor_id])  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def _anchor(instance: Model) -> list[int]:
@@ -100,8 +102,8 @@ def _participation(instance: Model) -> list[int]:
     # Gone, it no longer links its entity to the event: reach both sides.
     return sorted(
         {
-            *channel_facts.about([instance.entity_id]),  # pyright: ignore[reportAttributeAccessIssue]
-            *channel_facts.of_events([instance.event_id]),  # pyright: ignore[reportAttributeAccessIssue]
+            *inferred_labels.about([instance.entity_id]),  # pyright: ignore[reportAttributeAccessIssue]
+            *inferred_labels.of_events([instance.event_id]),  # pyright: ignore[reportAttributeAccessIssue]
         }
     )
 
@@ -111,19 +113,19 @@ def _event(instance: Model) -> list[int]:
     measured = models.InstanceMention.objects.filter(
         event_id=instance.pk, anchor__dataset__isnull=False
     ).values_list("anchor__dataset_id", flat=True)
-    return sorted({*channel_facts.of_events([instance.pk]), *measured})
+    return sorted({*inferred_labels.of_events([instance.pk]), *measured})
 
 
 def _behaviour(instance: Model) -> list[int]:
-    return channel_facts.of_kinds([instance.kind_id, instance.target_id])  # pyright: ignore[reportAttributeAccessIssue]
+    return inferred_labels.of_kinds([instance.kind_id, instance.target_id])  # pyright: ignore[reportAttributeAccessIssue]
 
 
 def _kind(instance: Model) -> list[int]:
-    return channel_facts.of_kinds([instance.pk])
+    return inferred_labels.of_kinds([instance.pk])
 
 
 def _part(instance: Model) -> list[int]:
-    return channel_facts.of_part(instance)  # pyright: ignore[reportArgumentType]
+    return inferred_labels.of_part(instance)  # pyright: ignore[reportArgumentType]
 
 
 for _model, _reach in (
@@ -136,7 +138,7 @@ for _model, _reach in (
     (models.KindBehaviour, _behaviour),
 ):
     _connect(_model, _reach)
-_connect(core_models.CoordinateAnchor, _anchor)
+_connect(core_models.CoordinateAnchor, _anchor, keep=core_models.CoordinateAnchor)
 # What a laser or a filter is sold as decides where its settings do not say. A new part is in no recording yet.
 _connect(core_models.Part, _part, on_create=False)
 # A new kind does nothing yet: what it does arrives as behaviours.

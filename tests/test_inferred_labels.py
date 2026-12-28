@@ -1,4 +1,4 @@
-"""Stored channel facts stay what labelling computes, whichever input changes.
+"""Stored inferred labels stay what labelling computes, whichever input changes.
 
 The oracle: after every write, through the writer a client uses, each dataset's stored facts
 equal a fresh computation for nobody in particular. Every step changes what some channel
@@ -14,7 +14,7 @@ from django.core.management import call_command
 from kante.context import HttpContext
 
 from core import models as core_models
-from entity import channel_facts, labelling, models
+from entity import inferred_labels, labelling, models
 from tests import seed
 from tests.test_channel_labelling import (
     CLASS,
@@ -51,7 +51,10 @@ def _drift(organization_id: int) -> dict[str, tuple[list, list]]:
         organization_id=organization_id
     ):
         computed = labelling.compute(dataset)
-        want, have = channel_facts.facts_of(computed), channel_facts.stored(dataset.pk)
+        want, have = (
+            inferred_labels.labels_of(computed),
+            inferred_labels.stored(dataset.pk),
+        )
         held = models.DatasetLabelling.objects.filter(dataset=dataset).first()
         kinds_ok = held is None or sorted(held.kinds) == sorted(computed.kinds)
         if want != have or not kinds_ok:
@@ -62,10 +65,10 @@ def _drift(organization_id: int) -> dict[str, tuple[list, list]]:
 def _shown(dataset: core_models.ArrayDataset) -> list[tuple[int | None, str, str]]:
     """The stored facts, readably: (channel, role, kind key)."""
     return sorted(
-        (f.channel, f.role, f.kind.key)
-        for f in models.ChannelFact.objects.filter(dataset=dataset).select_related(
-            "kind"
-        )
+        (f.anchor.coordinates.get("c"), f.role, f.kind.key)
+        for f in models.InferredLabel.objects.filter(
+            labelling__dataset=dataset
+        ).select_related("kind", "anchor")
     )
 
 
@@ -287,7 +290,9 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
         "mutation D($id: ID!) { deleteArrayDataset(input: {id: $id}) }",
         {"id": str(other.pk)},
     )
-    assert not await models.ChannelFact.objects.filter(dataset_id=other.pk).aexists()
+    assert not await models.InferredLabel.objects.filter(
+        labelling__dataset_id=other.pk
+    ).aexists()
     await oracle.holds("a deleted dataset")
     _ = parts
 
@@ -343,10 +348,12 @@ async def test_the_relabel_job_fills_what_was_never_computed_and_repairs_drift(
 
     held = await models.DatasetLabelling.objects.aget(dataset=stack)
     gfap = await models.EntityKind.objects.aget(key="GFAP")
-    await models.ChannelFact.objects.acreate(
+    c1 = await core_models.CoordinateAnchor.objects.aget(
+        dataset=stack, coordinates={"c": 1}
+    )
+    await models.InferredLabel.objects.acreate(
         labelling=held,
-        dataset=stack,
-        channel=1,
+        anchor=c1,
         role="SHOWS",
         kind=gfap,
         evidence="NAME",
@@ -355,7 +362,22 @@ async def test_the_relabel_job_fills_what_was_never_computed_and_repairs_drift(
     assert (1, "SHOWS", "GFAP") in await shown(stack), "missing only: left alone"
     await sync_to_async(call_command)("relabel_datasets", "--all")
     assert (1, "SHOWS", "GFAP") not in await shown(stack)
-    assert await sync_to_async(channel_facts.refresh)([stack.pk]) == 0
+    assert await sync_to_async(inferred_labels.refresh)([stack.pk]) == 0
+
+
+async def test_a_channel_nobody_described_gets_its_anchor_with_its_label(
+    authenticated_context: HttpContext,
+) -> None:
+    """Also when its anchor is deleted: one is made again, once, for what its light still says."""
+    stack, _ = await _stained_stack(authenticated_context)
+    c0 = core_models.CoordinateAnchor.objects.filter(
+        dataset=stack, coordinates={"c": 0}
+    )
+    old = await c0.aget()
+    await old.adelete()
+    assert (await c0.aget()).pk != old.pk
+    assert (0, "SHOWS", "MAP2") in await shown(stack)
+    await Oracle(authenticated_context).holds("a deleted anchor")
 
 
 def test_two_refreshers_of_one_dataset_take_turns(
@@ -376,7 +398,7 @@ def test_two_refreshers_of_one_dataset_take_turns(
         list(core_models.ArrayDataset.objects.select_for_update().filter(pk=dataset.pk))
 
     def refresh() -> object:
-        return channel_facts.refresh([dataset.pk])
+        return inferred_labels.refresh([dataset.pk])
 
     results = _race(hold, refresh, refresh)
     assert sorted(results) == [0, 1], results  # pyright: ignore[reportArgumentType]

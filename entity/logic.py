@@ -437,13 +437,13 @@ def _set_behaviours(
 ) -> None:
     """Add these behaviours, or (not ``add``) make them all it does. A fluorophore something relies on keeps fluorescing.
 
-    The channel facts of what it reaches are refreshed once, at the end (a bulk insert sends no signal).
+    The inferred labels of what it reaches are refreshed once, at the end (a bulk insert sends no signal).
     """
-    from entity import channel_facts
+    from entity import inferred_labels
 
-    with channel_facts.batched():
+    with inferred_labels.batched():
         targets = _write_behaviours(info, kind, specs, add=add)
-        channel_facts.touch(channel_facts.of_kinds([kind.pk, *targets]))
+        inferred_labels.touch(inferred_labels.of_kinds([kind.pk, *targets]))
 
 
 def _write_behaviours(
@@ -1316,7 +1316,7 @@ def set_part_of(info: Info, *, entity: str, part_of: str) -> models.Entity:
             f"Under '{parent.name}' the tree would be {below + 1 + above} deep; {ancestry.MAX_DEPTH} at most"
         )
     containment.check(thing.kind, parent)
-    # The rows first: saving refreshes the channel facts of what is measured in or below it,
+    # The rows first: saving refreshes the inferred labels of what is measured in or below it,
     # and those read what it is now part of.
     ancestry.attach(thing.pk, parent.pk)
     thing.part_of = parent
@@ -1907,9 +1907,9 @@ def record_event(
     """One event, and its participants (OUT entities named by kind are made with it) or, a measurement, its data.
 
     Without ``start`` a measurement spans when its data was recorded; else no one knows when.
-    The channel facts of what it reaches are refreshed once, after the last participant.
+    The inferred labels of what it reaches are refreshed once, after the last participant.
     """
-    from entity import channel_facts
+    from entity import inferred_labels
 
     ctx = CreationContext.from_info(info)
     recipe = get_for_org(models.Protocol, info, pk=protocol) if protocol else None
@@ -1931,7 +1931,7 @@ def record_event(
         end = spanned if end is KEEP else end
     end = None if end is KEEP else end
     _check_span(start, end)
-    with channel_facts.batched(), transaction.atomic():
+    with inferred_labels.batched(), transaction.atomic():
         event = models.Event.objects.create(
             organization=ctx.organization,
             category=category,
@@ -2009,10 +2009,10 @@ def update_event(
     it is today. ``participants`` replaces the list: one in the same role keeps its row (and
     history), with the parameters given; the rest are removed. ``revision`` refuses an edit over another's.
     """
-    from entity import channel_facts
+    from entity import inferred_labels
 
     ctx = CreationContext.from_info(info)
-    with channel_facts.batched(), transaction.atomic():
+    with inferred_labels.batched(), transaction.atomic():
         found = get_for_org(models.Event, info, pk=event)
         found = models.Event.objects.select_for_update().get(pk=found.pk)
         _check_revision(found, revision)
@@ -2079,11 +2079,11 @@ def update_event(
 
 def delete_event(info: Info, event: str) -> None:
     """Delete an event, its participations and, a measurement, the mentions filing data under it; its history keeps it."""
-    from entity import channel_facts
+    from entity import inferred_labels
 
     found = get_for_org(models.Event, info, pk=event)
     _check_sighted(info, found)
-    with channel_facts.batched(), transaction.atomic():
+    with inferred_labels.batched(), transaction.atomic():
         # Trashed ones too: they point at it.
         models.InstanceMention.all_objects.filter(event=found).delete()
         from entity import planning

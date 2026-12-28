@@ -18,7 +18,7 @@ from koherent.models import Trash
 from atlas import models as atlas_models
 from core.logic.deletion import Blocker, Casualty
 from core.mutations._generic import app_refusal, foreign_rows
-from entity import channel_facts, models
+from entity import inferred_labels, models
 
 ENTITY = "entity"
 KIND = "entitykind"
@@ -215,10 +215,10 @@ def _refuse(flight: Flight, name: str, cascade: bool) -> None:
 
 
 def _reached(entity_ids: list[int], kind_ids: list[int]) -> set[int]:
-    """The datasets whose channel facts read these things or kinds."""
+    """The datasets whose inferred labels read these things or kinds."""
     return {
-        *channel_facts.about(entity_ids),
-        *channel_facts.of_kinds(kind_ids),
+        *inferred_labels.about(entity_ids),
+        *inferred_labels.of_kinds(kind_ids),
     }
 
 
@@ -229,11 +229,11 @@ def _trash(root: models.Entity | models.EntityKind, flight: Flight) -> Trash:
         kinds = []
     else:
         kinds = [root.pk]
-    with channel_facts.batched(), transaction.atomic():
+    with inferred_labels.batched(), transaction.atomic():
         # Read before: once trashed, what reached them is hidden.
         reached = _reached(ids, kinds)
         made = koherent_trash.trash(root)
-        channel_facts.touch(reached)
+        inferred_labels.touch(reached)
     return made
 
 
@@ -252,13 +252,13 @@ def trash_kind(info: Info, kind: models.EntityKind, *, cascade: bool) -> Trash:
 
 
 def restore(trash: Trash) -> None:
-    """Bring a trashing back, and the channel facts that read what it held."""
+    """Bring a trashing back, and the inferred labels that read what it held."""
     ids = list(
         models.Entity.all_objects.filter(trash=trash).values_list("pk", flat=True)
     )
     kinds = list(
         models.EntityKind.all_objects.filter(trash=trash).values_list("pk", flat=True)
     )
-    with channel_facts.batched(), transaction.atomic():
+    with inferred_labels.batched(), transaction.atomic():
         koherent_trash.restore(trash)
-        channel_facts.touch(_reached(ids, kinds))
+        inferred_labels.touch(_reached(ids, kinds))

@@ -70,7 +70,7 @@ class ChannelInput:
     )
     evidence: list[enums.ChannelEvidence] | None = strawberry.field(
         default=None,
-        description="Only facts from these: DERIVED from the records, ASSERTED, NAME",
+        description="Only labels from these: DERIVED from the records, ASSERTED, NAME",
     )
 
 
@@ -1062,7 +1062,7 @@ class MeasuredArrayDatasetFilter(core_filters.ArrayDatasetFilter):
         return Q(**{f"{prefix}pk__in": measuring(info, value)})
 
     @kante.filter_field(
-        description="Only datasets with a channel known to show `shows` and/or to detect `fluorophore` (both on one channel), with one of `evidence` if given. Read from the stored labelling; a fact resting on a column you are blind to is not shown"
+        description="Only datasets with a channel known to show `shows` and/or to detect `fluorophore` (both on one channel), with one of `evidence` if given. Read from the stored labelling; one resting on a column you are blind to is not shown"
     )
     def channel(self, info: Info, value: ChannelInput, prefix: str) -> Q:
         return Q(**{f"{prefix}pk__in": showing(info, value)})
@@ -1079,7 +1079,7 @@ def measuring(info: Info, value: EntityFilter) -> QuerySet:
 
 def showing(info: Info, value: ChannelInput) -> QuerySet:
     """The ids of the datasets with a channel ``value`` describes, from the stored labelling,
-    hiding a fact that rests on a column the viewer is blind to: a subquery."""
+    hiding a label that rests on a column the viewer is blind to: a subquery."""
     from entity import blinding
 
     hidden = carrying.blinded_bearers(
@@ -1087,10 +1087,10 @@ def showing(info: Info, value: ChannelInput) -> QuerySet:
         info.context.request.organization,
         ("BEARS", "BINDS", "FLUORESCES", "STAINS"),
     )
-    facts = models.ChannelFact.objects.exclude(relied_on__overlap=hidden)
+    labels = models.InferredLabel.objects.exclude(relied_on__overlap=hidden)
     if value.evidence:
-        facts = facts.filter(evidence__in=[e.value for e in value.evidence])
-    role = enums.ChannelFactRoleChoices
+        labels = labels.filter(evidence__in=[e.value for e in value.evidence])
+    role = enums.InferredLabelRoleChoices
     wanted = [
         (role.SHOWS, value.shows),
         (role.FLUOROPHORE, value.fluorophore),
@@ -1099,17 +1099,16 @@ def showing(info: Info, value: ChannelInput) -> QuerySet:
     if not wanted:
         raise ValueError("Say what the channel shows or detects")
     (first_role, first_kind), *rest = wanted
-    found = facts.filter(role=first_role, kind_id=first_kind)
+    found = labels.filter(role=first_role, kind_id=first_kind)
     for other_role, other_kind in rest:
-        # The same channel: an index, or the one channel of a dataset without `c`.
+        # The same channel: the same anchor.
         found = found.filter(
             Exists(
-                facts.filter(
-                    Q(channel=OuterRef("channel")) | Q(channel__isnull=True),
-                    dataset_id=OuterRef("dataset_id"),
+                labels.filter(
+                    anchor_id=OuterRef("anchor_id"),
                     role=other_role,
                     kind_id=other_kind,
                 )
             )
         )
-    return found.values("dataset_id")
+    return found.values("anchor__dataset_id")

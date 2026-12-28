@@ -246,7 +246,7 @@ class ChannelEvidence(str, Enum):
     DERIVED = "DERIVED"
 
 
-class ChannelFactRoleChoices(models.TextChoices):
+class InferredLabelRoleChoices(models.TextChoices):
     FLUOROPHORE = "FLUOROPHORE", "What the channel detects"
     SHOWS = "SHOWS", "What the channel shows"
 

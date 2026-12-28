@@ -894,7 +894,7 @@ class EntityAncestry(models.Model):
 class DatasetLabelling(models.Model):
     """What a dataset's channels show, as `entity.labelling` computes it for nobody in particular: stored, so a filter reads it in SQL.
 
-    Its inputs change, so their writers refresh it in the same transaction (`entity.channel_facts`,
+    Its inputs change, so their writers refresh it in the same transaction (`entity.inferred_labels`,
     wired in `entity/signals.py`); `relabel_datasets` fills what is missing and repairs drift.
     `kinds` are every kind the computation went through: a kind's behaviours changing refreshes
     the datasets listing it. Internal: no structure, no signal.
@@ -911,8 +911,45 @@ class DatasetLabelling(models.Model):
         indexes = [GinIndex(fields=["kinds"], name="labelling_kinds_gin")]
 
 
+class InferredLabel(models.Model):
+    """What the values at an anchor detect (FLUOROPHORE) or show (SHOWS), as the records say, with its evidence.
+
+    Never said by anyone: `entity.inferred_labels` writes it, and makes the anchor where there is none.
+    """
+
+    labelling = models.ForeignKey(
+        DatasetLabelling, on_delete=models.CASCADE, related_name="inferred"
+    )
+    anchor = models.ForeignKey(
+        "core.CoordinateAnchor", on_delete=models.CASCADE, related_name="+"
+    )
+    role = models.CharField(
+        max_length=20, choices=enums.InferredLabelRoleChoices.choices
+    )
+    kind = models.ForeignKey(EntityKind, on_delete=models.CASCADE, related_name="+")
+    state = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="FLUOROPHORE: the state of the kind it is seen in, where one is clear",
+    )
+    evidence = models.CharField(max_length=20)
+    relied_on = ArrayField(
+        models.BigIntegerField(),
+        default=list,
+        help_text="The entities whose own values (a column) it rests on: hidden from a viewer blind to one",
+    )
+
+    class Meta:
+        indexes = [
+            models.Index(
+                fields=["kind", "role", "anchor"], name="inferred_label_kind_idx"
+            )
+        ]
+
+
 class ChannelFact(models.Model):
-    """One thing a channel of a dataset is known to carry (FLUOROPHORE) or show (SHOWS), with its evidence."""
+    """Replaced by `InferredLabel`; nothing writes or reads it. Kept for the previous release, dropped with the next major."""
 
     labelling = models.ForeignKey(
         DatasetLabelling, on_delete=models.CASCADE, related_name="facts"
@@ -925,7 +962,9 @@ class ChannelFact(models.Model):
         blank=True,
         help_text="Its index on `c`; null: the dataset has no `c`",
     )
-    role = models.CharField(max_length=20, choices=enums.ChannelFactRoleChoices.choices)
+    role = models.CharField(
+        max_length=20, choices=enums.InferredLabelRoleChoices.choices
+    )
     kind = models.ForeignKey(
         EntityKind, on_delete=models.CASCADE, related_name="channel_facts"
     )
