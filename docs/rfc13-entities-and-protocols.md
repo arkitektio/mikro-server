@@ -267,7 +267,7 @@ keeps its entities.
 
 "c1 shows MAP2" is computed, never stored. Each fact has one home:
 
-- **Behaviours** of kinds (`KindBehaviour`): a kind FLUORESCES (excitation, emission; several for a tandem dye), BINDS another by affinity (anti-MAP2 → MAP2, goat anti-mouse → MouseIgG, DAPI → DNA, streptavidin → biotin) or BEARS it covalently (a conjugate its dye, an antibody the IgG of the species it was raised in, a reporter line its fluorescent protein). The types are fixed in code, each with its rule in the walk; labs add rows, not types. What labelling never reads is an attribute.
+- **Behaviours** of kinds (`KindBehaviour`): a kind FLUORESCES (excitation, emission; several for a tandem dye, or one per state of the kind: `EntityKind.states`, Dendra2 green and red), BINDS another by affinity (anti-MAP2 → MAP2, goat anti-mouse → MouseIgG, DAPI → DNA, streptavidin → biotin) or BEARS it covalently (a conjugate its dye, an antibody the IgG of the species it was raised in, a reporter line its fluorescent protein). The types are fixed in code, each with its rule in the walk; labs add rows, not types. What labelling never reads is an attribute.
 - **Staining event**: which reagents touched the sample.
 - **MEASURES**: which entity the data is about.
 - **Channel**: its name, a `ChannelLabel` on its `{c: i}` anchor. How it was lit and read is the dataset's `Recording`.

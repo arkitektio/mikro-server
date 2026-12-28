@@ -56,6 +56,12 @@ class EntityKind(Trashable, Described, Made):
         blank=True,
         help_text="What its entities record: `[{key, type, unit, choices}]`, as protocol parameters",
     )
+    states = models.JSONField(
+        default=list,
+        blank=True,
+        db_default=models.Value([], output_field=models.JSONField()),
+        help_text="The states its molecules can be in: `[{key, label, description}]`; a behaviour may hold in one of them only",
+    )
     archived_attributes = models.JSONField(
         default=list,
         blank=True,
@@ -220,6 +226,12 @@ class KindBehaviour(Trashable):
         blank=True,
         help_text="FLUORESCES: how much it gives off at each wavelength, as `excitation_curve`",
     )
+    state = models.CharField(
+        max_length=200,
+        null=True,
+        blank=True,
+        help_text="FLUORESCES: the kind's state it does so in; null, always",
+    )
     absorbance = QuantityField(
         base_unit="picometer",
         null=True,
@@ -316,6 +328,11 @@ class KindBehaviour(Trashable):
             models.CheckConstraint(
                 condition=Q(type="FLUORESCES", attribute__isnull=True) | _NO_CURVE,
                 name="only_fluoresces_has_curves",
+            ),
+            models.CheckConstraint(
+                condition=Q(type="FLUORESCES", attribute__isnull=True)
+                | Q(state__isnull=True),
+                name="only_fluoresces_has_a_state",
             ),
             models.CheckConstraint(
                 condition=Q(type="ORDERABLE") | _NO_OFFER,

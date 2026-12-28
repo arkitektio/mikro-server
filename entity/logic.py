@@ -450,12 +450,14 @@ def _write_behaviours(
     info: Info, kind: models.EntityKind, specs: list[dict], *, add: bool
 ) -> list[int]:
     """What `_set_behaviours` writes; the kinds its new behaviours target."""
+    specs = [_in_its_state(kind, spec) for spec in specs]
     wanted = {
         (
             *_behaviour_key(info, kind, spec),
             _template_of(kind, spec),
             _symbology_of(spec),
             *_code_of(info, kind, spec),
+            spec.get("state"),
         )
         for spec in specs
     }
@@ -484,21 +486,28 @@ def _write_behaviours(
             r.barcode_symbology,
             r.promoter_id,
             None if r.needs is None else tuple(r.needs),
+            r.state,
         ): r
         for r in rows
     }
+    if not add:
+        _move_states(have, wanted)
     _check_encoded_once(kind, set(have) if add else set(), wanted)
     _check_identifiable(kind, set(have), wanted, add=add)
     glows = {key for key in have if key[0] == FLUORESCES and key[5] is None}
-    if (
-        add
-        and glows
-        and any(k[0] == FLUORESCES and k[5] is None and k not in glows for k in wanted)
-    ):
+    for key in wanted - glows if add else ():
+        if key[0] != FLUORESCES or key[5] is not None:
+            continue
         # Two sources disagreeing on its peaks: one is wrong, not a second fluorescence.
-        raise ValueError(
-            f"{kind.key} already fluoresces at other peaks; change them with `updateEntityKind`"
-        )
+        if any(key[-1] == held[-1] for held in glows):
+            where = f" when {key[-1]}" if key[-1] else ""
+            raise ValueError(
+                f"{kind.key} already fluoresces at other peaks{where}; change them with `updateEntityKind`"
+            )
+        if glows and (key[-1] is None or any(held[-1] is None for held in glows)):
+            raise ValueError(
+                f"{kind.key} fluoresces either always or by its state; say the `state` of each with `updateEntityKind`"
+            )
     absorbs = {key for key in have if key[0] == STAINS and key[5] is None}
     if (
         add
@@ -562,6 +571,7 @@ def _write_behaviours(
                 barcode_symbology=symbology,
                 promoter_id=promoter,
                 needs=None if needs is None else list(needs),
+                state=state,
             )
             for (
                 t,
@@ -583,6 +593,7 @@ def _write_behaviours(
                 symbology,
                 promoter,
                 needs,
+                state,
             ) in wanted - set(have)
         ]
     )
@@ -590,6 +601,49 @@ def _write_behaviours(
         if spec["type"] == FLUORESCES and not spec.get("each"):
             _draw(kind, spec, add=add)
     return [key[1] for key in wanted - set(have) if isinstance(key[1], int)]
+
+
+def _in_its_state(kind: models.EntityKind, spec: dict) -> dict:
+    """A fluorescence with its state, checked; one left out is the state it has at these peaks."""
+    if spec["type"] != FLUORESCES or spec.get("each"):
+        return spec
+    if "state" not in spec:
+        held = models.KindBehaviour.objects.filter(
+            kind=kind,
+            type=FLUORESCES,
+            attribute__isnull=True,
+            excitation=spec.get("excitation"),
+            emission=spec.get("emission"),
+        ).values_list("state", flat=True)
+        if len(held) > 1:
+            raise ValueError(
+                f"{kind.key} fluoresces alike in several states; say which `state` you mean"
+            )
+        spec = {**spec, "state": held[0] if held else None}
+    if spec["state"] is not None:
+        _check_state(kind, spec["state"])
+    return spec
+
+
+def _check_state(kind: models.EntityKind, state: str) -> None:
+    keys = [s["key"] for s in kind.states]
+    if state not in keys:
+        raise ValueError(
+            f"{kind.key} has no state `{state}`; it has {', '.join(keys) or 'none'}"
+        )
+
+
+def _move_states(have: dict[tuple, models.KindBehaviour], wanted: set[tuple]) -> None:
+    """A fluorescence given another state stays the row it is, with its curves."""
+    for key in sorted(
+        (k for k in wanted - set(have) if k[0] == FLUORESCES), key=lambda k: str(k[-1])
+    ):
+        old = next((h for h in have if h[:-1] == key[:-1] and h not in wanted), None)
+        if old is not None:
+            row = have.pop(old)
+            row.state = key[-1]
+            row.save(update_fields=["state"])
+            have[key] = row
 
 
 def _draw(kind: models.EntityKind, spec: dict, *, add: bool) -> None:
@@ -607,6 +661,7 @@ def _draw(kind: models.EntityKind, spec: dict, *, add: bool) -> None:
         attribute__isnull=True,
         excitation=spec.get("excitation"),
         emission=spec["emission"],
+        state=spec["state"],
     )
     changed = []
     for name, curve in given.items():
@@ -679,7 +734,7 @@ def _check_encoded_once(
     kind: models.EntityKind, have: set[tuple], wanted: set[tuple]
 ) -> None:
     """One product under one promoter is said once: said twice, what it needs would contradict itself."""
-    said = [(key[1], key[-2]) for key in have | wanted if key[0] == ENCODES]
+    said = [(key[1], key[-3]) for key in have | wanted if key[0] == ENCODES]
     if len(said) != len(set(said)):
         raise ValueError(
             f"{kind.key} already encodes that with other needs; change them with `updateEntityKind`"
@@ -1142,6 +1197,33 @@ def check_marks(kind: models.EntityKind) -> None:
             raise ValueError(
                 f"`{key}` holds what each {kind.key} {word}: it stays a {column_type}"
             )
+
+
+def set_kind_states(
+    kind: models.EntityKind, declared: list[dict], *, add: bool
+) -> None:
+    """The states its molecules can be in: replaced, or (``add``) those it lacks added. `check_states` follows."""
+    keys = [s["key"] for s in declared]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"{kind.key} says a state twice")
+    if add:
+        have = {s["key"] for s in kind.states}
+        declared = [*kind.states, *(s for s in declared if s["key"] not in have)]
+    if declared != kind.states:
+        kind.states = declared
+        kind.save(update_fields=["states"])
+
+
+def check_states(kind: models.EntityKind) -> None:
+    """States are a molecule's, and one a behaviour holds in stays."""
+    if kind.states and kind.category == enums.KindCategoryChoices.SPECIMEN.value:
+        raise ValueError(
+            f"{kind.key} is a specimen: what happens to one is an event or an attribute, not a state"
+        )
+    for state in models.KindBehaviour.objects.filter(
+        kind=kind, state__isnull=False
+    ).values_list("state", flat=True):
+        _check_state(kind, str(state))
 
 
 def delete_archived_attribute(kind: models.EntityKind, key: str) -> int:

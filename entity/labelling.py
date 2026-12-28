@@ -34,6 +34,22 @@ ASSERTED, SPECTRUM, NAME, TRANSMITTED, DERIVED = (
 )
 
 
+@dataclasses.dataclass(frozen=True)
+class State:
+    key: str
+    label: str
+    description: str | None = None
+
+    @classmethod
+    def of(cls, kind: models.EntityKind, key: str | None) -> "State | None":
+        said = next((s for s in kind.states if s["key"] == key), None)
+        if said is None:
+            return None
+        return cls(
+            said["key"], said.get("label") or said["key"], said.get("description")
+        )
+
+
 @dataclasses.dataclass
 class Detected:
     kind: models.EntityKind
@@ -44,6 +60,8 @@ class Detected:
     on_sample: bool = True
     #: (SPECTRUM) How well the channel's light fits it.
     reason: str | None = None
+    #: (SPECTRUM) The state of it the channel sees, where it has several and one is clear.
+    state: State | None = None
 
 
 @dataclasses.dataclass
@@ -148,11 +166,12 @@ class Behaviours:
         vector: list[float] | None = None,
         excitation_curve: list[list[float]] | None = None,
         emission_curve: list[list[float]] | None = None,
+        state: str | None = None,
     ) -> None:
         if type_ == "FLUORESCES":
             self.glows[kind].append(
                 spectra.Spectrum.of(
-                    excitation, emission, excitation_curve, emission_curve
+                    excitation, emission, excitation_curve, emission_curve, state
                 )
             )
         elif type_ == "STAINS":
@@ -195,6 +214,7 @@ class Behaviours:
                 "stain_vector",
                 "excitation_curve",
                 "emission_curve",
+                "state",
             )
         ):
             found.add(*row)
@@ -297,9 +317,17 @@ def _assign(
         if found.shows is not None:
             kind = on_sample[found.shows.dye]
             channel.fluorophores.append(
-                Detected(kind, SPECTRUM, reason=found.shows.reason)
+                Detected(
+                    kind,
+                    SPECTRUM,
+                    reason=found.shows.reason,
+                    state=State.of(kind, found.shows.state),
+                )
             )
-        channel.candidates = [on_sample[f.dye] for f in found.candidates]
+        # A dye possible in two states is one candidate.
+        channel.candidates = [
+            on_sample[dye] for dye in dict.fromkeys(f.dye for f in found.candidates)
+        ]
 
 
 def channel_labelling(info: Info, dataset_id: str) -> Labelling:

@@ -110,7 +110,28 @@ class ParameterInput:
     )
 
 
-def _declared(items: list[ParameterInput]) -> list[dict]:
+class KindStateModel(BaseModel):
+    key: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_]*$", max_length=200)
+    label: str | None = None
+    description: str | None = None
+
+
+@kante.pydantic_input(
+    KindStateModel,
+    description="A state a kind's molecules can be in: Dendra2 is `green` or `red`",
+)
+class KindStateInput:
+    key: str
+    label: str | None = strawberry.field(
+        default=None, description="What is shown; the key when left out"
+    )
+    description: str | None = strawberry.field(
+        default=None,
+        description="How it gets there and back, in words: 'after 405 nm light, stays'",
+    )
+
+
+def _declared(items: list[ParameterInput] | list[KindStateInput]) -> list[dict]:
     return [
         i.to_pydantic().model_dump(mode="json", exclude_none=True)  # pyright: ignore[reportAttributeAccessIssue]
         for i in items
@@ -137,6 +158,10 @@ class FluorescesInput:
     emission_curve: list[CurvePointInput] | None = strawberry.field(
         default=None,
         description="How much it gives off at each wavelength, likewise",
+    )
+    state: str | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="The kind's state it does so in, by key. Left out, the one it has at these peaks stays; null, always",
     )
 
 
@@ -299,13 +324,16 @@ def _points(
 
 def _behaviour(b: BehaviourInput) -> dict:
     if b.fluoresces:
-        return {
+        glow = {
             "type": "FLUORESCES",
             "excitation": b.fluoresces.excitation,
             "emission": b.fluoresces.emission,
             "excitation_curve": _points(b.fluoresces.excitation_curve),
             "emission_curve": _points(b.fluoresces.emission_curve),
         }
+        if b.fluoresces.state is not strawberry.UNSET:
+            glow["state"] = b.fluoresces.state
+        return glow
     if b.stains:
         return {
             "type": "STAINS",
@@ -409,8 +437,13 @@ class EnsureEntityKindInput:
         default=None,
         description="Words it is filed under (`antibody`); added to what it has",
     )
+    states: list[KindStateInput] | None = strawberry.field(
+        default=None,
+        description="The states its molecules can be in; added to what it has. Not of a specimen",
+    )
 
 
+@transaction.atomic
 def ensure_entity_kind(info: Info, input: EnsureEntityKindInput) -> types.EntityKind:
     kind = logic.ensure_kind(
         info,
@@ -423,6 +456,9 @@ def ensure_entity_kind(info: Info, input: EnsureEntityKindInput) -> types.Entity
         kind_tags.set_tags(kind, input.tags, add=True)
     if input.attributes is not None:
         logic.set_kind_attributes(kind, _declared(input.attributes), fill_only=True)
+    if input.states is not None:
+        logic.set_kind_states(kind, _declared(input.states), add=True)
+        logic.check_states(kind)
     return cast(
         types.EntityKind,
         logic.set_reagent_facts(info, kind, _given(input), fill_only=True),
@@ -455,6 +491,10 @@ class UpdateEntityKindInput:
     tags: list[str] | None = strawberry.field(
         default=None,
         description="Words it is filed under (`antibody`, `virus`); replaces the list",
+    )
+    states: list[KindStateInput] | None = strawberry.field(
+        default=None,
+        description="The states its molecules can be in; replaces the list. One a behaviour holds in stays",
     )
     symbol: str | None = strawberry.field(
         default=strawberry.UNSET,
@@ -495,8 +535,11 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
         kind.refresh_from_db(fields=["category"])
     if input.symbol is not strawberry.UNSET:
         symbols.set_symbol(kind, input.symbol)
+    if input.states is not None:
+        logic.set_kind_states(kind, _declared(input.states), add=False)
     logic.set_reagent_facts(info, kind, _given(input), fill_only=False)
     logic.check_marks(kind)
+    logic.check_states(kind)
     return cast(types.EntityKind, kind)
 
 

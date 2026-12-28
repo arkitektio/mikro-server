@@ -108,6 +108,8 @@ class Spectrum:
     excitation: Curve
     emission: Curve
     measured: bool
+    #: The dye's state it fluoresces so in; None: always.
+    state: str | None = None
 
     @classmethod
     def of(
@@ -116,6 +118,7 @@ class Spectrum:
         emission: float | None,
         excitation_curve: Sequence[Sequence[float]] | None = None,
         emission_curve: Sequence[Sequence[float]] | None = None,
+        state: str | None = None,
     ) -> "Spectrum":
         """From its peaks and its curves as stored (pm)."""
 
@@ -132,6 +135,7 @@ class Spectrum:
             curve(excitation_curve, excitation, EXCITATION_WIDTHS),
             curve(emission_curve, emission, EMISSION_WIDTHS),
             bool(excitation_curve) and bool(emission_curve),
+            state,
         )
 
     @cached_property
@@ -211,16 +215,31 @@ class Fit:
     #: 0 to 1; None: nothing to compare.
     score: float | None
     reason: str
+    #: None: it has none, or it is not clear which.
+    state: str | None = None
+
+    @property
+    def glow(self) -> "Glow":
+        return self.dye, self.state
+
+    @property
+    def rank(self) -> float:
+        return -1 if self.score is None else self.score
 
 
-def fit(dye: int, spectra: Sequence[Spectrum], light: Light | None) -> Fit:
-    """How much of a dye a channel sees (by the best of its fluorescences)."""
-    found = [_fit(dye, spectrum, light) for spectrum in spectra]
-    return max(
-        found,
-        key=lambda f: -1 if f.score is None else f.score,
-        default=Fit(dye, None, "Its spectrum is not known"),
-    )
+#: What a channel sees: a dye, in one of its states.
+Glow = tuple[int, str | None]
+
+
+def fits_of(dye: int, spectra: Sequence[Spectrum], light: Light | None) -> list[Fit]:
+    """How much of a dye a channel sees, in each of its states (by the best of its fluorescences there)."""
+    best: dict[str | None, Fit] = {}
+    for spectrum in spectra:
+        found = _fit(dye, spectrum, light)
+        held = best.get(spectrum.state)
+        if held is None or found.rank > held.rank:
+            best[spectrum.state] = found
+    return list(best.values()) or [Fit(dye, None, "Its spectrum is not known")]
 
 
 def _fit(dye: int, spectrum: Spectrum, light: Light | None) -> Fit:
@@ -237,9 +256,11 @@ def _fit(dye: int, spectrum: Spectrum, light: Light | None) -> Fit:
             f"{share:.0%} of its light falls into {' and '.join(b.said() for b in light.seen)}"
         )
     if score is None:
-        return Fit(dye, None, "Nobody recorded which light this channel used")
+        return Fit(
+            dye, None, "Nobody recorded which light this channel used", spectrum.state
+        )
     roughly = "" if spectrum.measured else " (from its peaks only)"
-    return Fit(dye, score, ", and ".join(said) + roughly)
+    return Fit(dye, score, ", and ".join(said) + roughly, spectrum.state)
 
 
 @dataclasses.dataclass
@@ -256,17 +277,29 @@ def match(
     said: Mapping[int, set[int]],
 ) -> list[Match]:
     """All channels at once: what one clearly shows is no question for the others, unless they are
-    of its colour. ``said``: what a person said a channel detects, by its place in ``lights``.
+    of its colour; a dye's other states still are. ``said``: what a person said a channel detects,
+    by its place in ``lights``.
     """
-    settled: dict[int, set[int]] = dict(said)
-    shows: dict[int, Fit] = {}
     fits = [
         sorted(
-            (fit(dye, spectra, light) for dye, spectra in dyes.items()),
-            key=lambda f: (-(-1 if f.score is None else f.score), f.dye),
+            (f for dye, spectra in dyes.items() for f in fits_of(dye, spectra, light)),
+            key=lambda f: (-f.rank, f.dye, f.state or ""),
         )
         for light in lights
     ]
+
+    def meant(place: int, dye: int) -> set[Glow]:
+        """A person names the dye; which of its states is the one its light fits, if any."""
+        own = [f for f in fits[place] if f.dye == dye]
+        if all(f.state is None for f in own):
+            return {(dye, None)}
+        return {f.glow for f in _close(own)} if own[0].rank >= LEAST else set()
+
+    settled: dict[int, set[Glow]] = {
+        place: {glow for dye in named for glow in meant(place, dye)}
+        for place, named in said.items()
+    }
+    shows: dict[int, Fit] = {}
 
     def alike(place: int, other: int) -> bool:
         one, two = lights[place], lights[other]
@@ -274,20 +307,20 @@ def match(
 
     def left_for(place: int) -> list[Fit]:
         taken = {
-            dye
+            glow
             for other, held in settled.items()
             if not alike(place, other)
-            for dye in held
+            for glow in held
         }
         return [
             f
             for f in fits[place]
-            if f.dye not in taken and (f.score is None or f.score >= LEAST)
+            if f.glow not in taken and (f.score is None or f.score >= LEAST)
         ]
 
-    def leaks(place: int, dye: int, score: float) -> bool:
+    def leaks(place: int, glow: Glow, score: float) -> bool:
         return any(
-            one.dye == dye and (one.score or 0) >= LEAKS * score
+            one.glow == glow and (one.score or 0) >= LEAKS * score
             for other, others in enumerate(fits)
             if not alike(place, other)
             for one in others
@@ -295,28 +328,41 @@ def match(
 
     while True:
         # The best fit first: a weak one must not take a dye from where it belongs.
-        best: tuple[float, int, Fit] | None = None
+        best: tuple[float, int, list[Fit]] | None = None
         for place in range(len(lights)):
             if place in settled:
                 continue
             left = left_for(place)
-            # One whose spectrum nobody knows could be it as well.
-            scores = [f.score for f in left if f.score is not None]
-            if not left or len(scores) < len(left) or scores[0] < WELL:
+            if not left or left[0].score is None or left[0].score < WELL:
                 continue
-            if len(scores) > 1 and scores[0] < CLEARLY * scores[1]:
+            first, score = left[0], left[0].score
+            close = _close(left)
+            # Another dye as good, or one whose spectrum nobody knows, could be it as well.
+            if any(f.dye != first.dye for f in close):
                 continue
-            if leaks(place, left[0].dye, scores[0]):
+            if leaks(place, first.glow, score):
                 continue
-            if best is None or scores[0] > best[0]:
-                best = (scores[0], place, left[0])
+            if best is None or score > best[0]:
+                best = (score, place, close)
         if best is None:
             break
-        _, place, found = best
-        settled[place] = {found.dye}
-        shows[place] = found
+        _, place, close = best
+        settled[place] = {f.glow for f in close}
+        # Several of its states fit alike: the dye is clear, its state is not.
+        shows[place] = (
+            close[0] if len(close) == 1 else dataclasses.replace(close[0], state=None)
+        )
 
     return [
         Match(shows.get(place), [] if place in settled else left_for(place))
         for place in range(len(lights))
+    ]
+
+
+def _close(fits: Sequence[Fit]) -> list[Fit]:
+    """The best (first) and all it is not clearly better than."""
+    return [
+        f
+        for at, f in enumerate(fits)
+        if at == 0 or f.score is None or fits[0].rank < CLEARLY * f.score
     ]

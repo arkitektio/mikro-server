@@ -537,3 +537,41 @@ async def test_a_curve_is_kept_beside_the_peaks(
             ],
         }
     ]
+
+
+async def test_each_state_of_a_dye_is_seen_in_its_own_channel(
+    authenticated_context: HttpContext,
+) -> None:
+    """Dendra2: matched green, it is still the one in the red channel. Said without its state, a fluorescence keeps it."""
+    ctx = authenticated_context
+    green = {"excitation": "490 nm", "emission": "507 nm"}
+    red = {"excitation": "553 nm", "emission": "573 nm"}
+    said = [{**green, "state": "green"}, {**red, "state": "red"}]
+    states = [{"key": "green"}, {"key": "red", "description": "after 405 nm light"}]
+    glows = [{"fluoresces": one} for one in said]
+    await kind(ctx, "Dendra2", "REAGENT", states=states, behaviours=glows)
+    curve = [{"wavelength": "507 nm", "value": 1}, {"wavelength": "560 nm", "value": 0}]
+    again = [{"fluoresces": {**green, "emissionCurve": curve}}]
+    dye = await kind(ctx, "Dendra2", "REAGENT", behaviours=again)
+
+    asked = "query K($id: ID!) { entityKind(id: $id) { states { key label } behaviours { state emissionCurve { value } } } }"
+    assert (await run(ctx, asked, {"id": dye}))["entityKind"] == {
+        "states": [{"key": "green", "label": "green"}, {"key": "red", "label": "red"}],
+        "behaviours": [
+            {"state": "green", "emissionCurve": [{"value": 1.0}, {"value": 0.0}]},
+            {"state": "red", "emissionCurve": None},
+        ],
+    }
+
+    dyes = {
+        1: [
+            spectra.Spectrum.of(490_000, 507_000, state="green"),
+            spectra.Spectrum.of(553_000, 573_000, state="red"),
+        ]
+    }
+    lights: list[spectra.Light | None] = [
+        spectra.Light((spectra.Lit("laser", nm),), (spectra.Band(low, high),))
+        for nm, low, high in ((488, 500, 540), (561, 575, 625))
+    ]
+    seen = [m.shows.glow if m.shows else None for m in spectra.match(lights, dyes, {})]
+    assert seen == [(1, "green"), (1, "red")]

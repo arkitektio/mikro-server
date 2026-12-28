@@ -372,6 +372,17 @@ def _conditions(
 
 
 @strawberry.type(
+    description="A state a kind's molecules can be in (Dendra2: green, red); one it does not fluoresce in is dark"
+)
+class KindState:
+    key: str
+    label: str
+    description: str | None = strawberry.field(
+        default=None, description="How it gets there and back, in words"
+    )
+
+
+@strawberry.type(
     description="One thing a kind does: FLUORESCES (its peaks), STAINS (its absorbance, stain vector), BINDS, BEARS or ENCODES a `target` kind, EXPIRES (on a day), STORABLE (how kept), ORDERABLE (an `offer`); the same for every one of its entities, or different for each, when `attribute` names the column holding each one's own"
 )
 class KindBehaviour:
@@ -413,6 +424,10 @@ class KindBehaviour:
     emission_curve: list[CurvePoint] | None = strawberry.field(
         default=None,
         description="FLUORESCES: how much it gives off at each wavelength, the most 1; null, only its peak is known",
+    )
+    state: str | None = strawberry.field(
+        default=None,
+        description="FLUORESCES: the kind's state it does so in, by key; null, always",
     )
     absorbance: kanne_scalars.Length | None = strawberry.field(
         default=None, description="STAINS: its absorbance peak"
@@ -556,6 +571,20 @@ class EntityKind(OrgScoped):
         )
 
     @kante.django_field(
+        description="The states its molecules can be in; what it does may depend on them (`behaviours.state`)",
+        only=["states"],
+    )
+    def states(self, root: models.EntityKind, info: Info) -> list[KindState]:
+        return [
+            KindState(
+                key=s["key"],
+                label=s.get("label") or s["key"],
+                description=s.get("description"),
+            )
+            for s in root.states
+        ]
+
+    @kante.django_field(
         description="What it does: fluoresces, stains, binds a kind, bears a kind (channel labelling walks these); expires, carries (fields of its entities)"
     )
     def behaviours(self, info: Info) -> list[KindBehaviour]:
@@ -579,6 +608,7 @@ class EntityKind(OrgScoped):
                 emission=r.emission,
                 excitation_curve=_curve(r.excitation_curve),
                 emission_curve=_curve(r.emission_curve),
+                state=r.state,
                 absorbance=r.absorbance,
                 stain_vector=r.stain_vector,
                 expires_on=r.expires_on,
@@ -3071,6 +3101,10 @@ class DetectedFluorophore:
     reason: str | None = strawberry.field(
         default=None,
         description="(SPECTRUM) How well the channel's light excites it, and how much of its glow is let through",
+    )
+    state: KindState | None = strawberry.field(
+        default=None,
+        description="(SPECTRUM) The state of it the channel sees; null, it has none or it is not clear which",
     )
 
 
