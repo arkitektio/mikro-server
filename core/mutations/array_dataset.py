@@ -291,6 +291,7 @@ class LabelInput:
 
 #: What a quantity is measured in: a unit of the dimension of one of these. Any, for one not listed.
 _MEASURED_IN: dict[enums.ValueQuantity, tuple[str, ...]] = {
+    enums.ValueQuantity.SIGNAL: ("photon", "electron", "adu", "photon/s", "V"),
     enums.ValueQuantity.PHASE: ("rad",),
     enums.ValueQuantity.FIELD_MAP: ("Hz", "T"),
     enums.ValueQuantity.VELOCITY: ("cm/s",),
@@ -321,7 +322,7 @@ class ValueMeaningInputModel(BaseModel):
 
 @kante.pydantic_input(
     ValueMeaningInputModel,
-    description="What the values at the anchor's coordinates are of, where they are not simply how much signal there was",
+    description="What the values at the anchor's coordinates are of. Left out, they are how much signal there was, in no known unit",
 )
 class ValueMeaningInput:
     quantity: enums.ValueQuantity = strawberry.field(description="What they are of")

@@ -45,6 +45,9 @@ _ECHOES = {"SPIN_ECHO": Echo.SPIN, "GRADIENT_RECALLED": Echo.GRADIENT}
 _SPOILED = "SP"
 
 
+_HOW_MUCH = (None, enums.ValueQuantity.SIGNAL, enums.ValueQuantity.MAGNITUDE)
+
+
 @dataclass(frozen=True)
 class Contrast:
     """Times, angle and voltage in the integer units their scalars are stored in."""
@@ -155,7 +158,7 @@ def _weighting(
     diffusion: Answer | None,
     quantity: enums.ValueQuantity | None,
 ) -> tuple[enums.ContrastWeighting | None, str | None]:
-    if quantity not in (None, enums.ValueQuantity.MAGNITUDE):
+    if quantity not in _HOW_MUCH:
         return None, _other(quantity)
     nucleus = next(
         (

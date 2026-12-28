@@ -91,8 +91,10 @@ def test_a_unit_measures_what_the_values_are_of() -> None:
 
     assert said(ValueQuantity.ATTENUATION, "HU") == "HU"
     assert said(ValueQuantity.FIELD_MAP, "rad/s") == "rad/s"
+    assert said(ValueQuantity.SIGNAL, "photon") == "photon"
     for quantity, unit in (
         (ValueQuantity.VELOCITY, "HU"),
+        (ValueQuantity.SIGNAL, "count"),
         (ValueQuantity.VELOCITY, "cm/scond"),
     ):
         with pytest.raises(ValueError):

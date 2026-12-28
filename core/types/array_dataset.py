@@ -1400,7 +1400,7 @@ class CoordinateAnchor:
         description="The channel label ingest recorded at this coordinate"
     )
     meaning: ValueMeaning | None = kante.django_field(
-        description="What the values at this coordinate are of. Null: nobody said, or simply how much signal there was"
+        description="What the values at this coordinate are of. Null: how much signal there was, in no known unit"
     )
     segmentation: Segmentation | None = kante.django_field(
         description="Whether the values at this coordinate are a segmentation, and which kind"

@@ -45,6 +45,7 @@ class SegmentationKindChoices(TextChoices):
 class ValueQuantityChoices(TextChoices):
     """What the values at an anchor's coordinates are of."""
 
+    SIGNAL = "SIGNAL", "Signal"
     MAGNITUDE = "MAGNITUDE", "Magnitude"
     PHASE = "PHASE", "Phase"
     REAL = "REAL", "Real part"
@@ -1556,11 +1557,12 @@ _describe(
 
 
 @strawberry.enum(
-    description="What the values are of, where they are not simply how much signal there was"
+    description="What the values are of. Left out, they are how much signal there was, in no known unit"
 )
 class ValueQuantity(str, Enum):
     """What the values are of."""
 
+    SIGNAL = "SIGNAL"
     MAGNITUDE = "MAGNITUDE"
     PHASE = "PHASE"
     REAL = "REAL"
@@ -1573,6 +1575,7 @@ class ValueQuantity(str, Enum):
 
 _describe(
     ValueQuantity,
+    SIGNAL="How much signal there was, said to tell its unit: photons, electrons, or adu, the steps of a camera's converter.",
     MAGNITUDE="How long the signal's vector was, whatever way it pointed: an ordinary MR image.",
     PHASE="Which way the signal's vector pointed.",
     REAL="The real part of a complex signal.",
