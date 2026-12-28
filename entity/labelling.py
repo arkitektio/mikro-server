@@ -87,10 +87,23 @@ class Channel:
 
 
 @dataclasses.dataclass
+class Dye:
+    """A fluorophore or stain on the sample: which participations put it on, which entities have it by themselves."""
+
+    kind: models.EntityKind
+    #: ``(event id, role)``: a viewer may be blind to one.
+    applied: set[tuple[int, str]]
+    carriers: set[int]
+    events: list[models.Event] = dataclasses.field(default_factory=list)
+    carried_by: list[models.Entity] = dataclasses.field(default_factory=list)
+
+
+@dataclasses.dataclass
 class Labelling:
     channels: list[Channel]
     entities: list[models.Entity]
     acquired_at: datetime.datetime | None
+    dyes: list[Dye] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -333,9 +346,31 @@ def _assign(
 def channel_labelling(info: Info, dataset_id: str) -> Labelling:
     """As the viewer may see it: a column they are blind to says nothing (a blinded reporter stays hidden)."""
     dataset = get_for_org(core_models.ArrayDataset, info, pk=dataset_id)
-    return compute(
+    found = compute(
         dataset, lambda entity, values: blinding.visible(info, entity, values)
     ).labelling
+    found.dyes = _seen(found.dyes, blinding.view_of(info))
+    return found
+
+
+def _seen(dyes: list[Dye], view: blinding.View) -> list[Dye]:
+    """The dyes with their events and carriers, without what the viewer is blind to."""
+    events = models.Event.objects.in_bulk(
+        {e for dye in dyes for e, role in dye.applied if view.shows(e, role)}
+    )
+    carriers = models.Entity.objects.in_bulk({c for dye in dyes for c in dye.carriers})
+    for dye in dyes:
+        dye.events = sorted(
+            {
+                events[e]
+                for e, role in dye.applied
+                if e in events and view.shows(e, role)
+            },
+            key=lambda e: (e.start is None, e.start or e.created_at),
+        )
+        dye.carried_by = [carriers[c] for c in sorted(dye.carriers) if c in carriers]
+    # Put on by nothing the viewer may see, and in nothing else: not theirs to know of.
+    return [dye for dye in dyes if dye.events or dye.carried_by or not dye.applied]
 
 
 def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Computed:
@@ -363,6 +398,7 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
     # What was put onto the sample: its events' IN participants, never the sample itself.
     applied_roles = logic.applied_roles_by_event(event_by_id)
     applied: dict[int, set[int]] = defaultdict(set)
+    applied_as: dict[int, set[tuple[int, str]]] = defaultdict(set)
     applied_entities: set[int] = set()
     for entity_id, known, unknown, event_id, role in (
         models.Participant.objects.filter(event_id__in=event_by_id)
@@ -371,11 +407,13 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
     ):
         if role in applied_roles.get(event_id, ()):
             applied[known or unknown].add(event_id)
+            applied_as[known or unknown].add((event_id, role))
             if entity_id is not None:
                 applied_entities.add(entity_id)
-    sample = set(
-        models.Entity.objects.filter(pk__in=context).values_list("kind_id", flat=True)
+    kind_of = dict(
+        models.Entity.objects.filter(pk__in=context).values_list("pk", "kind_id")
     )
+    sample = set(kind_of.values())
     # Made from one no one knows (a slice of some YFP mouse): its kind still says what is in it.
     sample |= set(
         models.ParticipantSource.objects.filter(
@@ -385,6 +423,9 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
         ).values_list("source__kind_id", flat=True)
     )
     bonds = Behaviours.of(dataset.organization_id)
+    # What each kind has whoever it is, before what single entities do is added to their kinds.
+    everyones = {kind: bonds.within({kind}) for kind in sample}
+    colours = set(bonds.glows) | set(bonds.stains)
     # What an entity does of its own (Mouse 7 bears YFP) its kind does, for this sample: the sample's
     # entities and those applied to it, as the viewer may see them (a blinded reporter stays hidden).
     own = [
@@ -393,7 +434,12 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
             models.Entity.objects.filter(pk__in=set(context) | applied_entities), view
         )
     ]
-    for _, kind_id, type_, value in (dataclasses.astuple(o) for o in own):
+    of_own: dict[int, set[int]] = defaultdict(set)
+    for entity_id, kind_id, type_, value in (dataclasses.astuple(o) for o in own):
+        if type_ in ("FLUORESCES", "STAINS"):
+            of_own[entity_id].add(kind_id)
+        elif type_ == "BEARS":
+            of_own[entity_id] |= {int(target) for target in value}  # type: ignore[union-attr]
         if type_ == "FLUORESCES":
             excitation = value.get("excitation")  # type: ignore[union-attr]
             bonds.add(
@@ -436,6 +482,24 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
             pk__in=present & (set(bonds.glows) | set(bonds.stains)),
         )
     }
+    has = {
+        entity: (everyones[kind] & colours) | bonds.within(of_own.get(entity, set()))
+        for entity, kind in kind_of.items()
+    }
+    put_on = {kind: bonds.within({kind}) for kind in applied_as}
+    dyes = [
+        Dye(
+            kind,
+            {
+                how
+                for by, ways in applied_as.items()
+                if pk in put_on[by]
+                for how in ways
+            },
+            {entity for entity, held in has.items() if pk in held},
+        )
+        for pk, kind in sorted(on_sample.items(), key=lambda item: item[1].label)
+    ]
     lit = [c for c in channels if not c.transmitted]
     _assign(dataset, lit, on_sample, bonds.glows)
     stained = [k for pk, k in on_sample.items() if pk in bonds.stains]
@@ -489,7 +553,7 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
             channel.shows = list(derived.values())
         else:
             channel.shows = [Shown(kind, ASSERTED, asserted=True) for kind in labels]
-    labelling = Labelling(channels, list(entities.values()), acquired)
+    labelling = Labelling(channels, list(entities.values()), acquired, dyes)
     # Every kind a behaviour of which could change this: what was put on and is in the sample,
     # what they bear, every fluorophore in question, and every kind a walk went through.
     kinds = present | wanted | {k.pk for c in channels for k in c.candidates}

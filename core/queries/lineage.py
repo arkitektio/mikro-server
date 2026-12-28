@@ -140,6 +140,8 @@ def _lineage_answer(root: str, result: lineage_logic.Lineage) -> Lineage:
                 kind=LineageNodeKind(node.kind),
                 id=str(node.pk),
                 name=node.name,
+                derivation_key=node.derivation_key,
+                default_scene_id=node.default_scene_id,
                 depth=node.depth,
                 created_at=node.created_at,
                 task_id=node.task_id,

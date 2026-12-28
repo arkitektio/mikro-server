@@ -14,7 +14,7 @@ from core.inputs.axes import AxisConstraintInput
 from recordkit.filter_inputs import ReadFilterInput
 
 if TYPE_CHECKING:
-    from core.types.array_dataset import ArrayDataset, ArrayLens
+    from core.types.array_dataset import ArrayDataset, ArrayLens, SceneSnapshot
     from core.types.coords import LensPlacement
 
 
@@ -221,6 +221,9 @@ class LineageNode:
     name: str = strawberry.field(
         description="Its name; a mesh or network collection without one is named by its store's key"
     )
+    derivation_key: scalars.DerivationKey | None = strawberry.field(
+        description="What the app that made it calls this output (`mask`); `root` on a root. Null for a file, a shape and what carries none",
+    )
     depth: int = strawberry.field(
         description="Hops from the root along the walk: positive downstream (made from the root), negative upstream (the root was made from it), 0 for the root. The nearest, when several paths reach it"
     )
@@ -269,6 +272,17 @@ class LineageNode:
         default=False,
         description="Whether it is JUDGED, or something it was made from is, any number of hops up -- past what this answer holds",
     )
+    default_scene_id: strawberry.Private[int | None] = None
+
+    @kante.field(
+        description="The newest picture of the scene its whole lens nominates, as `ArrayDataset.latestSnapshot`. Null without one, and for what has no lens"
+    )
+    def snapshot(
+        self, info: Info
+    ) -> Annotated["SceneSnapshot", strawberry.lazy("core.types.array_dataset")] | None:
+        from core.types.array_dataset import _scene_snapshot
+
+        return _scene_snapshot(info, self.default_scene_id)
 
 
 @kante.type(
@@ -469,6 +483,9 @@ class LineageRef:
         description="Its ID, as its own query takes it"
     )
     name: str = strawberry.field(description="Its name")
+    derivation_key: scalars.DerivationKey | None = strawberry.field(
+        description="What the app that made it calls this output (`mask`); `root` on a root. Null for a file, a shape and what carries none",
+    )
 
 
 @kante.type(
@@ -483,6 +500,9 @@ class MeasuredNode:
         description="Its ID, as its own query takes it"
     )
     name: str = strawberry.field(description="Its name")
+    derivation_key: scalars.DerivationKey | None = strawberry.field(
+        description="What the app that made it calls this output (`mask`); `root` on a root. Null for a file, a shape and what carries none",
+    )
     root: strawberry.ID = strawberry.field(
         description="The key of the start it is listed under"
     )
@@ -498,6 +518,7 @@ class MeasuredNode:
                 kind=LineageNodeKind(node.kind),
                 id=strawberry.ID(str(node.pk)),
                 name=node.name,
+                derivation_key=node.derivation_key,
             )
 
         node = measured.node
@@ -506,6 +527,7 @@ class MeasuredNode:
             kind=LineageNodeKind(node.kind),
             id=strawberry.ID(str(node.pk)),
             name=node.name,
+            derivation_key=node.derivation_key,
             root=strawberry.ID("{}:{}".format(*measured.root)),
             source=ref(measured.source),
         )

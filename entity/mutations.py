@@ -417,6 +417,10 @@ class EnsureEntityKindInput:
         description="One word, unique per organization: `Cell`, `PyramidalCell`, `MAP2`"
     )
     label: str | None = None
+    short_label: str | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="What it is called where there is no room (`αNeuN`), at most 64 characters; set if it has none yet",
+    )
     description: str | None = None
     category: enums.KindCategory = strawberry.field(
         description="What its entities are; an existing kind of another is refused",
@@ -452,6 +456,8 @@ def ensure_entity_kind(info: Info, input: EnsureEntityKindInput) -> types.Entity
         input.description,
         input.category.value,
     )
+    if input.short_label and not kind.short_label:
+        logic.set_short_label(kind, input.short_label)
     if input.tags:
         kind_tags.set_tags(kind, input.tags, add=True)
     if input.attributes is not None:
@@ -471,6 +477,10 @@ def ensure_entity_kind(info: Info, input: EnsureEntityKindInput) -> types.Entity
 class UpdateEntityKindInput:
     id: strawberry.ID
     label: str | None = None
+    short_label: str | None = strawberry.field(
+        default=strawberry.UNSET,
+        description="What it is called where there is no room (`αNeuN`), at most 64 characters; null clears",
+    )
     description: str | None = None
     category: enums.KindCategory | None = None
     behaviours: list[BehaviourInput] | None = strawberry.field(
@@ -512,6 +522,8 @@ def update_entity_kind(info: Info, input: UpdateEntityKindInput) -> types.Entity
     if input.description is not None:
         kind.description = input.description
     kind.save(update_fields=["label", "description"])
+    if input.short_label is not strawberry.UNSET:
+        logic.set_short_label(kind, input.short_label)
     if input.attributes is not None:
         logic.set_kind_attributes(
             kind,
@@ -1044,6 +1056,13 @@ class CreateInstanceMentionInput:
         default=None,
         description="(MEASURES) The measurement that acquired the data (default: its other data's, else a new one over the time it was recorded in)",
     )
+    start: datetime.datetime | None = strawberry.field(
+        default=None,
+        description="(MEASURES) When the data was taken, for data whose recording does not say: the start of the new measurement. Refused when the time is known, or a measurement has the data already",
+    )
+    end: datetime.datetime | None = strawberry.field(
+        default=None, description="(MEASURES) Until when, given with `start`"
+    )
     feature: str = strawberry.field(
         default="general",
         description="Which feature: `general` (the whole thing), or one the kind declares (`soma`, `ais.start`)",
@@ -1086,6 +1105,7 @@ def create_instance_mention(
             source=input.source.spec(),
             event=event,
             feature=input.feature,
+            taken=(input.start, input.end),
         )
         if input.place and input.verb.value == enums.InstanceVerbChoices.MARKS.value:
             marking.place(info, mention, input.source.spec())

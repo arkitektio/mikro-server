@@ -39,7 +39,7 @@ from authentikate.models import App, Client, Release
 from django.db import connection
 from django.db.models import Count, Max
 
-from core import enums, models
+from core import enums, models, scalars
 from core.logic.graph import _KEYING_ORDER, CONTAINERS, MODEL_BY_KEY, Container
 from core.made import Keyed
 from core.models.array_dataset import selection_label
@@ -498,6 +498,10 @@ class LineageNode:
     pk: int
     depth: int
     name: str = ""
+    #: What the app that made it calls this output; None where nothing carries one.
+    derivation_key: scalars.DerivationKey | None = None
+    #: The scene its whole lens nominates: what its picture is of.
+    default_scene_id: int | None = None
     created_at: object = None
     task_id: str | None = None
     has_more_up: bool = False
@@ -640,20 +644,14 @@ def hydrate_nodes(
         has_store = not has_task and any(
             field.name == "store" for field in model._meta.fields
         )
+        columns = ["id", "name", "created_at"]
         if has_task:
-            rows = {
-                row["id"]: row
-                for row in query.values(
-                    "id", "name", "created_at", "created_through__task_id"
-                )
-            }
+            columns.append("created_through__task_id")
         elif has_store:
-            rows = {
-                row["id"]: row
-                for row in query.values("id", "name", "created_at", "store__key")
-            }
-        else:
-            rows = {row["id"]: row for row in query.values("id", "name", "created_at")}
+            columns.append("store__key")
+        if issubclass(model, Keyed):
+            columns.append("key")
+        rows = {row["id"]: row for row in query.values(*columns)}
         for pk in pks:
             row = rows.get(pk)
             if row is None:
@@ -661,6 +659,7 @@ def hydrate_nodes(
                 continue
             node = nodes[(kind, pk)]
             node.name = row["name"] or row.get("store__key") or ""
+            node.derivation_key = row.get("key")
             node.created_at = row["created_at"]
             node.task_id = row.get("created_through__task_id")
 
@@ -864,7 +863,12 @@ def _hydrate_lenses(
             **{f"{container}__in": pks}, organization=organization
         ).order_by("id")
         for row in query.values(
-            "id", "name", "coordinate_system_id", selection, container
+            "id",
+            "name",
+            "coordinate_system_id",
+            "default_scene_id",
+            selection,
+            container,
         ):
             rows_by_node.setdefault((kind, row[container]), []).append(
                 {**row, "selection": row[selection] or []}
@@ -899,6 +903,7 @@ def _hydrate_lenses(
         node.lens_count = len(rows)
         wanted = used.get(key, set())
         whole = whole_of(rows)
+        node.default_scene_id = whole["default_scene_id"] if whole else None
         ordered = (
             ([whole] if whole else [])
             + [row for row in rows if row is not whole and row["id"] in wanted]

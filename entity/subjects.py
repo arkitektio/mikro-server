@@ -217,6 +217,7 @@ def subjects(info: Info, start: LineageRootInput, up: int = 4) -> list[Subject]:
                 kind=LineageNodeKind(node.kind),
                 id=strawberry.ID(str(node.pk)),
                 name=node.name,
+                derivation_key=node.derivation_key,
             )
         result.append(Subject(mention=mention, depth=depth, via=via))  # pyright: ignore[reportArgumentType]
     return result

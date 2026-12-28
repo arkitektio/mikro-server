@@ -35,6 +35,12 @@ class EntityKind(Trashable, Described, Made):
         max_length=200, help_text="One word, unique per organization"
     )
     label = models.CharField(max_length=500)
+    short_label = models.CharField(
+        max_length=64,
+        null=True,
+        blank=True,
+        help_text="What it is called where there is no room (`αNeuN`); null, its label",
+    )
     description = models.TextField(null=True, blank=True)
     category = TextChoicesField(
         choices_enum=enums.KindCategoryChoices,  # pyright: ignore[reportCallIssue]

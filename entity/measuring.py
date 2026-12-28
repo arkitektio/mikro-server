@@ -139,17 +139,39 @@ def _same_data(name: str, fields: dict) -> dict:
     return {"anchor": anchor}
 
 
-def event_for(info: Info, name: str, fields: dict) -> models.Event:
-    """The measurement acquired data is from: the one its other data is from, else a new one over its window."""
+def _measured_by(name: str, fields: dict) -> models.Event | None:
+    """The measurement some of the same data is already from."""
     sibling = (
         models.InstanceMention.objects.filter(verb=MEASURES, **_same_data(name, fields))
         .exclude(event=None)
         .select_related("event")
         .first()
     )
-    if sibling is not None:
-        return sibling.event
-    start, end = window(name, fields)
+    return None if sibling is None else sibling.event
+
+
+def check_undated(name: str, fields: dict) -> None:
+    """Refuse a time for data that has one, or that a measurement already has: that is where it is edited."""
+    event = _measured_by(name, fields)
+    if event is not None:
+        raise ValueError(
+            f"This data is from measurement {event.pk} already: say there when it was taken"
+        )
+    start, _ = window(name, fields)
+    if start is not None:
+        raise ValueError(
+            f"Its recording says when it was taken ({start:%Y-%m-%d %H:%M}): leave `start` out"
+        )
+
+
+def event_for(
+    info: Info, name: str, fields: dict, taken: Span = (None, None)
+) -> models.Event:
+    """The measurement acquired data is from: the one its other data is from, else a new one over its window, or when it was ``taken``."""
+    event = _measured_by(name, fields)
+    if event is not None:
+        return event
+    start, end = window(name, fields) if taken[0] is None else taken
     ctx = CreationContext.from_info(info)
     return models.Event.objects.create(
         organization=ctx.organization,

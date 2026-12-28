@@ -479,6 +479,14 @@ class EntityKind(OrgScoped):
     category: enums.KindCategory
 
     @kante.django_field(
+        description="What it is called where there is no room (`αNeuN`, `AF488`), as someone typed it; its label where no one did",
+        only=["short_label", "label"],
+    )
+    def short_label(self, info: Info) -> str:
+        kind = cast(models.EntityKind, self)
+        return kind.short_label or kind.label
+
+    @kante.django_field(
         description="Whether data may MEASURE its entities: a SPECIMEN. Others are MARKED in their specimen's data",
         only=["category"],
     )
@@ -3151,6 +3159,19 @@ class ChannelReading:
 
 
 @strawberry.type(
+    description="A fluorophore or stain on the sample when it was imaged, and how it got there"
+)
+class SampleDye:
+    kind: EntityKind
+    events: list[Event] = strawberry.field(
+        description="The events that put it on, by itself or in a reagent, oldest first"
+    )
+    carried_by: list[Entity] = strawberry.field(
+        description="What has it without anyone putting it on: the sample, what it is part of, or what that was made from (a mouse whose cells make YFP)"
+    )
+
+
+@strawberry.type(
     description="What each channel of a dataset shows, computed from the records"
 )
 class ChannelLabelling:
@@ -3158,6 +3179,9 @@ class ChannelLabelling:
     entities: list[Entity] = strawberry.field(description="What the dataset measures")
     acquired_at: datetime.datetime | None = strawberry.field(
         description="When it was acquired; null means unknown, so every event counted"
+    )
+    dyes: list[SampleDye] = strawberry.field(
+        description="Every fluorophore and stain on the sample then, whether a channel shows it or not. Empty: none is on record"
     )
 
 

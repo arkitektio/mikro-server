@@ -82,3 +82,35 @@ async def test_kinds_by_when_they_were_measured(
         ("mouse", 2),
         ("human", 1),
     ]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_undated_data_is_dated_while_it_is_linked(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    mouse = await _entity(ctx, "Mouse", "Mouse 1")
+    stack = await seed.create_array_dataset(ctx, "undated", axes=seed.ZYX_AXES)
+    anchor = await core_models.CoordinateAnchor.objects.acreate(
+        dataset=stack, organization=ctx.request.organization, coordinates={}
+    )
+    link = {
+        "verb": "MEASURES",
+        "entity": mouse,
+        "source": {"anchor": str(anchor.pk)},
+        "start": "2026-03-01T09:00:00Z",
+    }
+
+    made = await _run(ctx, MENTION, input=link)
+
+    event = await models.Event.objects.aget(
+        pk=made["createInstanceMention"]["measurement"]["id"]
+    )
+    assert event.start == datetime.datetime(2026, 3, 1, 9, tzinfo=datetime.UTC)
+    again = await schema.execute(
+        MENTION, context_value=ctx, variable_values={"input": link}
+    )
+    assert again.errors and f"measurement {event.pk} already" in str(again.errors[0]), (
+        "a measurement has it: its time is changed there"
+    )

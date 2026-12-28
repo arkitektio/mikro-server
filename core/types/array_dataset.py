@@ -1029,6 +1029,13 @@ class Part(OrgScoped):
         )
 
     @kante.django_field(
+        description="The setups it, or a part merged into it, was put on (`setSetupParts`), and when. The latest first",
+        graphql_type=list["SetupPart"],
+    )
+    def setups(self, root: models.Part, info: Info) -> list[models.SetupPart]:
+        return list(instrument_logic.part_setups(root))
+
+    @kante.django_field(
         description="The array datasets acquired on an instrument with it. Newest first",
         graphql_type=list[ArrayDataset],
     )
@@ -1099,6 +1106,7 @@ class SetupBlock(OrgScoped):
 class SetupPart:
     id: auto
     part: Part = kante.django_field(description="The part")
+    setup: "Setup" = kante.django_field(description="The setup it is or was on")
     since: datetime.datetime | None = kante.django_field(
         description="From when. Null: always"
     )

@@ -901,6 +901,17 @@ def ensure_kind(
         return _categorized(kind, category)
 
 
+def set_short_label(kind: models.EntityKind, given: str | None) -> None:
+    """What the kind is called where there is no room; nothing, or its own label, is none."""
+    text = (given or "").strip()
+    if len(text) > 64:
+        raise ValueError(
+            f"A short label has at most 64 characters, not {len(text)}: '{text[:40]}…'"
+        )
+    kind.short_label = text if text and text != kind.label else None
+    kind.save(update_fields=["short_label"])
+
+
 def resolve_kind(
     info: Info,
     *,
@@ -2636,8 +2647,21 @@ def create_instance_mention(
     source: SourceSpec,
     event: models.Event | None = None,
     feature: str = features.GENERAL,
+    taken: measuring.Span = (None, None),
 ) -> models.InstanceMention:
+    """Say what data or a place is of. ``taken``: when, for data whose recording does not say."""
     name, fields = _source_fields(info, source)
+    if taken != (None, None):
+        if verb != "MEASURES":
+            raise ValueError("Only data is taken at a time: `start` goes with MEASURES")
+        if event is not None:
+            raise ValueError(
+                f"Measurement {event.pk} says when: give `measurement` or `start`, not both"
+            )
+        if taken[0] is None:
+            raise ValueError("An `end` needs its `start`")
+        _check_span(*taken)
+        measuring.check_undated(name, fields)
     if event is not None and verb != "MEASURES":
         raise ValueError("A measurement goes with data acquired of the thing: MEASURES")
     if event is not None and event.category != MEASUREMENT:
@@ -2700,7 +2724,7 @@ def create_instance_mention(
     ctx = CreationContext.from_info(info)
     with transaction.atomic():
         if verb == "MEASURES" and event is None:
-            event = measuring.event_for(info, name, fields)
+            event = measuring.event_for(info, name, fields, taken)
         made = models.InstanceMention.objects.create(
             organization=ctx.organization,
             verb=verb,

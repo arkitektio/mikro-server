@@ -23,6 +23,7 @@ CLASS = "mutation C($input: CreateClassMentionInput!) { createClassMention(input
 READ = """
 query R($d: ID!) {
   channelLabelling(dataset: $d) {
+    dyes { kind { key } events { start } carriedBy { name } }
     channels {
       index
       fluorophores { kind { key } source }
@@ -212,10 +213,16 @@ async def test_a_channel_shows_what_its_stain_binds(
     ctx = authenticated_context
     stack, _ = await _stained_stack(ctx)
 
-    channels = (await run(ctx, READ, {"d": str(stack.pk)}))["channelLabelling"][
-        "channels"
-    ]
+    labelling = (await run(ctx, READ, {"d": str(stack.pk)}))["channelLabelling"]
+    channels = labelling["channels"]
 
+    assert labelling["dyes"] == [
+        {
+            "kind": {"key": "AF488"},
+            "events": [{"start": "2026-11-01T09:00:00+00:00"}],
+            "carriedBy": [],
+        }
+    ], "put on once, in the secondary; DAPI is known but not on the slice"
     assert channels[0]["fluorophores"] == [
         {"kind": {"key": "AF488"}, "source": "SPECTRUM"}
     ]

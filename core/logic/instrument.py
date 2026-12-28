@@ -5,7 +5,7 @@ from datetime import datetime
 from authentikate.models import Organization
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import transaction
-from django.db.models import Max, Min, Q, QuerySet
+from django.db.models import F, Max, Min, Q, QuerySet
 
 from core import enums, models
 from core.logic import light_path as light_path_logic
@@ -94,6 +94,19 @@ def part_instruments(part: models.Part) -> QuerySet:
     return models.Instrument.objects.filter(
         Q(parts=part) | Q(parts__alias=part)
     ).distinct()
+
+
+def part_setups(part: models.Part) -> QuerySet:
+    """Where this part, or any merged into it, is or was: the latest first."""
+    part = standing_for(part)
+    return (
+        models.SetupPart.objects.filter(
+            Q(part=part) | Q(part__alias=part),
+            setup__organization_id=part.organization_id,
+        )
+        .select_related("setup", "part")
+        .order_by(F("since").desc(nulls_last=True), "-pk")
+    )
 
 
 def part_dataset_ids(part: models.Part) -> QuerySet:
