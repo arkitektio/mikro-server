@@ -2382,8 +2382,20 @@ def made_links(entity: models.Entity, view: "View", *, up: bool) -> list[models.
     return [found[pk] for pk in dict.fromkeys(ids) if pk in found]
 
 
-def made_closure(ids: Iterable[int], *, up: bool, depth: int = 50) -> set[int]:
-    """Every entity ``ids`` were made from (``up``), or made from them, transitively; ``ids`` left out."""
+def made_closure(
+    ids: Iterable[int], *, up: bool, reagents: bool = True, depth: int = 50
+) -> set[int]:
+    """Every entity ``ids`` were made from (``up``), or made from them, transitively; ``ids`` left out.
+
+    Without ``reagents``, none that was only put in: a stained section's slice and brain, not its antibodies.
+    """
+    put_in = Q(
+        source__direction="IN",
+        source__entity__kind__category=enums.KindCategoryChoices.REAGENT.value,
+    )
+    sources = models.ParticipantSource.objects.all()
+    if not reagents:
+        sources = sources.exclude(put_in)
     mine, other = ("participant", "source") if up else ("source", "participant")
     seen: set[int] = set()
     frontier = set(ids)
@@ -2391,9 +2403,9 @@ def made_closure(ids: Iterable[int], *, up: bool, depth: int = 50) -> set[int]:
         if not frontier:
             break
         reached = set(
-            models.ParticipantSource.objects.filter(
-                **{f"{mine}__entity_id__in": frontier}
-            ).values_list(f"{other}__entity_id", flat=True)
+            sources.filter(**{f"{mine}__entity_id__in": frontier}).values_list(
+                f"{other}__entity_id", flat=True
+            )
         )
         frontier = reached - seen - set(ids)
         seen |= frontier

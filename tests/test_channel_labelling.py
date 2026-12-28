@@ -139,7 +139,13 @@ async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, di
                 "input": {
                     "name": "Immunostaining",
                     "roles": [
-                        {"key": "subject", "kinds": [slice_kind], "min": 1, "max": 1},
+                        {
+                            "key": "subject",
+                            "kinds": [slice_kind],
+                            "min": 1,
+                            "max": 1,
+                            "madeFrom": ["reagent"],
+                        },
                         {
                             "key": "reagent",
                             "categories": ["REAGENT"],

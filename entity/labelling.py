@@ -323,7 +323,7 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
 
     # What was measured, what it is part of, and what those were made from (a slice: its brain).
     context = logic.ancestor_ids(entities)
-    context |= logic.made_closure(context, up=True)
+    context |= logic.made_closure(context, up=True, reagents=False)
     events = models.Event.objects.filter(
         organization_id=dataset.organization_id,
         category=enums.EventCategoryChoices.PROCEDURE.value,
