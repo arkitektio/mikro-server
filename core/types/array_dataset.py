@@ -19,6 +19,7 @@ from core import descriptors as descriptors_logic
 from core.inputs import SliceInput, WindowInput
 from core.inputs.coords import CoordinateInput, RegionInput, at_map
 from core.logic import compositions, scene_graph, space_graph
+from core.logic import contrast as contrast_logic
 from core.logic import coordinate_system as coordinate_system_logic
 from core.logic import coords as coords_logic
 from core.logic import file_link as file_link_logic
@@ -105,6 +106,7 @@ from recordkit.types import (
 if TYPE_CHECKING:
     # The picker, sparse and table types below are lazy annotations for the same reason.
     from core.types.column_options import ColorByOption
+    from core.types.contrast import Contrast
 
     # Only for the lazy annotation on the file-link fields below; importing it at runtime
     # would be a cycle, since `core.types.file_link` references this module in return.
@@ -1418,6 +1420,17 @@ class CoordinateAnchor:
     ] = kante.django_field(
         description="(table) What clients computed over the table's columns at this coordinate: one summary per column summarised"
     )
+
+    @kante.django_field(
+        description="What a CT or MR image was weighted by here, worked out from how it was recorded, never from a name. Null: neither, or nobody said how it was recorded",
+        graphql_type=Optional[  # noqa: UP045 -- a string cannot `|`
+            Annotated["Contrast", strawberry.lazy("core.types.contrast")]
+        ],
+    )
+    def contrast(
+        self, root: models.CoordinateAnchor, info: Info
+    ) -> contrast_logic.Contrast | None:
+        return contrast_logic.contrast_at(root)
 
     @kante.django_field(
         description=(

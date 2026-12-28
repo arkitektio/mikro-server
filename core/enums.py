@@ -1531,6 +1531,31 @@ _describe(
 
 
 @strawberry.enum(
+    description="What sets one tissue apart from another in a CT or MR image"
+)
+class ContrastWeighting(str, Enum):
+    """What sets one tissue apart from another."""
+
+    T1 = "T1"
+    T2 = "T2"
+    T2_STAR = "T2_STAR"
+    PROTON_DENSITY = "PROTON_DENSITY"
+    DIFFUSION = "DIFFUSION"
+    ATTENUATION = "ATTENUATION"
+
+
+_describe(
+    ContrastWeighting,
+    T1="How fast the magnetization came back",
+    T2="How fast it faded, after a spin echo",
+    T2_STAR="How fast it faded, after a gradient echo",
+    PROTON_DENSITY="How much hydrogen there is; T1 and T2 matter little",
+    DIFFUSION="How freely water moved",
+    ATTENUATION="How much X-ray it absorbed (CT)",
+)
+
+
+@strawberry.enum(
     description="What the values are of, where they are not simply how much signal there was"
 )
 class ValueQuantity(str, Enum):
