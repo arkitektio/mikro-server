@@ -19,6 +19,7 @@ from entity.logic import (
     descendant_ids,
     kind_keys,
     kinds_by_id,
+    of_kind_q,
     org_kinds,
     roles_of,
 )
@@ -159,7 +160,7 @@ def matching(organization: int, rule: dict) -> set[int]:
         # Another participant of the same event: a lot, or any reagent of a kind.
         other = Q(entity_id=with_["entity"]) if with_.get("entity") else Q()
         if with_.get("kind"):
-            other &= Q(entity__kind_id=with_["kind"])
+            other &= of_kind_q(with_["kind"])
         partners = models.Participant.objects.filter(other, event__in=events)
         participations = participations.filter(
             event__in=partners.values("event")
@@ -170,7 +171,9 @@ def matching(organization: int, rule: dict) -> set[int]:
         participations = participations.filter(
             entity__in=models.Entity.objects.filter(holding)
         )
-    return set(participations.values_list("entity_id", flat=True))
+    return set(
+        participations.filter(entity__isnull=False).values_list("entity_id", flat=True)
+    )
 
 
 # --- layout ---------------------------------------------------------------------------------

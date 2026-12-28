@@ -235,7 +235,8 @@ def used_q(
     before: datetime.datetime | None = None,
 ) -> Q:
     """Entities that took part in an event, in any role; with a bound, in one started inside it."""
-    found = participations(info)
+    # A null in the subquery would empty its negation.
+    found = participations(info).filter(entity__isnull=False)
     if after is not None:
         found = found.filter(event__start__gte=after)
     if before is not None:

@@ -1051,7 +1051,7 @@ def _check_counted_unit(kind: models.EntityKind, new: dict[str, dict]) -> None:
         return
     if same_unit(new[column].get("unit"), old.get("unit")):
         return
-    used = models.Participant.objects.filter(entity__kind=kind, amount__isnull=False)
+    used = models.Participant.objects.filter(of_kind_q(kind.pk), amount__isnull=False)
     checked = models.StockCheck.objects.filter(entity__kind=kind)
     if used.exists() or checked.exists():
         raise ValueError(
@@ -1522,6 +1522,12 @@ def _check_declarations(info: Info, roles: list[dict], parameters: list[dict]) -
             raise ValueError(
                 f"Role `{role['key']}` takes at most {role['max']} but at least {role['min']}"
             )
+        if not role.get("allow_unknown"):
+            role.pop("allow_unknown", None)
+        elif role["direction"] == "OUT":
+            raise ValueError(
+                f"Role `{role['key']}` is OUT: what an event makes is never unknown"
+            )
     declared = roles_of(roles)
     for role in roles:
         sources = role.get("made_from") or []
@@ -1755,9 +1761,12 @@ def _check_span(start: datetime.datetime | None, end: datetime.datetime | None) 
 @dataclasses.dataclass(frozen=True)
 class ParticipantSpec:
     role: str
+    #: (editing an event) the participant this is, whose row it keeps.
+    id: str | None = None
     entity: str | None = None
     parameters: dict = dataclasses.field(default_factory=dict)
     #: (OUT) a new entity: its kind (`kind_id`, or a key made on first ask), name, and optionally what it is part of.
+    #: (IN, THROUGH) the kind of one no one knows, where its role allows that.
     kind: str | None = None
     kind_id: str | None = None
     name: str | None = None
@@ -1823,6 +1832,8 @@ def record_event(
     ctx = CreationContext.from_info(info)
     recipe = get_for_org(models.Protocol, info, pk=protocol) if protocol else None
     _check_shape(category, recipe, name, participants, measured)
+    if any(spec.id is not None for spec in participants):
+        raise ValueError("A participant's `id` is for editing an event: leave it out")
     version: Any = current_version(recipe) if recipe is not None else None
     parameters = _checked_parameters(recipe, version, parameters or {})
     # A measurement takes no participants (refused above), so its protocol's roles ask for none.
@@ -1971,36 +1982,14 @@ def update_event(
         # After the event: its participants' history rows follow the version they belong to.
         if participants is not KEEP and found.category != MEASUREMENT:
             roles, values = _checked_participants(found.protocol, version, participants)
-            held = {(p.role, p.entity_id): p for p in found.participants.all()}  # pyright: ignore[reportAttributeAccessIssue]
-            kept: set[int] = set()
-            pairs: list[tuple[ParticipantSpec, models.Participant]] = []
-            for spec, own in zip(participants, values, strict=True):
-                same = (
-                    held.get((spec.role, int(spec.entity)))
-                    if spec.entity is not None
-                    else None
-                )
-                if same is None:
-                    pairs.append(
-                        (spec, _participate(info, ctx, found, roles, spec, own))
-                    )
-                    continue
-                kept.add(same.pk)
-                pairs.append((spec, same))
-                from entity import stock
-
-                amount = (
-                    stock.in_kind_unit(same.entity.kind, spec.amount)
-                    if spec.amount
-                    else None
-                )
-                if same.parameters != own or same.amount != amount:
-                    same.parameters = own
-                    same.amount = amount
-                    same.save(update_fields=["parameters", "amount"])
-            for gone in held.values():
-                if gone.pk not in kept:
-                    gone.delete()
+            held = _held(found, participants)
+            kept = {row.pk for row in held if row is not None}
+            for gone in found.participants.exclude(pk__in=kept):  # pyright: ignore[reportAttributeAccessIssue]
+                gone.delete()
+            pairs = [
+                (spec, _participate(info, ctx, found, roles, spec, own, same))
+                for spec, own, same in zip(participants, values, held, strict=True)
+            ]
             models.ParticipantSource.objects.filter(participant__event=found).delete()
             _link_sources(found, roles, pairs)
     return found
@@ -2019,6 +2008,40 @@ def delete_event(info: Info, event: str) -> None:
 
         planning.reopen_for(found)
         found.delete()
+
+
+def _held(
+    event: models.Event, participants: Sequence[ParticipantSpec]
+) -> list[models.Participant | None]:
+    """The row each spec keeps: the one its `id` names, else its role's of the same entity, or of the same kind if unknown."""
+    left = {p.pk: p for p in event.participants.select_related("entity__kind", "kind")}  # pyright: ignore[reportAttributeAccessIssue]
+    rows: list[models.Participant | None] = []
+    for spec in participants:
+        if spec.id is None:
+            rows.append(None)
+            continue
+        row = left.pop(int(spec.id), None)
+        if row is None or row.role != spec.role:
+            raise ValueError(
+                f"Participant {spec.id} is not in role `{spec.role}` of this event, or is named twice"
+            )
+        rows.append(row)
+    for at, spec in enumerate(participants):
+        if spec.id is None:
+            rows[at] = next((p for p in left.values() if _is_same(p, spec)), None)
+            if (row := rows[at]) is not None:
+                del left[row.pk]
+    return rows
+
+
+def _is_same(row: models.Participant, spec: ParticipantSpec) -> bool:
+    if row.role != spec.role:
+        return False
+    if spec.entity is not None:
+        return str(row.entity_id) == str(spec.entity)  # pyright: ignore[reportAttributeAccessIssue]
+    return row.kind is not None and (
+        str(row.kind.pk) == spec.kind_id or row.kind.key == spec.kind
+    )
 
 
 def _pinned_version(event: models.Event) -> Any:  # noqa: ANN401 -- a history row: simple_history builds its model at runtime
@@ -2069,6 +2092,13 @@ def _checked_participants(
         if proto is not None
         else _occurrence_roles(participants)
     )
+    # An event may have followed an older version: one turned unknown in retrospect asks today's too.
+    unknown = {
+        key
+        for declared in ([version.roles, proto.roles] if proto is not None else [])
+        for key, role in roles_of(declared).items()
+        if role.get("allow_unknown")
+    }
     counts: dict[str, int] = {key: 0 for key in roles}
     values: list[dict] = []
     for spec in participants:
@@ -2085,9 +2115,14 @@ def _checked_participants(
                 f"A participant names an existing `entity` or a new one's `kind` (or `kindKey`), exactly one (role `{spec.role}`)"
             )
         if new and role["direction"] != "OUT":
-            raise ValueError(
-                f"Only an OUT role brings out a new entity; `{spec.role}` is {role['direction']}"
-            )
+            if spec.role not in unknown:
+                raise ValueError(
+                    f"Role `{spec.role}` is {role['direction']} and takes an existing `entity`; a `kind` alone (which one is not known) needs its `allowUnknown`"
+                )
+            if spec.name or spec.part_of or spec.reference:
+                raise ValueError(
+                    f"An unknown participant is only a kind: `name`, `partOf` and `reference` are for a new entity (role `{spec.role}`)"
+                )
         if spec.made_from is not None and role["direction"] == "IN":
             raise ValueError(
                 f"Only an OUT or THROUGH participant is made from others; `{spec.role}` is IN"
@@ -2116,11 +2151,16 @@ def _participate(
     roles: dict[str, dict],
     spec: ParticipantSpec,
     own: dict,
+    same: models.Participant | None = None,
 ) -> models.Participant:
-    """One participation; an OUT participant named by kind is created with it."""
+    """One participation, or ``same`` as ``spec`` now says it; an OUT participant named by kind is created with it."""
     role = roles[spec.role]
-    if spec.entity is not None:
+    entity: models.Entity | None = None
+    if same is not None and _is_same(same, spec):
+        entity, kind = same.entity, same.entity.kind if same.entity else same.kind
+    elif spec.entity is not None:
         entity = get_for_org(models.Entity, info, pk=spec.entity)
+        kind = entity.kind
     else:
         if spec.kind_id is not None:
             kind = get_for_org(models.EntityKind, info, pk=spec.kind_id)
@@ -2141,15 +2181,16 @@ def _participate(
                     f"No kind {spec.kind} yet, and role `{spec.role}` does not say one category: make the kind first"
                 )
             kind = ensure_kind(info, spec.kind, category=category)  # type: ignore[arg-type]
-        entity = create_entity(
-            info,
-            kind=kind,
-            name=spec.name
-            or (None if identities.template_of(kind) else f"{kind.key} of {event}"),
-            part_of=spec.part_of,
-            reference=spec.reference,
-        )
-    if not admits(role, entity.kind):
+        if role["direction"] == "OUT":
+            entity = create_entity(
+                info,
+                kind=kind,
+                name=spec.name
+                or (None if identities.template_of(kind) else f"{kind.key} of {event}"),
+                part_of=spec.part_of,
+                reference=spec.reference,
+            )
+    if not (same is not None and _is_same(same, spec)) and not admits(role, kind):
         takes = " or ".join(
             [
                 *kind_keys(role.get("kinds") or []),
@@ -2158,19 +2199,29 @@ def _participate(
             ]
         )
         raise ValueError(
-            f"Role `{spec.role}` takes {takes}, not the {entity.kind.key} '{entity.name}'"
+            f"Role `{spec.role}` takes {takes}, not the {kind.key} '{entity.name if entity else 'unknown'}'"
         )
     from entity import stock
 
-    return models.Participant.objects.create(
-        organization=ctx.organization,
-        event=event,
-        entity=entity,
-        role=spec.role,
-        direction=role.get("direction"),
-        parameters=own,
-        amount=stock.in_kind_unit(entity.kind, spec.amount) if spec.amount else None,
-    )
+    said = {
+        "entity": entity,
+        "kind": kind if entity is None else None,
+        "parameters": own,
+        "amount": stock.in_kind_unit(kind, spec.amount) if spec.amount else None,
+    }
+    if same is None:
+        return models.Participant.objects.create(
+            organization=ctx.organization,
+            event=event,
+            role=spec.role,
+            direction=role.get("direction"),
+            **said,
+        )
+    if any(getattr(same, field) != value for field, value in said.items()):
+        for field, value in said.items():
+            setattr(same, field, value)
+        same.save(update_fields=list(said))
+    return same
 
 
 def _link_sources(
@@ -2186,7 +2237,8 @@ def _link_sources(
     by_key: dict[str, models.Participant] = {}
     by_role: dict[str, list[models.Participant]] = {}
     for spec, made in pairs:
-        by_key[spec.key or str(made.entity_id)] = made  # pyright: ignore[reportAttributeAccessIssue]
+        if key := spec.key or made.entity_id:  # pyright: ignore[reportAttributeAccessIssue]
+            by_key[str(key)] = made
         by_role.setdefault(made.role, []).append(made)
     links: list[models.ParticipantSource] = []
     for spec, made in pairs:
@@ -2303,6 +2355,11 @@ def applied_roles_by_event(events: Iterable[int]) -> dict[int, frozenset[str]]:
     }
 
 
+def of_kind_q(kind: int | str, prefix: str = "") -> Q:
+    """Participants of a kind: an entity's, or the one an unknown one was."""
+    return Q(**{f"{prefix}entity__kind_id": kind}) | Q(**{f"{prefix}kind_id": kind})
+
+
 def admits(role: dict, kind: models.EntityKind) -> bool:
     """Whether an entity of ``kind`` can fill ``role``: one of its kinds, of its categories, or tagged one of its tags. A role naming none of them takes anything."""
     kinds, categories = role.get("kinds") or [], role.get("categories") or []
@@ -2364,7 +2421,9 @@ def underwent_entity_ids(
                 )
             )
         )
-    participations = models.Participant.objects.filter(event__in=events.values("pk"))
+    participations = models.Participant.objects.filter(
+        event__in=events.values("pk"), entity__isnull=False
+    )
     if role is not None:
         participations = participations.filter(role=role)
     ids = participations.values("entity_id")
@@ -2377,7 +2436,7 @@ def made_links(entity: models.Entity, view: "View", *, up: bool) -> list[models.
     rows = models.ParticipantSource.objects.filter(
         **{f"{mine}__entity": entity}
     ).values_list(f"{other}__entity_id", f"{other}__event_id", f"{other}__role")
-    ids = [pk for pk, event, role in rows if view.shows(event, role)]
+    ids = [pk for pk, event, role in rows if pk is not None and view.shows(event, role)]
     found = models.Entity.objects.in_bulk(ids)
     return [found[pk] for pk in dict.fromkeys(ids) if pk in found]
 
@@ -2403,9 +2462,12 @@ def made_closure(
         if not frontier:
             break
         reached = set(
-            sources.filter(**{f"{mine}__entity_id__in": frontier}).values_list(
-                f"{other}__entity_id", flat=True
-            )
+            sources.filter(
+                **{
+                    f"{mine}__entity_id__in": frontier,
+                    f"{other}__entity__isnull": False,
+                }
+            ).values_list(f"{other}__entity_id", flat=True)
         )
         frontier = reached - seen - set(ids)
         seen |= frontier

@@ -165,14 +165,14 @@ def of_anchors(anchor_ids: Iterable[int | None]) -> list[int]:
     )
 
 
-def about(entity_ids: Iterable[int | str]) -> list[int]:
+def about(entity_ids: Iterable[int | str | None]) -> list[int]:
     """The datasets measuring anything in or below these entities or what they took part in an event with."""
-    given = [int(e) for e in entity_ids]
+    given = [int(e) for e in entity_ids if e is not None]
     events = models.Participant.objects.filter(entity_id__in=given).values("event_id")
     reached = set(given) | set(
-        models.Participant.objects.filter(event_id__in=events).values_list(
-            "entity_id", flat=True
-        )
+        models.Participant.objects.filter(
+            event_id__in=events, entity__isnull=False
+        ).values_list("entity_id", flat=True)
     )
     if not reached:
         return []

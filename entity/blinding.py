@@ -9,6 +9,7 @@ import dataclasses
 import random
 
 from django.db.models import Q
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from kante.types import Info
 
@@ -277,7 +278,9 @@ def condition_words(project: models.Project, subjects: list[int]) -> dict[str, s
     used = models.Participant.objects.filter(event__in=events).exclude(
         entity_id__in=subjects
     )
-    for name, protocol in used.values_list("entity__name", "event__protocol__name"):
+    for name, protocol in used.values_list(
+        Coalesce("entity__name", "kind__label", "kind__key"), "event__protocol__name"
+    ):
         add(name, f"what '{protocol}' used")
     return words
 

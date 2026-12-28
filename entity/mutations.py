@@ -1517,6 +1517,7 @@ class RoleModel(BaseModel):
     max: int | None = Field(default=None, ge=0)
     parameters: list[ParameterModel] | None = None
     made_from: list[str] | None = None
+    allow_unknown: bool = False
 
 
 class SetupNeedModel(BaseModel):
@@ -1614,6 +1615,10 @@ class RoleInput:
         default=None,
         description="(OUT, THROUGH) the roles it is made from, by key: a slice from `brain`, a stained section from `primary` and `secondary`. An IN role no role is made from is a helper (a buffer, an enzyme)",
     )
+    allow_unknown: bool = strawberry.field(
+        default=False,
+        description="(IN, THROUGH) Whether a participant may be only a `kind`, no one knowing which it was: an antibody whose lot was not written down. Turned on, it holds for correcting past events too",
+    )
 
 
 @prose_errors
@@ -1694,10 +1699,14 @@ def delete_protocol(info: Info, input: DeleteProtocolInput) -> strawberry.ID:
 
 
 @strawberry.input(
-    description="An entity in a role: an existing one (`entity`), or for an OUT role a new one (`kind` or `kindKey`, `name`)"
+    description="An entity in a role: an existing one (`entity`), for an OUT role a new one (`kind` or `kindKey`, `name`), or for a role with `allowUnknown` only the `kind` of one no one knows"
 )
 class ParticipantInput:
     role: str
+    id: strawberry.ID | None = strawberry.field(
+        default=None,
+        description="(editing an event) The participant this is: it keeps its place and history while its `entity` is filled in or taken back to a `kind`. Left out, the one of the same role and entity or kind",
+    )
     amount: "AmountInput | None" = strawberry.field(
         default=None,
         description="(a QUANTIFIED kind) how much it used, in any unit of its dimension: 20 µl of a 1 ml stock",
@@ -1705,7 +1714,8 @@ class ParticipantInput:
     entity: strawberry.ID | None = None
     parameters: strawberry.scalars.JSON | None = None
     kind: strawberry.ID | None = strawberry.field(
-        default=None, description="(OUT) a new entity's kind (its id)"
+        default=None,
+        description="(OUT) a new entity's kind (its id); (IN, THROUGH, `allowUnknown`) what the unknown one was",
     )
     kind_key: str | None = strawberry.field(
         default=None,
@@ -1735,6 +1745,7 @@ def _participant_specs(items: list[ParticipantInput]) -> list[logic.ParticipantS
     return [
         logic.ParticipantSpec(
             role=p.role,
+            id=str(p.id) if p.id is not None else None,
             entity=p.entity,
             parameters=cast(dict[str, object], p.parameters or {}),
             kind=p.kind_key,

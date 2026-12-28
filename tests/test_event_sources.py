@@ -158,3 +158,68 @@ async def test_slices_are_made_from_their_brain_and_pups_from_their_parents(
     assert [
         e["name"] for e in (await run(ctx, DESCENDED, {"ids": [dam]}))["entities"]
     ] == ["Pup 1"]
+
+
+UPDATE = """
+mutation U($input: UpdateEventInput!) {
+  updateEvent(input: $input) { participants { id role entity { id } kind { key } parameters } }
+}
+"""
+ALLOW = (
+    "mutation A($input: UpdateProtocolInput!) { updateProtocol(input: $input) { id } }"
+)
+UNUSED = "query N { entities(filters: {used: false}) { id } }"
+
+
+async def test_a_lot_no_one_wrote_down_is_only_a_kind_until_it_is_found(
+    authenticated_context: HttpContext,
+) -> None:
+    ctx = authenticated_context
+    brain, lot = await entity(ctx, "Brain", "A"), await entity(ctx, "Serum", "Lot 7")
+    spare = await entity(ctx, "Brain", "Spare")
+    kind = (
+        await run(
+            ctx, "query K($id: ID!) { entity(id: $id) { kind { id } } }", {"id": lot}
+        )
+    )["entity"]["kind"]["id"]
+    dilution = {"key": "dilution", "type": "FLOAT"}
+    roles: list[dict] = [
+        {"key": "sample", "direction": "THROUGH", "min": 1, "madeFrom": ["serum"]},
+        {"key": "serum", "direction": "IN", "min": 1, "parameters": [dilution]},
+    ]
+    protocol = (
+        await run(ctx, PROTOCOL, {"input": {"name": "Staining", "roles": roles}})
+    )["createProtocol"]["id"]
+    sample = {"role": "sample", "entity": brain}
+    unknown = {"role": "serum", "kind": kind, "parameters": {"dilution": 500.0}}
+    known = {"role": "serum", "entity": lot, "parameters": {"dilution": 500.0}}
+    given = {"protocol": protocol, "participants": [sample, unknown]}
+    assert "allowUnknown" in await refused(ctx, EVENT, {"input": given})
+
+    event = (
+        await run(
+            ctx,
+            EVENT,
+            {"input": {"protocol": protocol, "participants": [sample, known]}},
+        )
+    )["recordEvent"]["id"]
+    roles[1]["allowUnknown"] = True
+    await run(ctx, ALLOW, {"input": {"id": protocol, "roles": roles}})
+
+    async def edited(*participants: dict) -> dict:
+        given = {"id": event, "participants": list(participants)}
+        rows = (await run(ctx, UPDATE, {"input": given}))["updateEvent"]["participants"]
+        return next(row for row in rows if row["role"] == "serum")
+
+    # In retrospect, on an event that followed the version before the setting.
+    row = await edited(sample, known)
+    lost = await edited(sample, {**unknown, "id": row["id"]})
+    assert (lost["id"], lost["entity"], lost["kind"]) == (
+        row["id"],
+        None,
+        {"key": "Serum"},
+    )
+    unused = (await run(ctx, UNUSED, {}))["entities"]
+    assert {e["id"] for e in unused} == {spare, lot}
+    found = await edited(sample, {**known, "id": row["id"]})
+    assert (found["id"], found["entity"]) == (row["id"], {"id": lot})

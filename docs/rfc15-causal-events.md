@@ -36,6 +36,15 @@ calendar of planned events.
   - `ParticipantInput.key` + `madeFrom` override that per participant (two brains sectioned at
     once);
   - an occurrence: every OUT made from every THROUGH (pups from their parents).
+- **Unknown participants (0073):** a role with `allowUnknown` (IN or THROUGH, off by default) also takes a
+  participant that is only a `kind`: a lot no one wrote down, the mouse a slice came from. No shared
+  "unknown" entity: one entity is one thing.
+  - An event corrected later asks the version it followed and the protocol as it is today.
+  - `ParticipantInput.id` names the row an edit is about: filling in the `entity` keeps its parameters'
+    history.
+  - `Participant.entity` is null, `Participant.kind` always says what it was. It counts for labelling,
+    kind filters and rules; it is no node of a graph, no ancestor and draws from no stock.
+  - Data still measures an entity. An occurrence has no protocol to allow it.
 - **Migration 0056 (a heuristic, to be checked):** directions renamed in protocols, their versions
   and participants. Default `madeFrom`: OUT ← every IN and THROUGH role; THROUGH ← every IN role and
   `applied`. Existing events were linked by it.

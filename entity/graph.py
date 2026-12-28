@@ -444,7 +444,9 @@ def _sides(
                 )
             )
     participants = (
-        models.Participant.objects.filter(organization=organization)
+        models.Participant.objects.filter(
+            organization=organization, entity__isnull=False
+        )
         .exclude(event_id__in=list(view.hidden_events))
         .exclude(blinding.withheld_q(view))
         .filter(filters.events_q("event__"))
@@ -486,7 +488,11 @@ def _sides(
         )
     if kinds.MADE_FROM in include:
         links = (
-            models.ParticipantSource.objects.filter(organization=organization)
+            models.ParticipantSource.objects.filter(
+                organization=organization,
+                participant__entity__isnull=False,
+                source__entity__isnull=False,
+            )
             .exclude(participant__event_id__in=list(view.hidden_events))
             .exclude(blinding.withheld_q(view, "participant__"))
             .exclude(blinding.withheld_q(view, "source__"))

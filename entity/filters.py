@@ -854,10 +854,10 @@ class EventFilter(IdsFilterMixin, OwnedFilterMixin):
         return Q(**{f"{prefix}start__lte": value})
 
     @kante.filter_field(
-        description="Only events an entity of this kind took part in, in any role (a kind's recent uses: with `ordering: [{start: DESC}]`)"
+        description="Only events an entity of this kind took part in, known or not, in any role (a kind's recent uses: with `ordering: [{start: DESC}]`)"
     )
     def kind(self, info: Info, value: strawberry.ID, prefix: str) -> Q:
-        taking = measurements.participations(info).filter(entity__kind_id=value)
+        taking = measurements.participations(info).filter(logic.of_kind_q(value))
         return Q(**{f"{prefix}pk__in": taking.values("event_id")})
 
     @kante.filter_field(

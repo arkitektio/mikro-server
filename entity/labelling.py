@@ -336,16 +336,25 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
     applied_roles = logic.applied_roles_by_event(event_by_id)
     applied: dict[int, set[int]] = defaultdict(set)
     applied_entities: set[int] = set()
-    for entity_id, kind_id, event_id, role in (
+    for entity_id, known, unknown, event_id, role in (
         models.Participant.objects.filter(event_id__in=event_by_id)
         .exclude(entity_id__in=context)
-        .values_list("entity_id", "entity__kind_id", "event_id", "role")
+        .values_list("entity_id", "entity__kind_id", "kind_id", "event_id", "role")
     ):
         if role in applied_roles.get(event_id, ()):
-            applied[kind_id].add(event_id)
-            applied_entities.add(entity_id)
+            applied[known or unknown].add(event_id)
+            if entity_id is not None:
+                applied_entities.add(entity_id)
     sample = set(
         models.Entity.objects.filter(pk__in=context).values_list("kind_id", flat=True)
+    )
+    # Made from one no one knows (a slice of some YFP mouse): its kind still says what is in it.
+    sample |= set(
+        models.ParticipantSource.objects.filter(
+            participant__entity_id__in=context,
+            source__direction="THROUGH",
+            source__kind__isnull=False,
+        ).values_list("source__kind_id", flat=True)
     )
     bonds = Behaviours.of(dataset.organization_id)
     # What an entity does of its own (Mouse 7 bears YFP) its kind does, for this sample: the sample's

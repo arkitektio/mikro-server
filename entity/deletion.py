@@ -25,7 +25,13 @@ KIND = "entitykind"
 #: The most things one delete takes along; past it, delete in parts.
 MAX_TAKEN = 5000
 #: What a plain delete refuses over, by its count's label.
-NEEDS_CASCADE = {"instance mention", "class mention", "participation", "relation"}
+NEEDS_CASCADE = {
+    "instance mention",
+    "class mention",
+    "participation",
+    "unknown participant",
+    "relation",
+}
 
 
 @dataclasses.dataclass
@@ -149,6 +155,10 @@ def of_kind(info: Info, kind: models.EntityKind) -> Flight:
     counts = [
         ("class mention", models.ClassMention.objects.filter(kind=kind).count()),
         *_counts(ids),
+        (
+            "unknown participant",
+            models.Participant.objects.filter(kind=kind).count(),
+        ),
         ("behaviour", models.KindBehaviour.objects.filter(kind=kind).count()),
         ("identifier", models.KindIdentifier.objects.filter(kind=kind).count()),
         ("kind comment", _comments(models.EntityKind, [kind.pk])),

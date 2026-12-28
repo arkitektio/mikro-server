@@ -1225,6 +1225,10 @@ class ProtocolRole:
         default_factory=list,
         description="(OUT, THROUGH) the roles it is made from, by key",
     )
+    allow_unknown: bool = strawberry.field(
+        default=False,
+        description="Whether a participant may be only a kind, no one knowing which it was",
+    )
 
 
 def _roles(specs: list[dict]) -> list[ProtocolRole]:
@@ -1246,6 +1250,7 @@ def _roles(specs: list[dict]) -> list[ProtocolRole]:
             parameters=_parameters(r.get("parameters") or []),
             implicit=r is logic.IMPLICIT_ROLE,
             made_from=list(r.get("made_from") or []),
+            allow_unknown=bool(r.get("allow_unknown")),
         )
         for r in roles
     ]
@@ -1513,7 +1518,10 @@ class ParticipantChange:
     task: Task | None
     role: str
     entity: "Entity | None" = strawberry.field(
-        description="Null once the entity is deleted"
+        description="Null once the entity is deleted, and where no one knew which it was"
+    )
+    kind: "EntityKind | None" = strawberry.field(
+        description="What an unknown one was; null with an entity"
     )
     parameters: JSON
 
@@ -1593,7 +1601,12 @@ class Event(OrgScoped):
             .order_by("history_date", "history_id")
             if view.shows(event.pk, row.role)
         ]
-        entities = models.Entity.objects.in_bulk({row.entity_id for row in rows})
+        entities = models.Entity.objects.in_bulk(
+            {row.entity_id for row in rows if row.entity_id is not None}
+        )
+        kinds = models.EntityKind.objects.in_bulk(
+            {row.kind_id for row in rows if row.kind_id is not None}
+        )
         return [
             ParticipantChange(
                 date=row.history_date,
@@ -1603,6 +1616,7 @@ class Event(OrgScoped):
                 task=row.task,
                 role=row.role,
                 entity=cast("Entity | None", entities.get(row.entity_id)),
+                kind=cast("EntityKind | None", kinds.get(row.kind_id)),
                 parameters=cast(JSON, row.parameters),
             )
             for row in rows
@@ -1613,7 +1627,9 @@ class Event(OrgScoped):
         prefetch_related=[
             Prefetch(
                 "participants",
-                queryset=models.Participant.objects.select_related("entity__kind"),
+                queryset=models.Participant.objects.select_related(
+                    "entity__kind", "kind"
+                ),
             )
         ],
     )
@@ -2007,8 +2023,20 @@ class ScheduleTemplate(OrgScoped):
 class Participant(OrgScoped):
     id: auto
     event: Event
-    entity: Entity
+    entity: Entity | None = kante.django_field(
+        description="Null when no one knows which it was: its `kind` says what"
+    )
     role: str
+
+    @kante.django_field(
+        description="What it was: its entity's kind, or an unknown one's",
+        select_related=["entity__kind", "kind"],
+    )
+    def kind(self, info: Info) -> EntityKind:
+        participant = cast(models.Participant, self)
+        known = participant.entity
+        return cast(EntityKind, known.kind if known else participant.kind)
+
     amount: float | None = kante.django_field(
         description="(a QUANTIFIED kind) how much it used, in its kind's unit; null, not counted"
     )

@@ -1473,14 +1473,29 @@ class ProtocolMedia(models.Model):
 
 
 class Participant(Trashable):
-    """An entity in a role of a procedure or an occurrence (never a measurement), with its own parameters (a reagent's volume)."""
+    """An entity in a role of a procedure or an occurrence (never a measurement), with its own parameters (a reagent's volume).
+
+    Without ``entity`` no one knows which it was, only its ``kind`` (a role's `allow_unknown`).
+    """
 
     organization = models.ForeignKey(Organization, on_delete=models.CASCADE)
     event = models.ForeignKey(
         Event, on_delete=models.CASCADE, related_name="participants"
     )
     entity = models.ForeignKey(
-        Entity, on_delete=models.CASCADE, related_name="participations"
+        Entity,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="participations",
+    )
+    kind = models.ForeignKey(
+        EntityKind,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="+",
+        help_text="What an unknown one was; null with an entity, whose kind says it",
     )
     role = models.CharField(max_length=200)
     direction = models.CharField(
@@ -1499,7 +1514,12 @@ class Participant(Trashable):
 
     class Meta(Trashable.Meta):
         constraints = [
-            UniqueLive("event", "entity", "role", name="one_participation_per_role")
+            UniqueLive("event", "entity", "role", name="one_participation_per_role"),
+            models.CheckConstraint(
+                condition=Q(entity__isnull=False, kind__isnull=True)
+                | Q(entity__isnull=True, kind__isnull=False),
+                name="a_participant_is_an_entity_or_a_kind",
+            ),
         ]
         indexes = [
             models.Index(
