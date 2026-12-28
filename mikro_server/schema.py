@@ -524,7 +524,7 @@ class Query:
     )
     channel_labelling = field(
         resolver=entity_types.channel_labelling,
-        description="What each channel of a dataset shows, computed from its stains: its fluorophore (asserted, named or matched by spectrum) and where the reagents' bonds lead from it. Nothing is stored; a contradicting LABELS is reported",
+        description="What each channel of a dataset shows, computed from its stains: its fluorophore (asserted, or the one on the sample its recorded light excites and lets through) and where the reagents' bonds lead from it. Nothing is stored; a contradicting LABELS is reported",
     )
     lookup_kinds = field(
         resolver=entity_types.lookup_kinds,

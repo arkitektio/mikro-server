@@ -8,6 +8,7 @@ from kante.context import HttpContext
 from core import models as core_models
 from mikro_server.schema import schema
 from tests import seed
+from tests.test_channel_labelling import lit
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
 
@@ -249,10 +250,7 @@ async def test_a_reporter_each_mouse_bears_of_its_own_shows_in_its_slices_channe
     whole = await core_models.CoordinateAnchor.objects.acreate(
         dataset=stack, organization=org, coordinates={}
     )
-    c0 = await core_models.CoordinateAnchor.objects.acreate(
-        dataset=stack, organization=org, coordinates={"c": 0}
-    )
-    await core_models.ChannelLabel.objects.acreate(anchor=c0, label="YFP")
+    await lit(ctx, stack, (514, 520, 560))
     measured = {
         "verb": "MEASURES",
         "entity": slice_id,
@@ -275,7 +273,7 @@ async def test_a_reporter_each_mouse_bears_of_its_own_shows_in_its_slices_channe
     channel = (await run(ctx, LABELLING, {"d": str(stack.pk)}))["channelLabelling"][
         "channels"
     ][0]
-    assert channel["shows"] == [], "still named YFP, but nothing here bears it"
+    assert channel["shows"] == [], "still lit for YFP, but nothing here bears it"
 
 
 async def test_the_implicit_role_applies_any_kind(

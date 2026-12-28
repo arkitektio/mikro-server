@@ -1,7 +1,8 @@
 """What each channel of a dataset shows, computed from the records (RFC-13 labelling).
 
-Nothing here is stored. A channel's fluorophore comes from an asserted DETECTS, else its
-name; one with neither stays undecided among the fluorophores the sample's events put there. A
+Nothing here is stored. A channel's fluorophore comes from an asserted DETECTS, else from its
+recorded light: the one on the sample its laser excites and its filters let through
+(`entity.spectra`), never from its name; one not clear stays undecided among those it could be. A
 transmitted-light channel detects stains instead: the one it is named after, else every one on the sample. What it shows
 is where the kinds' behaviours lead: from the fluorophore to the reagents bearing it, along what each
 binds, on to the next applied reagent bearing that, until a kind no applied reagent bears.
@@ -22,10 +23,11 @@ from core import models as core_models
 from core.logic.channels import is_transmitted, normalize, rgb_components
 from core.logic.scene import declared_rgb
 from core.scoping import get_for_org
-from entity import blinding, enums, logic, models
+from entity import blinding, channel_light, enums, logic, models, spectra
 
-ASSERTED, NAME, TRANSMITTED, DERIVED = (
+ASSERTED, SPECTRUM, NAME, TRANSMITTED, DERIVED = (
     enums.ChannelEvidence.ASSERTED,
+    enums.ChannelEvidence.SPECTRUM,
     enums.ChannelEvidence.NAME,
     enums.ChannelEvidence.TRANSMITTED,
     enums.ChannelEvidence.DERIVED,
@@ -38,8 +40,10 @@ class Detected:
     source: enums.ChannelEvidence
     #: (NAME) The key or label of it the channel's name spells.
     matched: str | None = None
-    #: On the sample: applied to it, or borne by it or by what was. A catalogue match is not, and derives nothing.
+    #: On the sample: applied to it, or borne by it or by what was.
     on_sample: bool = True
+    #: (SPECTRUM) How well the channel's light fits it.
+    reason: str | None = None
 
 
 @dataclasses.dataclass
@@ -109,7 +113,7 @@ class _Reach:
 
 @dataclasses.dataclass
 class Behaviours:
-    """An organization's kind behaviours: bonds both ways, each fluorophore's peaks and each stain's absorbance."""
+    """An organization's kind behaviours: bonds both ways, each fluorophore's spectra and each stain's absorbance."""
 
     binds: dict[int, set[int]] = dataclasses.field(
         default_factory=lambda: defaultdict(set)
@@ -120,8 +124,12 @@ class Behaviours:
     borne_by: dict[int, set[int]] = dataclasses.field(
         default_factory=lambda: defaultdict(set)
     )
-    #: kind → its (excitation, emission) peaks, one pair per FLUORESCES.
-    peaks: dict[int, list[tuple[int | None, int]]] = dataclasses.field(
+    #: DNA or RNA → what is made from it.
+    makes: dict[int, set[int]] = dataclasses.field(
+        default_factory=lambda: defaultdict(set)
+    )
+    #: kind → its spectra, one per FLUORESCES.
+    glows: dict[int, list[spectra.Spectrum]] = dataclasses.field(
         default_factory=lambda: defaultdict(list)
     )
     #: kind → its (absorbance, stain vector), one per STAINS.
@@ -138,9 +146,15 @@ class Behaviours:
         emission: int | None = None,
         absorbance: int | None = None,
         vector: list[float] | None = None,
+        excitation_curve: list[list[float]] | None = None,
+        emission_curve: list[list[float]] | None = None,
     ) -> None:
         if type_ == "FLUORESCES":
-            self.peaks[kind].append((excitation, emission))  # type: ignore[arg-type]
+            self.glows[kind].append(
+                spectra.Spectrum.of(
+                    excitation, emission, excitation_curve, emission_curve
+                )
+            )
         elif type_ == "STAINS":
             self.stains[kind].append((absorbance, vector))
         elif type_ == "BINDS":
@@ -148,6 +162,19 @@ class Behaviours:
         elif type_ == "BEARS":
             self.bears[kind].add(target)  # type: ignore[arg-type]
             self.borne_by[target].add(kind)  # type: ignore[index]
+        elif type_ == "ENCODES":
+            self.makes[kind].add(target)  # type: ignore[arg-type]
+
+    def within(self, kinds: set[int]) -> set[int]:
+        """These kinds and all that is in them: what they bear, what is made from them, and so on."""
+        found: set[int] = set()
+        left = list(kinds)
+        while left:
+            kind = left.pop()
+            if kind not in found:
+                found.add(kind)
+                left += [*self.bears.get(kind, ()), *self.makes.get(kind, ())]
+        return found
 
     @classmethod
     def of(cls, organization_id: int) -> "Behaviours":
@@ -157,7 +184,7 @@ class Behaviours:
             models.KindBehaviour.objects.filter(
                 kind__organization_id=organization_id, attribute__isnull=True
             )
-            .filter(type__in=["FLUORESCES", "STAINS", "BINDS", "BEARS"])
+            .filter(type__in=["FLUORESCES", "STAINS", "BINDS", "BEARS", "ENCODES"])
             .values_list(
                 "kind_id",
                 "type",
@@ -166,6 +193,8 @@ class Behaviours:
                 "emission",
                 "absorbance",
                 "stain_vector",
+                "excitation_curve",
+                "emission_curve",
             )
         ):
             found.add(*row)
@@ -249,26 +278,28 @@ def _channels(dataset: core_models.ArrayDataset) -> list[Channel]:
 
 
 def _assign(
+    dataset: core_models.ArrayDataset,
     channels: list[Channel],
-    candidates: dict[int, models.EntityKind],
-    known: list[models.EntityKind],
-    peaks: dict[int, list[tuple[int | None, int]]],
+    on_sample: dict[int, models.EntityKind],
+    glows: dict[int, list[spectra.Spectrum]],
 ) -> None:
-    """Name first (the sample's fluorophores, else any ``known`` one), then nothing: what glows and no channel has stays a candidate.
-
-    ``candidates`` and ``known`` hold stains too: a deconvolved channel named Hematoxylin detects it by name.
-    """
-    for channel in [c for c in channels if not c.fluorophores]:
-        named = [(k, w) for k in candidates.values() if (w := _named(k, channel.name))]
-        on_sample = bool(named)
-        if not named:
-            named = [(k, w) for k in known if (w := _named(k, channel.name))]
-        if len(named) == 1:
-            kind, word = named[0]
-            channel.fluorophores.append(Detected(kind, NAME, word, on_sample))
-    glowing = [k for pk, k in candidates.items() if pk in peaks]
-    for channel in [c for c in channels if not c.fluorophores]:
-        channel.candidates = glowing
+    """Which of the sample's fluorophores each channel's light shows; where that is not clear, those it could be."""
+    dyes = {pk: glows[pk] for pk in on_sample if pk in glows}
+    if not dyes or all(c.fluorophores for c in channels):
+        return  # the recording is read only when it decides something
+    said = {
+        place: {d.kind.pk for d in c.fluorophores}
+        for place, c in enumerate(channels)
+        if c.fluorophores
+    }
+    lights = channel_light.of(dataset, [c.index for c in channels])
+    for channel, found in zip(channels, spectra.match(lights, dyes, said), strict=True):
+        if found.shows is not None:
+            kind = on_sample[found.shows.dye]
+            channel.fluorophores.append(
+                Detected(kind, SPECTRUM, reason=found.shows.reason)
+            )
+        channel.candidates = [on_sample[f.dye] for f in found.candidates]
 
 
 def channel_labelling(info: Info, dataset_id: str) -> Labelling:
@@ -359,18 +390,17 @@ def compute(dataset: core_models.ArrayDataset, view: View | None = None) -> Comp
         for mention in said.get(channel.anchor.pk if channel.anchor else -1, []):
             if mention.verb == "DETECTS":
                 channel.fluorophores.append(Detected(mention.kind, ASSERTED))
-    known = list(
-        models.EntityKind.objects.filter(
+    # The sample's fluorophores and stains: the kinds applied or in it, and what is in those.
+    present = bonds.within(set(applied) | sample)
+    on_sample = {
+        k.pk: k
+        for k in models.EntityKind.objects.filter(
             organization_id=dataset.organization_id,
-            pk__in=[*bonds.peaks, *bonds.stains],
+            pk__in=present & (set(bonds.glows) | set(bonds.stains)),
         )
-    )
-    # The sample's fluorophores and stains: the kinds applied or in it, and what those bear.
-    present = set(applied) | sample
-    present |= {b for k in present for b in bonds.bears[k]}
-    on_sample = {k.pk: k for k in known if k.pk in present}
+    }
     lit = [c for c in channels if not c.transmitted]
-    _assign(lit, on_sample, known, bonds.peaks)
+    _assign(dataset, lit, on_sample, bonds.glows)
     stained = [k for pk, k in on_sample.items() if pk in bonds.stains]
     for channel in [c for c in channels if c.transmitted and not c.fluorophores]:
         named = [(k, w) for k in stained if (w := _named(k, channel.name))]

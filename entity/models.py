@@ -152,6 +152,8 @@ _BARE = dict(
 )
 #: Only STAINS says how it absorbs.
 _NO_STAIN = Q(absorbance__isnull=True, stain_vector__isnull=True)
+#: Only a kind that FLUORESCES has curves.
+_NO_CURVE = Q(excitation_curve__isnull=True, emission_curve__isnull=True)
 #: Only ENCODES says what it is driven by and needs.
 _NO_CODE = Q(promoter__isnull=True, needs__isnull=True)
 #: Only ORDERABLE names an offer.
@@ -205,6 +207,18 @@ class KindBehaviour(Trashable):
         null=True,
         blank=True,
         help_text="FLUORESCES: its emission peak",
+    )
+    excitation_curve = ArrayField(
+        ArrayField(models.FloatField(), size=2),
+        null=True,
+        blank=True,
+        help_text="FLUORESCES: how well each wavelength excites it, as `[pm, value]` rising in wavelength, the best 1; null, only its peak is known",
+    )
+    emission_curve = ArrayField(
+        ArrayField(models.FloatField(), size=2),
+        null=True,
+        blank=True,
+        help_text="FLUORESCES: how much it gives off at each wavelength, as `excitation_curve`",
     )
     absorbance = QuantityField(
         base_unit="picometer",
@@ -298,6 +312,10 @@ class KindBehaviour(Trashable):
             ),
             models.CheckConstraint(
                 condition=Q(type="STAINS") | _NO_STAIN, name="only_stains_absorbs"
+            ),
+            models.CheckConstraint(
+                condition=Q(type="FLUORESCES", attribute__isnull=True) | _NO_CURVE,
+                name="only_fluoresces_has_curves",
             ),
             models.CheckConstraint(
                 condition=Q(type="ORDERABLE") | _NO_OFFER,

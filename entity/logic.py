@@ -2,6 +2,7 @@
 
 import dataclasses
 import datetime
+import math
 import re
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
@@ -132,6 +133,9 @@ def _categorized(kind: models.EntityKind, category: str | None) -> models.Entity
 
 #: Peaks outside this window (pm) are a typo or the wrong unit, not a fluorophore.
 PEAK_WINDOW = (200_000, 1_500_000)
+#: A measured curve may reach past its peak's window (pm).
+CURVE_WINDOW = (100_000, 2_500_000)
+MOST_POINTS = 2000
 FLUORESCES = enums.BehaviourTypeChoices.FLUORESCES.value
 STAINS = enums.BehaviourTypeChoices.STAINS.value
 #: What a channel can detect.
@@ -582,7 +586,63 @@ def _write_behaviours(
             ) in wanted - set(have)
         ]
     )
+    for spec in specs:
+        if spec["type"] == FLUORESCES and not spec.get("each"):
+            _draw(kind, spec, add=add)
     return [key[1] for key in wanted - set(have) if isinstance(key[1], int)]
+
+
+def _draw(kind: models.EntityKind, spec: dict, *, add: bool) -> None:
+    """Write the curves given with a fluorescence. No part of what it is: its peaks are, and curves left out stay."""
+    given = {
+        name: _curve(kind, name, spec[name])
+        for name in ("excitation_curve", "emission_curve")
+        if spec.get(name) is not None
+    }
+    if not given:
+        return
+    row = models.KindBehaviour.objects.get(
+        kind=kind,
+        type=FLUORESCES,
+        attribute__isnull=True,
+        excitation=spec.get("excitation"),
+        emission=spec["emission"],
+    )
+    changed = []
+    for name, curve in given.items():
+        held = getattr(row, name)
+        if held == curve:
+            continue
+        if add and held is not None:
+            raise ValueError(
+                f"{kind.key} already has another {name.replace('_', ' ')}; change it with `updateEntityKind`"
+            )
+        setattr(row, name, curve)
+        changed.append(name)
+    if changed:
+        row.save(update_fields=changed)
+
+
+def _curve(
+    kind: models.EntityKind, name: str, points: list[tuple[float, float]]
+) -> list[list[float]] | None:
+    """A measured curve as stored: rising in wavelength (pm), its best 1, noise below nothing cut off. Empty: none."""
+    if not points:
+        return None
+    what = f"The {name.replace('_', ' ')} of {kind.key}"
+    rising = sorted((float(at), float(value)) for at, value in points)
+    if not 2 <= len(rising) <= MOST_POINTS:
+        raise ValueError(f"{what} has 2 to {MOST_POINTS} points, not {len(rising)}")
+    if len({at for at, _ in rising}) != len(rising):
+        raise ValueError(f"{what} says one wavelength twice")
+    if not all(math.isfinite(value) for _, value in rising):
+        raise ValueError(f"{what} has a value that is no number")
+    if not (CURVE_WINDOW[0] <= rising[0][0] and rising[-1][0] <= CURVE_WINDOW[1]):
+        raise ValueError(f"{what} lies between 100 and 2500 nm")
+    most = max(value for _, value in rising)
+    if most <= 0:
+        raise ValueError(f"{what} is nowhere above nothing")
+    return [[at, round(max(0.0, value) / most, 5)] for at, value in rising]
 
 
 def _check_code(kind: models.EntityKind, spec: dict) -> None:

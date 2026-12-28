@@ -4,10 +4,11 @@ import pytest
 from kante.context import HttpContext
 
 from core import models as core_models
-from entity import labelling, models
+from entity import spectra
 from entity.labelling import Behaviours, reaches
 from mikro_server.schema import schema
 from tests import seed
+from tests.test_recording import _state, cut, edge, hold, loop, of, q, read
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.asyncio]
 
@@ -41,6 +42,49 @@ async def run(ctx: HttpContext, query: str, variables: dict) -> dict:
     return result.data
 
 
+async def lit(
+    ctx: HttpContext,
+    dataset: core_models.ArrayDataset,
+    *channels: tuple[int, int, int],
+    sold: str | None = None,
+) -> None:
+    """Record a dataset: per channel the laser line and the band its detector saw, in nm. ``sold``: the key of the first laser's part."""
+    elements: list[dict] = [{"kind": "SAMPLE", "id": "sample"}]
+    edges, reads = [], []
+    for index, (line, low, high) in enumerate(channels):
+        laser, band, eye = f"laser{index}", f"band{index}", f"eye{index}"
+        source = {
+            "kind": "LASER",
+            "id": laser,
+            "nominal": {"wavelength": f"{line} nm"},
+        }
+        if sold and index == 0:
+            source["identifiers"] = [{"scope": "PRODUCT", "value": sold}]
+        elements += [
+            source,
+            {"kind": "FILTER", "id": band},
+            {"kind": "DETECTOR", "id": eye},
+        ]
+        edges += [
+            edge(laser, "sample", "EXCITATION"),
+            edge("sample", band, "EMISSION"),
+            edge(band, eye, "EMISSION"),
+        ]
+        reads.append(
+            hold(
+                of("LASER", laser, power=q("1 mW")),
+                of("FILTER", band, bandMin=q(f"{low} nm"), bandMax=q(f"{high} nm")),
+                do=[read(eye, gives=["x"], into=[cut("c", index, index + 1)])],
+            )
+        )
+    await _state(
+        ctx,
+        str(dataset.pk),
+        recordedWith={"elements": elements, "edges": edges},
+        recording=loop("y", how="IN_TURN", do=reads),
+    )
+
+
 async def kind(
     ctx: HttpContext,
     key: str,
@@ -64,7 +108,7 @@ async def kind(
 
 
 async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, dict]:
-    """Slice 3, stained chicken anti-MAP2 then goat anti-chicken AF488, imaged in c0 ('AF488'), c1 ('DAPI') and c2, which nobody named."""
+    """Slice 3, stained chicken anti-MAP2 then goat anti-chicken AF488, imaged in c0 (its light), c1 (DAPI's, which nothing applied) and c2, of which nobody said how."""
     af488 = await kind(ctx, "AF488", "REAGENT", glows=("495 nm", "519 nm"))
     dna = await kind(ctx, "DNA", "STRUCTURE")
     await kind(ctx, "DAPI", "REAGENT", glows=("358 nm", "461 nm"), binds=(dna,))
@@ -134,8 +178,10 @@ async def _stained_stack(ctx: HttpContext) -> tuple[core_models.ArrayDataset, di
     c1 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=stack, organization=org, coordinates={"c": 1}
     )
-    await core_models.ChannelLabel.objects.acreate(anchor=c0, label="AF488")
-    await core_models.ChannelLabel.objects.acreate(anchor=c1, label="DAPI")
+    # Named the wrong way round: names decide nothing.
+    await core_models.ChannelLabel.objects.acreate(anchor=c0, label="DAPI")
+    await core_models.ChannelLabel.objects.acreate(anchor=c1, label="AF488")
+    await lit(ctx, stack, (488, 500, 550), (405, 430, 470))
     await run(
         ctx,
         INSTANCE,
@@ -164,7 +210,9 @@ async def test_a_channel_shows_what_its_stain_binds(
         "channels"
     ]
 
-    assert channels[0]["fluorophores"] == [{"kind": {"key": "AF488"}, "source": "NAME"}]
+    assert channels[0]["fluorophores"] == [
+        {"kind": {"key": "AF488"}, "source": "SPECTRUM"}
+    ]
     assert channels[0]["shows"] == [
         {
             "kind": {"key": "MAP2"},
@@ -178,13 +226,11 @@ async def test_a_channel_shows_what_its_stain_binds(
             "asserted": False,
         }
     ], "the secondary binds the IgG the primary bears"
-    assert channels[1]["fluorophores"] == [{"kind": {"key": "DAPI"}, "source": "NAME"}]
-    assert channels[1]["shows"] == [], (
-        "nothing applied DAPI to the slice: named, but it shows nothing"
+    assert channels[1]["fluorophores"] == channels[1]["candidates"] == [], (
+        "nothing applied DAPI to the slice, and AF488 is not seen in its light"
     )
-    assert channels[2]["fluorophores"] == []
-    assert channels[2]["candidates"] == [{"key": "AF488"}], (
-        "nobody said which it is: what glows on the sample is offered"
+    assert channels[2]["fluorophores"] == channels[2]["candidates"] == [], (
+        "the one dye on the sample is c0's"
     )
 
 
@@ -434,10 +480,54 @@ async def test_lookup_kinds_answers_through_the_schema(
     ]
 
 
-async def test_a_channel_name_spells_a_kind_on_whole_words_only() -> None:
-    """Dataset 587's "Leica/ECFP" once detected a conjugate keyed "A": a substring of it."""
-    conjugate = models.EntityKind(key="A", label="antiRBAlexa468")
-    assert labelling._named(conjugate, "Leica/ECFP") is None
-    assert labelling._named(models.EntityKind(key="ECFP", label="ECFP"), "Leica/ECFP")
-    alexa = models.EntityKind(key="AF568", label="Alexa 568")
-    assert labelling._named(alexa, "Leica/ALEXA 568") == "Alexa 568"
+async def test_the_light_decides_between_the_dyes_on_a_sample() -> None:
+    """Dataset 1111 (Alexa 488 and 568 at 488 and 543.5 nm): 34 nm off its peak, 568 is still the one."""
+    dyes = {
+        488: [spectra.Spectrum.of(495_000, 519_000)],
+        568: [spectra.Spectrum.of(578_000, 603_000)],
+    }
+
+    def light(nm: float, low: float, high: float) -> spectra.Light:
+        return spectra.Light(
+            (spectra.Lit(f"{nm} nm laser", nm),), (spectra.Band(low, high),)
+        )
+
+    def shown(lights: list[spectra.Light | None], among: dict) -> list[int | None]:
+        return [
+            m.shows.dye if m.shows else None for m in spectra.match(lights, among, {})
+        ]
+
+    lights: list[spectra.Light | None] = [light(488, 510, 560), light(543.5, 565, 615)]
+    assert shown(lights, dyes) == [488, 568]
+    # Nobody said which light: both stay possible.
+    [unsaid] = spectra.match([None], dyes, {})
+    assert unsaid.shows is None and {f.dye for f in unsaid.candidates} == {488, 568}
+
+
+async def test_a_curve_is_kept_beside_the_peaks(
+    authenticated_context: HttpContext,
+) -> None:
+    """Ensuring a dye again adds its curves, and without them changes nothing; a second fluorescence is never made."""
+    ctx = authenticated_context
+    peaks = {"excitation": "495 nm", "emission": "519 nm"}
+    curve = [
+        {"wavelength": "519 nm", "value": 50.0},
+        {"wavelength": "500 nm", "value": 10.0},
+        {"wavelength": "560 nm", "value": -1.0},
+    ]
+    await kind(ctx, "AF488", "REAGENT", behaviours=[{"fluoresces": peaks}])
+    measured = {**peaks, "emissionCurve": curve}
+    await kind(ctx, "AF488", "REAGENT", behaviours=[{"fluoresces": measured}])
+    dye = await kind(ctx, "AF488", "REAGENT", behaviours=[{"fluoresces": peaks}])
+
+    asked = "query K($id: ID!) { entityKind(id: $id) { behaviours { excitationCurve { value } emissionCurve { wavelength value } } } }"
+    assert (await run(ctx, asked, {"id": dye}))["entityKind"]["behaviours"] == [
+        {
+            "excitationCurve": None,
+            "emissionCurve": [
+                {"wavelength": "500 nm", "value": 0.2},
+                {"wavelength": "519 nm", "value": 1.0},
+                {"wavelength": "560 nm", "value": 0.0},
+            ],
+        }
+    ]

@@ -13,18 +13,19 @@ Who an input reaches:
 * an entity, an event or a participation: the datasets measuring anything in or below the
   entities those events took part with (`about`);
 * a kind's behaviours or its label: the datasets whose labelling went through it
-  (`DatasetLabelling.kinds`) and those with a channel named like it (`naming`).
+  (`DatasetLabelling.kinds`);
+* a part of an instrument: the datasets recorded with it that measure an entity.
 """
 
 import contextlib
 import contextvars
 from collections.abc import Iterable, Iterator
 
-from django.db import connection, transaction
+from django.db import transaction
 from django.db.models import Q
 
 from core import models as core_models
-from core.logic.channels import normalize
+from core.logic.instrument import part_dataset_ids
 from entity import ancestry, enums, labelling, models
 
 #: (channel, role, kind, evidence, relied_on): one stored fact, as compared.
@@ -195,40 +196,26 @@ def of_events(event_ids: Iterable[int | None]) -> list[int]:
     )
 
 
-def naming(kinds: Iterable[models.EntityKind]) -> list[int]:
-    """The datasets with a channel whose label names one of these kinds (`labelling._named`)."""
-    words = sorted(
-        {w for k in kinds for w in (normalize(k.key), normalize(k.label)) if w}
-    )
-    if not words:
-        return []
-    anchors = core_models.CoordinateAnchor._meta.db_table
-    labels = core_models.ChannelLabel._meta.db_table
-    with connection.cursor() as cursor:
-        cursor.execute(
-            f"""
-            SELECT DISTINCT a.dataset_id FROM {labels} l
-            JOIN {anchors} a ON a.id = l.anchor_id
-            WHERE a.dataset_id IS NOT NULL
-              AND regexp_replace(lower(l.label), '[^a-z0-9]', '', 'g')
-                  LIKE ANY (SELECT '%%' || w || '%%' FROM unnest(%s::text[]) w)
-            """,
-            [words],
-        )
-        return [row[0] for row in cursor.fetchall()]
-
-
-def of_kinds(kind_ids: Iterable[int | str | None], *, named: bool = True) -> list[int]:
-    """The datasets whose labelling went through these kinds, and (``named``) those with a channel named like one."""
+def of_kinds(kind_ids: Iterable[int | str | None]) -> list[int]:
+    """The datasets whose labelling went through these kinds."""
     ids = [int(k) for k in kind_ids if k is not None]
-    found = set(
+    return sorted(
         models.DatasetLabelling.objects.filter(kinds__overlap=ids).values_list(
             "dataset_id", flat=True
         )
     )
-    if named:
-        found |= set(naming(models.EntityKind.objects.filter(pk__in=ids)))
-    return sorted(found)
+
+
+def of_part(part: core_models.Part) -> list[int]:
+    """The datasets recorded with a part that measure an entity: only there does light decide something."""
+    return sorted(
+        models.InstanceMention.objects.filter(
+            verb=enums.InstanceVerbChoices.MEASURES,
+            anchor__dataset__in=part_dataset_ids(part),
+        )
+        .values_list("anchor__dataset_id", flat=True)
+        .distinct()
+    )
 
 
 def candidates() -> set[int]:

@@ -22,6 +22,7 @@ from tests.test_channel_labelling import (
     INSTANCE,
     _stained_stack,
     kind,
+    lit,
     run,
 )
 
@@ -102,6 +103,19 @@ async def _channel_dataset(
     return dataset
 
 
+async def _detects(
+    ctx: HttpContext, dataset: core_models.ArrayDataset, key: str
+) -> None:
+    """Somebody says the first channel detects this."""
+    anchor = await core_models.CoordinateAnchor.objects.aget(
+        dataset=dataset, coordinates={"c": 0}
+    )
+    dye = await models.EntityKind.objects.aget(key=key)
+    source = {"anchor": str(anchor.pk)}
+    said = {"verb": "DETECTS", "kind": str(dye.pk), "source": source}
+    await run(ctx, CLASS, {"input": said})
+
+
 async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     authenticated_context: HttpContext,
 ) -> None:
@@ -118,7 +132,7 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     m_c0 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=measured, organization=org, coordinates={"c": 0}
     )
-    await core_models.ChannelLabel.objects.acreate(anchor=m_c0, label="AF488")
+    await lit(ctx, measured, (488, 500, 550))
     record = {
         "category": "MEASUREMENT",
         "start": "2026-12-01T09:00:00Z",
@@ -133,13 +147,14 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
 
     # So does a recording that says when it was.
     taken = datetime.datetime(2026, 10, 1, tzinfo=datetime.UTC)
-    recording = await core_models.Recording.objects.acreate(
-        dataset=stack, started_at=taken, ended_at=taken
-    )
+    recording = await core_models.Recording.objects.aget(dataset=stack)
+    recording.started_at = recording.ended_at = taken
+    await recording.asave()
     await oracle.holds("a recording")
     assert (0, "SHOWS", "MAP2") not in await shown(stack)
-    await recording.adelete()
-    await oracle.holds("the recording removed")
+    recording.started_at = recording.ended_at = None
+    await recording.asave()
+    await oracle.holds("nobody says when any more")
     assert (0, "SHOWS", "MAP2") in await shown(stack)
 
     # Said of a channel: c1 detects AF488 too.
@@ -163,24 +178,19 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     await oracle.holds("a kind's behaviours")
     assert (0, "SHOWS", "MAP2") not in await shown(stack)
 
-    # The staining deleted: nothing put AF488 on the sample any more, though c0 is still named so.
+    # The staining deleted: nothing put AF488 on the sample any more, though c0 has its light.
     staining = await models.Event.objects.aget(category="PROCEDURE")
     await run(ctx, DELETE_EVENT, {"id": str(staining.pk)})
     await oracle.holds("a deleted event")
     assert not {f for f in await shown(stack) if f[:2] == (0, "SHOWS")}
 
-    # Named like a kind: a kind's label, and a kind that starts to fluoresce.
-    other = await _channel_dataset(ctx, "unlinked", ["Nuclear stain", "mCherry"])
+    # A name says nothing; a person does.
+    other = await _channel_dataset(ctx, "unlinked", ["DAPI"])
     await oracle.holds("an unlinked dataset")
-    dapi = await models.EntityKind.objects.aget(key="DAPI")
-    await run(
-        ctx, UPDATE_KIND, {"input": {"id": str(dapi.pk), "label": "Nuclear stain"}}
-    )
-    await oracle.holds("a kind's label")
+    assert await shown(other) == []
+    await _detects(ctx, other, "DAPI")
+    await oracle.holds("a person's word")
     assert (0, "FLUOROPHORE", "DAPI") in await shown(other)
-    await kind(ctx, "mCherry", "STRUCTURE", glows=("587 nm", "610 nm"))
-    await oracle.holds("a new fluorophore")
-    assert (1, "FLUOROPHORE", "mCherry") in await shown(other)
 
     # What one entity does of its own: Mouse 7 bears YFP, so its slice's channel detects it.
     yfp = await kind(ctx, "YFP", "STRUCTURE", glows=("514 nm", "527 nm"))
@@ -194,7 +204,7 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     r_c0 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=reporter, organization=org, coordinates={"c": 0}
     )
-    label = await core_models.ChannelLabel.objects.acreate(anchor=r_c0, label="YFP")
+    await lit(ctx, reporter, (514, 520, 560), sold="argon-514")
     mention = (
         await run(
             ctx,
@@ -217,14 +227,26 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     assert (0, "FLUOROPHORE", "YFP") in await shown(reporter)
     assert (0, "SHOWS", "Mouse") in await shown(reporter)
 
-    # Its channel called something else, and back.
-    label.label = "one"
-    await label.asave()
-    await oracle.holds("a channel's label")
+    # Its laser turns out to be another one, and back; and YFP's spectrum is measured.
+    laser = await core_models.Part.objects.aget(key="argon-514")
+    sold_as = laser.nominal
+    laser.nominal = {"wavelength": "640 nm"}
+    await laser.asave()
+    await oracle.holds("what a laser is sold as")
     assert (0, "FLUOROPHORE", "YFP") not in await shown(reporter)
-    label.label = "YFP"
-    await label.asave()
-    await oracle.holds("the label back")
+    laser.nominal = sold_as
+    await laser.asave()
+    await oracle.holds("the laser back")
+    far = [{"wavelength": f"{nm} nm", "value": 1} for nm in (700, 800)]
+    glow = {"excitation": "514 nm", "emission": "527 nm"}
+    for curve, sees in ((far, False), ([], True)):
+        said = {
+            "id": yfp,
+            "behaviours": [{"fluoresces": {**glow, "emissionCurve": curve}}],
+        }
+        await run(ctx, UPDATE_KIND, {"input": said})
+        await oracle.holds("a measured spectrum")
+        assert ((0, "FLUOROPHORE", "YFP") in await shown(reporter)) is sees
 
     # A slice measured before anyone said what it was cut from: put under the mouse, it shows the mouse.
     loose = {"kindKey": "Slice", "name": "Slice 10"}
@@ -233,7 +255,7 @@ async def test_every_writer_keeps_the_stored_facts_what_labelling_computes(
     l_c0 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=late, organization=org, coordinates={"c": 0}
     )
-    await core_models.ChannelLabel.objects.acreate(anchor=l_c0, label="YFP")
+    await lit(ctx, late, (514, 520, 560))
     measures = {"entity": late_slice, "source": {"anchor": str(l_c0.pk)}}
     await run(ctx, INSTANCE, {"input": {"verb": "MEASURES", **measures}})
     await oracle.holds("a slice of nothing measured")
@@ -287,7 +309,7 @@ async def test_a_column_you_are_blind_to_hides_what_rests_on_it(
     c0 = await core_models.CoordinateAnchor.objects.acreate(
         dataset=reporter, organization=ctx.request.organization, coordinates={"c": 0}
     )
-    await core_models.ChannelLabel.objects.acreate(anchor=c0, label="YFP")
+    await lit(ctx, reporter, (514, 520, 560))
     measures = {"verb": "MEASURES", "entity": slice_, "source": {"anchor": str(c0.pk)}}
     await run(ctx, INSTANCE, {"input": measures})
     design = {
@@ -346,7 +368,8 @@ def test_two_refreshers_of_one_dataset_take_turns(
 
     ctx = authenticated_context
     async_to_sync(kind)(ctx, "DAPI", "REAGENT", glows=("358 nm", "461 nm"))
-    dataset = async_to_sync(_channel_dataset)(ctx, "racy", ["DAPI"])
+    dataset = async_to_sync(_channel_dataset)(ctx, "racy", ["one"])
+    async_to_sync(_detects)(ctx, dataset, "DAPI")
     models.DatasetLabelling.objects.filter(dataset=dataset).delete()
 
     def hold() -> None:

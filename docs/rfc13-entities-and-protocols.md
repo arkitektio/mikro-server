@@ -276,7 +276,7 @@ keeps its entities.
 
 1. Candidates: events on the measured entities and their ancestors, started before acquisition. Unknown time counts every event, and says so. The sample's own kinds count too (a reporter line), and what its entities and the applied ones carry (CARRIES).
 2. The walk is directed: fluorophore → each applied reagent bearing it → what that reagent binds → the next applied reagent bearing *that* → … until a kind no applied reagent bears, which is shown. Two secondaries both bearing GoatIgG never pass through it, since nothing binds it. A dye's own binds count without an event (DAPI → DNA); a sample kind bearing the fluorophore shows itself (a Thy1-YFP mouse). `path` lists the chain.
-3. Channel → fluorophore: an asserted `DETECTS`; else the name (sample's fluorophores, then any in the org); never by wavelength, which is an app's to suggest. Otherwise the candidates are listed for a `DETECTS`.
+3. Channel → fluorophore: an asserted `DETECTS`; else its recorded light: how well the laser excites each fluorophore on the sample, times how much of its emission the filters let through, over the kind's measured curves or, without, curves drawn around its peaks (`entity/spectra.py`). All channels at once: what one clearly shows is no question for the others. Never the name. Otherwise the candidates are listed for a `DETECTS`.
 4. Shows = where the walks from that fluorophore end.
 
 `LABELS` is the fallback where nothing derives. When the records derive something else, a conflict is reported, never resolved. `DETECTS` takes only a kind that fluoresces, so a conjugate cannot be "detected".

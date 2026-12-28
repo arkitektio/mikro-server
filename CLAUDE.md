@@ -239,9 +239,10 @@ cache, and a file answers by one of its series, like `spec` (`tests/test_measure
 change, so every writer refreshes the datasets it reaches in the same transaction
 (`entity/channel_facts.py`, receivers in `entity/signals.py`; `batched()` folds a multi-row
 write into one refresh); a kind's behaviours reach the datasets listing it in
-`DatasetLabelling.kinds` and those with a channel named like it. A new input of labelling needs
+`DatasetLabelling.kinds`, an instrument's part those recorded with it that measure an entity. A new input of labelling needs
 a receiver, and a step in `tests/test_channel_facts.py`'s oracle, which fails for a forgotten
-one. `channelLabelling` still computes live, per viewer; the filter hides a fact whose
+one. Which fluorophore a channel detects is decided by its recorded light against the spectra of those
+on the sample (`entity/spectra.py`, `entity/channel_light.py`), never by its name. `channelLabelling` still computes live, per viewer; the filter hides a fact whose
 `relied_on` entities have a column the viewer is blind to.
 
 **Storage is not an entity** (`entity/storage.py`): a `Storage` tree (room › freezer › rack ›

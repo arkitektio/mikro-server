@@ -51,6 +51,7 @@ from entity.inputs import (
     path_of,
 )
 from kanne_server import scalars as kanne_scalars
+from optikit.inputs import CurvePointInput
 
 STRUCTURE = enums.KindCategoryChoices.STRUCTURE.value
 
@@ -119,13 +120,23 @@ def _declared(items: list[ParameterInput]) -> list[dict]:
 # --- kinds and entities ---------------------------------------------------------------------
 
 
-@strawberry.input(description="Its peaks: a channel whose wavelengths agree detects it")
+@strawberry.input(
+    description="Its peaks, and its whole spectrum where that was measured: a channel whose light excites it and lets its glow through detects it"
+)
 class FluorescesInput:
     excitation: kanne_scalars.Length | None = strawberry.field(
         default=None, description="Its excitation peak, e.g. '495 nm'"
     )
     emission: kanne_scalars.Length = strawberry.field(
         description="Its emission peak, e.g. '519 nm'"
+    )
+    excitation_curve: list[CurvePointInput] | None = strawberry.field(
+        default=None,
+        description="How well each wavelength excites it, every point that was measured; stored with its best as 1. Left out, the one it has stays; empty, it has none",
+    )
+    emission_curve: list[CurvePointInput] | None = strawberry.field(
+        default=None,
+        description="How much it gives off at each wavelength, likewise",
     )
 
 
@@ -278,12 +289,22 @@ class BehaviourInput:
     )
 
 
+def _points(
+    curve: list[CurvePointInput] | None,
+) -> list[tuple[float, float]] | None:
+    if curve is None:
+        return None
+    return [(cast(int, p.wavelength), p.value) for p in curve]
+
+
 def _behaviour(b: BehaviourInput) -> dict:
     if b.fluoresces:
         return {
             "type": "FLUORESCES",
             "excitation": b.fluoresces.excitation,
             "emission": b.fluoresces.emission,
+            "excitation_curve": _points(b.fluoresces.excitation_curve),
+            "emission_curve": _points(b.fluoresces.emission_curve),
         }
     if b.stains:
         return {

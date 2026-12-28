@@ -59,6 +59,7 @@ from entity.inputs import (
     path_of,
 )
 from kanne_server import scalars as kanne_scalars
+from optikit.path_types import CurvePoint
 
 if TYPE_CHECKING:
     from entity import subjects
@@ -342,6 +343,15 @@ class Offer:
     url: str | None = strawberry.field(description="Its shop page")
 
 
+def _curve(points: list[list[float]] | None) -> list[CurvePoint] | None:
+    if points is None:
+        return None
+    return [
+        CurvePoint(wavelength=cast(kanne_scalars.Length, round(at)), value=value)
+        for at, value in points
+    ]
+
+
 def _offer(r: models.KindBehaviour) -> Offer | None:
     if r.vendor is None:
         return None
@@ -395,6 +405,14 @@ class KindBehaviour:
     )
     emission: kanne_scalars.Length | None = strawberry.field(
         description="FLUORESCES: its emission peak"
+    )
+    excitation_curve: list[CurvePoint] | None = strawberry.field(
+        default=None,
+        description="FLUORESCES: how well each wavelength excites it, the best 1; null, only its peak is known",
+    )
+    emission_curve: list[CurvePoint] | None = strawberry.field(
+        default=None,
+        description="FLUORESCES: how much it gives off at each wavelength, the most 1; null, only its peak is known",
     )
     absorbance: kanne_scalars.Length | None = strawberry.field(
         default=None, description="STAINS: its absorbance peak"
@@ -559,6 +577,8 @@ class EntityKind(OrgScoped):
                 ),
                 excitation=r.excitation,
                 emission=r.emission,
+                excitation_curve=_curve(r.excitation_curve),
+                emission_curve=_curve(r.emission_curve),
                 absorbance=r.absorbance,
                 stain_vector=r.stain_vector,
                 expires_on=r.expires_on,
@@ -3014,11 +3034,15 @@ class DetectedFluorophore:
     source: enums.ChannelEvidence
     matched: str | None = strawberry.field(
         default=None,
-        description="(NAME) The key or label of it the channel's name spells, on whole words",
+        description="(NAME) The key or label of the stain a transmitted-light channel's name spells, on whole words",
     )
     on_sample: bool = strawberry.field(
         default=True,
-        description="Whether it is on the sample (applied, or borne by it or by what was). False: matched from the catalogue by name only, so it shows nothing",
+        description="Whether it is on the sample (applied, or borne by it or by what was)",
+    )
+    reason: str | None = strawberry.field(
+        default=None,
+        description="(SPECTRUM) How well the channel's light excites it, and how much of its glow is let through",
     )
 
 
@@ -3056,7 +3080,7 @@ class ChannelReading:
         description="What it detects: fluorophores; on a transmitted-light channel, stains"
     )
     candidates: list[EntityKind] = strawberry.field(
-        description="Undecided: the fluorophores that could be it. Settle with a DETECTS mention"
+        description="Undecided: the fluorophores on the sample its light could show, the best first. Settle with a DETECTS mention"
     )
     shows: list[ShownKind]
     conflict: str | None = strawberry.field(

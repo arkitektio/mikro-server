@@ -119,9 +119,11 @@ def _behaviour(instance: Model) -> list[int]:
 
 
 def _kind(instance: Model) -> list[int]:
-    # Deleted, its row is gone: name it by the instance.
-    went_through = channel_facts.of_kinds([instance.pk], named=False)
-    return sorted({*went_through, *channel_facts.naming([instance])})  # pyright: ignore[reportArgumentType]
+    return channel_facts.of_kinds([instance.pk])
+
+
+def _part(instance: Model) -> list[int]:
+    return channel_facts.of_part(instance)  # pyright: ignore[reportArgumentType]
 
 
 for _model, _reach in (
@@ -135,6 +137,8 @@ for _model, _reach in (
 ):
     _connect(_model, _reach)
 _connect(core_models.CoordinateAnchor, _anchor)
+# What a laser or a filter is sold as decides where its settings do not say. A new part is in no recording yet.
+_connect(core_models.Part, _part, on_create=False)
 # A new kind does nothing yet: what it does arrives as behaviours.
 _connect(models.EntityKind, _kind, keep=models.EntityKind, on_create=False)
 
